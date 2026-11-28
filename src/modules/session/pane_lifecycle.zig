@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
+const compat = core.compat;
 const wire = core.wire;
 const ses = @import("main.zig");
 const detached_sessions = @import("detached_sessions.zig");
@@ -51,7 +52,7 @@ const REATTACH_STEAL_WINDOW_SECS: i64 = 30;
 /// other muxes via its stale snapshot.
 fn reattachStealAllowed(client: *const store_mod.Client, uuid: [32]u8) bool {
     if (client.pending_reattach_session_id == null) return false;
-    if (std.time.timestamp() - client.pending_reattach_started_at > REATTACH_STEAL_WINDOW_SECS) return false;
+    if (compat.timestamp() - client.pending_reattach_started_at > REATTACH_STEAL_WINDOW_SECS) return false;
     return clientSnapshotHasFloat(client, uuid);
 }
 
@@ -92,7 +93,7 @@ fn notifyPaneExitedBestEffort(fd: posix.fd_t, uuid: [32]u8) void {
     }
 
     var written: usize = 0;
-    written = posix.write(fd, &buf) catch |err| {
+    written = compat.writeFd(fd, &buf) catch |err| {
         core.logging.logError("ses", "best-effort pane_exited notify write failed during pane takeover", err);
         return;
     };
@@ -108,9 +109,9 @@ fn notifyPaneExitedBestEffort(fd: posix.fd_t, uuid: [32]u8) void {
     // So finish it, with a tight budget. The frame is 42 bytes and the socket
     // just accepted part of it, so the peer is draining and the remainder lands
     // almost immediately; the budget only bounds the pathological case.
-    const deadline = std.time.milliTimestamp() + PARTIAL_FRAME_COMPLETION_MS;
+    const deadline = compat.milliTimestamp() + PARTIAL_FRAME_COMPLETION_MS;
     while (written < buf.len) {
-        const left = deadline - std.time.milliTimestamp();
+        const left = deadline - compat.milliTimestamp();
         if (left <= 0) {
             core.logging.warn("ses", "pane_exited notify left a partial frame; old mux ctl stream is desynced", .{});
             return;
@@ -121,7 +122,7 @@ fn notifyPaneExitedBestEffort(fd: posix.fd_t, uuid: [32]u8) void {
             return;
         };
         if (ok == 0 or (pfd[0].revents & posix.POLL.OUT) == 0) continue;
-        written += posix.write(fd, buf[written..]) catch |err| {
+        written += compat.writeFd(fd, buf[written..]) catch |err| {
             core.logging.logError("ses", "pane_exited notify write failed completing partial frame", err);
             return;
         };
@@ -197,7 +198,7 @@ pub fn stealAttachedPane(self: anytype, uuid: [32]u8, new_client_id: usize) bool
     // A stolen pane is free, not parked: a stale session marker here would
     // make later claims look like cross-session theft and get refused.
     pane.session_id = null;
-    pane.orphaned_at = std.time.timestamp();
+    pane.orphaned_at = compat.timestamp();
     self.store.dirty = true;
     return true;
 }
@@ -325,7 +326,7 @@ pub fn processBacklogReplays(self: anytype) void {
     var stale_panes: std.ArrayList([32]u8) = .empty;
     defer stale_panes.deinit(self.allocator);
 
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = compat.milliTimestamp();
     var dialed: usize = 0;
 
     var iter = self.store.panes.iterator();
@@ -442,7 +443,7 @@ pub fn suspendPane(self: anytype, uuid: [32]u8) !void {
     pane.attached_to = null;
     // Suspended/disowned panes are free, not parked in any detached session.
     pane.session_id = null;
-    pane.orphaned_at = std.time.timestamp();
+    pane.orphaned_at = compat.timestamp();
     self.store.dirty = true;
 }
 
@@ -545,7 +546,7 @@ pub fn killPane(self: anytype, uuid: [32]u8) !void {
             core.logging.logError("ses", "failed to queue killed POD VT fd removal", err);
         };
         self.store.noteClosedFd(vt_fd);
-        posix.close(vt_fd);
+        compat.closeFd(vt_fd);
     } else {
         ses.debugLog("killPane: {s} pod_vt_fd=null, removing pane_id from routing", .{hex_uuid[0..8]});
         _ = self.store.pane_id_to_pod_vt.remove(pane.value.pane_id);

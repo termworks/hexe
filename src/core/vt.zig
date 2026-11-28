@@ -1,5 +1,6 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
+const compat = @import("compat.zig");
 const palette_mod = @import("palette.zig");
 const blend_mod = @import("blend.zig");
 const stretch_mod = @import("stretch.zig");
@@ -106,6 +107,16 @@ pub const VT = struct {
     /// the VT.
     images: image_import.Importer = .{},
 
+    /// Queued Kitty graphics responses written back by Ghostty's stream handler.
+    image_responses: std.ArrayList(u8) = .empty,
+
+    fn onWritePty(handler: *ReadonlyStream.Handler, bytes: []const u8) void {
+        if (!std.mem.startsWith(u8, bytes, "\x1b_G")) return;
+        const stream: *ReadonlyStream = @alignCast(@fieldParentPtr("handler", handler));
+        const self: *VT = @alignCast(@fieldParentPtr("stream", stream));
+        self.image_responses.appendSlice(self.allocator, bytes) catch {};
+    }
+
     /// Initialize the VT in-place.
     ///
     /// IMPORTANT: Ghostty terminal state must not be moved after initialization.
@@ -114,10 +125,11 @@ pub const VT = struct {
     pub fn init(self: *VT, allocator: std.mem.Allocator, width: u16, height: u16) !void {
         self.* = .{ .allocator = allocator, .width = width, .height = height };
 
-        self.terminal = try Terminal.init(allocator, .{
+        self.terminal = try Terminal.init(compat.io(), allocator, .{
             .cols = width,
             .rows = height,
-            .max_scrollback = DEFAULT_SCROLLBACK_BYTES,
+            .max_scrollback_bytes = DEFAULT_SCROLLBACK_BYTES,
+            .kitty_image_storage_limit = KITTY_IMAGE_LIMIT_BYTES,
         });
         errdefer self.terminal.deinit(allocator);
         // Ghostty's full Termio path defaults cursor blinking on from config.
@@ -125,22 +137,15 @@ pub const VT = struct {
         // still allowing DECSCUSR steady-cursor sequences to disable it.
         self.terminal.modes.set(.cursor_blinking, true);
 
-        // The alternate screen inherits this when ghostty creates it, so the
-        // primary is the only one to set.
-        if (comptime @TypeOf(self.terminal.screens.active.kitty_images) != void) {
-            const primary = self.terminal.screens.get(.primary).?;
-            primary.kitty_images.setLimit(allocator, primary, KITTY_IMAGE_LIMIT_BYTES) catch |err| {
-                logging.logError("vt", "failed to cap Kitty image storage", err);
-            };
-        }
-
         self.stream = self.terminal.vtStream();
+        self.stream.handler.effects.write_pty = &onWritePty;
         self.render_state = .empty;
         self.kitty_image_cache = std.AutoHashMap(u32, KittyImageCache).init(allocator);
         self.ns_table = palette_mod.NamespaceTable.init(allocator);
     }
 
     pub fn deinit(self: *VT) void {
+        self.image_responses.deinit(self.allocator);
         self.images.deinit(self.allocator);
         self.ns_table.deinit();
         self.render_state.deinit(self.allocator);
@@ -182,8 +187,8 @@ pub const VT = struct {
     ///
     /// Caller frees with the VT's allocator.
     pub fn takeImageResponses(self: *VT) []u8 {
-        if (comptime !@hasDecl(@TypeOf(self.stream.handler), "takeResponses")) return &.{};
-        return self.stream.handler.takeResponses();
+        if (self.image_responses.items.len == 0) return &.{};
+        return self.image_responses.toOwnedSlice(self.allocator) catch &.{};
     }
 
     /// Mark the VT as needing a fresh render snapshot.
@@ -204,7 +209,7 @@ pub const VT = struct {
     pub fn resize(self: *VT, width: u16, height: u16) !void {
         if (width == self.width and height == self.height) return;
         self.render_state_dirty = true;
-        try self.terminal.resize(self.allocator, width, height);
+        try self.terminal.resize(self.allocator, .{ .cols = width, .rows = height });
         self.width = width;
         self.height = height;
     }
@@ -305,8 +310,8 @@ pub const VT = struct {
         var it = self.terminal.screens.all.iterator();
         while (it.next()) |entry| {
             const screen = entry.value.*;
-            if (screen.cursor.style.fg_mix_percent == percent) continue;
-            screen.cursor.style.fg_mix_percent = percent;
+            if (screen.cursor.style.fgMixPercent() == percent) continue;
+            screen.cursor.style.setFgMixPercent(percent);
             screen.manualStyleUpdate() catch |err| {
                 logging.logError("vt", "failed to apply foreground mix to cursor style", err);
             };

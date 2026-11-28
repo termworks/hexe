@@ -330,16 +330,16 @@ test "removing a collapsed tab shifts active_tab with it" {
     const allocator = testing.allocator;
 
     // Three tabs, each a single pane; focus on tab 1.
-    var snap = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "shifty");
+    var snap = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "shifty");
     defer snap.deinit();
 
     var uuids: [3][32]u8 = undefined;
     for (0..3) |i| {
-        uuids[i] = [_]u8{@intCast('a' + i)} ** 32;
+        uuids[i] = @splat(@intCast('a' + i));
         const root = try allocator.create(session_model.SessionLayoutNode);
         root.* = .{ .pane = uuids[i] };
         try snap.tabs.append(allocator, .{
-            .uuid = [_]u8{@intCast('T')} ** 32,
+            .uuid = @splat(@intCast('T')),
             .name = try allocator.dupe(u8, "t"),
             .root = root,
             .focused_pane_uuid = uuids[i],
@@ -366,16 +366,16 @@ test "removing a tab below active_tab leaves it alone" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    var snap = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "steady");
+    var snap = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "steady");
     defer snap.deinit();
 
     var uuids: [3][32]u8 = undefined;
     for (0..3) |i| {
-        uuids[i] = [_]u8{@intCast('a' + i)} ** 32;
+        uuids[i] = @splat(@intCast('a' + i));
         const root = try allocator.create(session_model.SessionLayoutNode);
         root.* = .{ .pane = uuids[i] };
         try snap.tabs.append(allocator, .{
-            .uuid = [_]u8{@intCast('T')} ** 32,
+            .uuid = @splat(@intCast('T')),
             .name = try allocator.dupe(u8, "t"),
             .root = root,
             .focused_pane_uuid = uuids[i],
@@ -404,16 +404,16 @@ test "removeUuidFromOwnedSlice returns an exactly-sized slice" {
     // caught right here on free -- which is exactly the bug the old
     // toOwnedSlice-failure path introduced.
     var uuids = try allocator.alloc([32]u8, 3);
-    uuids[0] = [_]u8{'a'} ** 32;
-    uuids[1] = [_]u8{'b'} ** 32;
-    uuids[2] = [_]u8{'c'} ** 32;
+    uuids[0] = @splat('a');
+    uuids[1] = @splat('b');
+    uuids[2] = @splat('c');
 
     uuids = removeUuidFromOwnedSlice(allocator, uuids, 1);
     defer allocator.free(uuids);
 
     try testing.expectEqual(@as(usize, 2), uuids.len);
-    try testing.expectEqualSlices(u8, &[_]u8{'a'} ** 32, &uuids[0]);
-    try testing.expectEqualSlices(u8, &[_]u8{'c'} ** 32, &uuids[1]);
+    try testing.expectEqualSlices(u8, &@as([32]u8, @splat('a')), &uuids[0]);
+    try testing.expectEqualSlices(u8, &@as([32]u8, @splat('c')), &uuids[1]);
 }
 
 test "removeUuidFromOwnedSlice handles first, last and out-of-range" {
@@ -421,23 +421,23 @@ test "removeUuidFromOwnedSlice handles first, last and out-of-range" {
     const allocator = testing.allocator;
 
     var first = try allocator.alloc([32]u8, 2);
-    first[0] = [_]u8{'x'} ** 32;
-    first[1] = [_]u8{'y'} ** 32;
+    first[0] = @splat('x');
+    first[1] = @splat('y');
     first = removeUuidFromOwnedSlice(allocator, first, 0);
     defer allocator.free(first);
     try testing.expectEqual(@as(usize, 1), first.len);
-    try testing.expectEqualSlices(u8, &[_]u8{'y'} ** 32, &first[0]);
+    try testing.expectEqualSlices(u8, &@as([32]u8, @splat('y')), &first[0]);
 
     var last = try allocator.alloc([32]u8, 2);
-    last[0] = [_]u8{'x'} ** 32;
-    last[1] = [_]u8{'y'} ** 32;
+    last[0] = @splat('x');
+    last[1] = @splat('y');
     last = removeUuidFromOwnedSlice(allocator, last, 1);
     defer allocator.free(last);
     try testing.expectEqual(@as(usize, 1), last.len);
-    try testing.expectEqualSlices(u8, &[_]u8{'x'} ** 32, &last[0]);
+    try testing.expectEqualSlices(u8, &@as([32]u8, @splat('x')), &last[0]);
 
     var untouched = try allocator.alloc([32]u8, 1);
-    untouched[0] = [_]u8{'z'} ** 32;
+    untouched[0] = @splat('z');
     untouched = removeUuidFromOwnedSlice(allocator, untouched, 5);
     defer allocator.free(untouched);
     try testing.expectEqual(@as(usize, 1), untouched.len);

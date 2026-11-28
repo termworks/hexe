@@ -1,4 +1,6 @@
 const std = @import("std");
+const core = @import("core");
+const compat = core.compat;
 const ses = @import("main.zig");
 
 /// Session lock state - prevents concurrent attach/detach.
@@ -39,7 +41,7 @@ pub const SessionLocks = struct {
         state: SessionLockState,
     ) !void {
         if (self.session_locks.get(session_id)) |existing_lock| {
-            const now = std.time.timestamp();
+            const now = compat.timestamp();
             const lock_age = now - existing_lock.locked_at;
             if (lock_age > 5) {
                 ses.debugLog("acquireSessionLock: expired lock detected, removing (age={d}s)", .{lock_age});
@@ -52,7 +54,7 @@ pub const SessionLocks = struct {
         const lock = SessionLock{
             .client_id = client_id,
             .state = state,
-            .locked_at = std.time.timestamp(),
+            .locked_at = compat.timestamp(),
         };
         try self.session_locks.put(session_id, lock);
         ses.debugLog("acquireSessionLock: locked session {s} for {s}", .{

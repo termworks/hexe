@@ -138,10 +138,10 @@ fn spritePositionName(pos: anytype) []const u8 {
 /// over panes, over chrome, over the bar. A drawing that has timed out is
 /// dropped here rather than on a timer: one nobody is drawing does not need
 /// collecting on schedule.
-fn drawDrawings(state: *State, renderer: *Renderer, stdout: std.fs.File) void {
+fn drawDrawings(state: *State, renderer: *Renderer, stdout: std.Io.File) void {
     if (state.drawings.count() == 0) return;
     const cache = region_render.active orelse return;
-    state.drawings.sweep(std.time.milliTimestamp());
+    state.drawings.sweep(core.compat.milliTimestamp());
 
     var it = state.drawings.iterator();
     while (it.next()) |d| {
@@ -151,7 +151,7 @@ fn drawDrawings(state: *State, renderer: *Renderer, stdout: std.fs.File) void {
     }
 }
 
-fn drawPaneSprite(state: *State, renderer: *Renderer, pane: *Pane, stdout: std.fs.File) void {
+fn drawPaneSprite(state: *State, renderer: *Renderer, pane: *Pane, stdout: std.Io.File) void {
     const cache = region_render.active orelse return;
     const name = pane.pokemon_state.sprite_name orelse state.paneName(pane.uuid) orelse return;
     region_render.drawPaneSprite(
@@ -178,7 +178,7 @@ fn drawPaneRenderState(
     y: u16,
     width: u16,
     height: u16,
-    stdout: std.fs.File,
+    stdout: std.Io.File,
     occluders: []const vt_bridge.Rect,
 ) void {
     const root = renderer.vx.window();
@@ -318,7 +318,7 @@ fn applyCursorColor(state: *State, want: ?core.palette.RGB) void {
             return;
         } else "\x1b]112\x07";
 
-    std.fs.File.stdout().writeAll(seq) catch |err| {
+    core.compat.stdoutWriteAll(seq) catch |err| {
         core.logging.logError("terminal", "failed to set cursor colour", err);
         return;
     };
@@ -326,7 +326,7 @@ fn applyCursorColor(state: *State, want: ?core.palette.RGB) void {
     if (want != null) state.cursor_color_set = true;
 }
 
-pub fn renderTo(state: *State, stdout: std.fs.File) !void {
+pub fn renderTo(state: *State, stdout: std.Io.File) !void {
     const renderer = &state.renderer;
 
     // Begin a new frame.

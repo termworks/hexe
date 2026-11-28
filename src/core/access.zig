@@ -53,10 +53,7 @@ pub const Kind = enum {
     }
 
     pub fn parse(text: []const u8) ?Kind {
-        inline for (@typeInfo(Kind).@"enum".fields) |f| {
-            if (std.mem.eql(u8, text, f.name)) return @enumFromInt(f.value);
-        }
-        return null;
+        return std.meta.stringToEnum(Kind, text);
     }
 };
 
@@ -82,8 +79,8 @@ pub const Set = struct {
 
     pub const all: Set = blk: {
         var s: Set = .{};
-        for (@typeInfo(Kind).@"enum".fields) |f| {
-            s.bits |= @as(u8, 1) << f.value;
+        for (@typeInfo(Kind).@"enum".field_values) |v| {
+            s.bits |= @as(u8, 1) << v;
         }
         break :blk s;
     };
@@ -107,11 +104,12 @@ pub const Set = struct {
     /// Write the held kinds as `read,typing`, for an env var or a listing.
     pub fn format(self: Set, writer: anytype) !void {
         var first = true;
-        inline for (@typeInfo(Kind).@"enum".fields) |f| {
-            const kind: Kind = @enumFromInt(f.value);
+        const info = @typeInfo(Kind).@"enum";
+        inline for (info.field_names, info.field_values) |fname, fval| {
+            const kind: Kind = @enumFromInt(fval);
             if (self.has(kind)) {
                 if (!first) try writer.writeAll(",");
-                try writer.writeAll(f.name);
+                try writer.writeAll(fname);
                 first = false;
             }
         }
@@ -136,11 +134,11 @@ pub const Set = struct {
 test "set round-trips through its own text form" {
     const s = (Set{}).with(.stream).with(.popup);
     var buf: [64]u8 = undefined;
-    var stream = std.io.fixedBufferStream(&buf);
-    try s.format(stream.writer());
-    try std.testing.expectEqualStrings("stream,popup", stream.getWritten());
+    var w: std.Io.Writer = .fixed(&buf);
+    try s.format(&w);
+    try std.testing.expectEqualStrings("stream,popup", w.buffered());
 
-    const back = Set.parse(stream.getWritten(), null).?;
+    const back = Set.parse(w.buffered(), null).?;
     try std.testing.expect(back.has(.stream));
     try std.testing.expect(back.has(.popup));
     try std.testing.expect(!back.has(.typing));
@@ -159,8 +157,8 @@ test "the baseline is read and nothing else" {
 }
 
 test "all holds every kind" {
-    inline for (@typeInfo(Kind).@"enum".fields) |f| {
-        try std.testing.expect(Set.all.has(@enumFromInt(f.value)));
+    inline for (@typeInfo(Kind).@"enum".field_values) |v| {
+        try std.testing.expect(Set.all.has(@enumFromInt(v)));
     }
 }
 

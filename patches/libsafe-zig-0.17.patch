@@ -1,0 +1,662 @@
+diff --git a/src/adapters/libfast_tls_context_adapter.zig b/src/adapters/libfast_tls_context_adapter.zig
+index 77102e8..37b175d 100644
+--- a/src/adapters/libfast_tls_context_adapter.zig
++++ b/src/adapters/libfast_tls_context_adapter.zig
+@@ -138,7 +138,7 @@ fn makeServerHelloWithExtensions(
+     allocator: std.mem.Allocator,
+     extensions: []const handshake_mod.Extension,
+ ) ![]u8 {
+-    const random: [32]u8 = [_]u8{0x33} ** 32;
++    const random: [32]u8 = @splat(0x33);
+     const msg = handshake_mod.ServerHello{
+         .random = random,
+         .cipher_suite = handshake_mod.TLS_AES_128_GCM_SHA256,
+@@ -202,7 +202,7 @@ test "adapter maps unsupported cipher suite from server hello" {
+     const client_hello = try tls_engine.beginClientHandshake("example.com", &offered, &[_]u8{});
+     defer tls_engine.freeBuffer(client_hello);
+ 
+-    const random: [32]u8 = [_]u8{0x44} ** 32;
++    const random: [32]u8 = @splat(0x44);
+     const sh = handshake_mod.ServerHello{
+         .random = random,
+         .cipher_suite = 0xFFFF,
+@@ -540,7 +540,7 @@ test "adapter unsupported cipher does not mutate client hello state" {
+     const ch = try tls_engine.beginClientHandshake("example.com", &offered, &[_]u8{});
+     defer tls_engine.freeBuffer(ch);
+ 
+-    const random: [32]u8 = [_]u8{0x22} ** 32;
++    const random: [32]u8 = @splat(0x22);
+     const sh = handshake_mod.ServerHello{
+         .random = random,
+         .cipher_suite = 0xDEAD,
+diff --git a/src/core/transport_params.zig b/src/core/transport_params.zig
+index d772627..2fcedcc 100644
+--- a/src/core/transport_params.zig
++++ b/src/core/transport_params.zig
+@@ -74,7 +74,7 @@ pub const TransportParams = struct {
+     }
+ 
+     pub fn encode(self: TransportParams, allocator: std.mem.Allocator) TransportParamsError![]u8 {
+-        var buf: std.ArrayList(u8) = .{};
++        var buf: std.ArrayList(u8) = .empty;
+         errdefer buf.deinit(allocator);
+ 
+         const encodeU64Param = struct {
+diff --git a/src/crypto/header_protection.zig b/src/crypto/header_protection.zig
+index d24f64a..8080ae6 100644
+--- a/src/crypto/header_protection.zig
++++ b/src/crypto/header_protection.zig
+@@ -60,7 +60,7 @@ pub const HeaderProtection = struct {
+         const nonce: [12]u8 = sample[0..12].*;
+ 
+         var mask: [16]u8 = undefined;
+-        const zeros: [16]u8 = [_]u8{0} ** 16;
++        const zeros: [16]u8 = @splat(0);
+         const ChaCha20 = crypto.stream.chacha.ChaCha20IETF;
+         ChaCha20.xor(&mask, &zeros, 0, key, nonce);
+ 
+diff --git a/src/crypto/keys.zig b/src/crypto/keys.zig
+index 5e180ae..9a33da7 100644
+--- a/src/crypto/keys.zig
++++ b/src/crypto/keys.zig
+@@ -74,7 +74,7 @@ pub fn hkdfExpandLabel(
+ ) KeyError!void {
+     if (output.len < length) return error.DerivationFailed;
+ 
+-    var hkdf_label: std.ArrayList(u8) = .{};
++    var hkdf_label: std.ArrayList(u8) = .empty;
+     defer hkdf_label.deinit(std.heap.page_allocator);
+ 
+     try hkdf_label.append(std.heap.page_allocator, @intCast((length >> 8) & 0xFF));
+diff --git a/src/ssh/auth_crypto.zig b/src/ssh/auth_crypto.zig
+index 4c97064..8dea5b3 100644
+--- a/src/ssh/auth_crypto.zig
++++ b/src/ssh/auth_crypto.zig
+@@ -103,7 +103,7 @@ test "auth signature verify rejects unsupported algorithm" {
+     offset += 4;
+     @memset(bad_blob[offset .. offset + 64], 0xAA);
+ 
+-    const pk: [32]u8 = [_]u8{0x11} ** 32;
++    const pk: [32]u8 = @splat(0x11);
+     try std.testing.expectError(
+         error.SignatureAlgorithmMismatch,
+         verify_ed25519_auth_signature_blob("payload", bad_blob, &pk),
+@@ -144,7 +144,7 @@ test "auth signature verify maps invalid signature length" {
+     offset += 4;
+     @memset(bad_blob[offset .. offset + 63], 0xBB);
+ 
+-    const pk: [32]u8 = [_]u8{0x33} ** 32;
++    const pk: [32]u8 = @splat(0x33);
+     try std.testing.expectError(
+         error.SignatureLengthInvalid,
+         verify_ed25519_auth_signature_blob("payload", bad_blob, &pk),
+diff --git a/src/ssh/ecdh.zig b/src/ssh/ecdh.zig
+index 4d86103..57819ff 100644
+--- a/src/ssh/ecdh.zig
++++ b/src/ssh/ecdh.zig
+@@ -16,9 +16,7 @@ pub const KeyPair = struct {
+         var private_key: [private_key_size]u8 = undefined;
+         random.bytes(&private_key);
+ 
+-        const public_key = std.crypto.dh.X25519.recoverPublicKey(private_key) catch {
+-            return error.KeyExchangeFailed;
+-        };
++        const public_key = std.crypto.dh.X25519.recoverPublicKey(private_key);
+ 
+         return .{
+             .public_key = public_key,
+@@ -27,9 +25,7 @@ pub const KeyPair = struct {
+     }
+ 
+     pub fn from_private_key(private_key: [private_key_size]u8) EcdhError!KeyPair {
+-        const public_key = std.crypto.dh.X25519.recoverPublicKey(private_key) catch {
+-            return error.KeyExchangeFailed;
+-        };
++        const public_key = std.crypto.dh.X25519.recoverPublicKey(private_key);
+ 
+         return .{
+             .public_key = public_key,
+@@ -65,7 +61,7 @@ test "x25519 key exchange" {
+ }
+ 
+ test "x25519 from_private_key derives deterministic public key" {
+-    const private_key = [_]u8{0x42} ** private_key_size;
++    const private_key: [private_key_size]u8 = @splat(0x42);
+ 
+     const a = try KeyPair.from_private_key(private_key);
+     const b = try KeyPair.from_private_key(private_key);
+@@ -75,8 +71,8 @@ test "x25519 from_private_key derives deterministic public key" {
+ }
+ 
+ test "x25519 exchange is deterministic for fixed inputs" {
+-    const alice_priv = [_]u8{0x11} ** private_key_size;
+-    const bob_priv = [_]u8{0x22} ** private_key_size;
++    const alice_priv: [private_key_size]u8 = @splat(0x11);
++    const bob_priv: [private_key_size]u8 = @splat(0x22);
+ 
+     const alice = try KeyPair.from_private_key(alice_priv);
+     const bob = try KeyPair.from_private_key(bob_priv);
+diff --git a/src/ssh/hostkey.zig b/src/ssh/hostkey.zig
+index c3a0170..23d93d4 100644
+--- a/src/ssh/hostkey.zig
++++ b/src/ssh/hostkey.zig
+@@ -147,7 +147,7 @@ pub fn fingerprint_sha256(allocator: std.mem.Allocator, host_key_blob: []const u
+ 
+ test "host key blob roundtrip" {
+     const allocator = std.testing.allocator;
+-    const public_key: [32]u8 = [_]u8{0x11} ** 32;
++    const public_key: [32]u8 = @splat(0x11);
+ 
+     const blob = try encode_ed25519_host_key_blob(allocator, &public_key);
+     defer allocator.free(blob);
+@@ -158,7 +158,7 @@ test "host key blob roundtrip" {
+ 
+ test "strict host key validator rejects trailing bytes" {
+     const allocator = std.testing.allocator;
+-    const public_key: [32]u8 = [_]u8{0xA5} ** 32;
++    const public_key: [32]u8 = @splat(0xA5);
+ 
+     const blob = try encode_ed25519_host_key_blob(allocator, &public_key);
+     defer allocator.free(blob);
+@@ -175,7 +175,7 @@ test "strict host key validator rejects trailing bytes" {
+ 
+ test "strict signature validator rejects trailing bytes" {
+     const allocator = std.testing.allocator;
+-    const signature: [64]u8 = [_]u8{0x5A} ** 64;
++    const signature: [64]u8 = @splat(0x5A);
+ 
+     const blob = try encode_ed25519_signature_blob(allocator, &signature);
+     defer allocator.free(blob);
+@@ -191,21 +191,21 @@ test "strict signature validator rejects trailing bytes" {
+ }
+ 
+ test "host key decode rejects oversized algorithm field" {
+-    var blob: [4]u8 = [_]u8{0x00} ** 4;
++    var blob: [4]u8 = @splat(0x00);
+     std.mem.writeInt(u32, blob[0..4], @intCast(MAX_SSH_BLOB_FIELD_LENGTH + 1), .big);
+     try std.testing.expectError(error.BlobTooLarge, decode_ed25519_host_key_blob(blob[0..]));
+ }
+ 
+ test "signature decode rejects oversized algorithm field" {
+-    var blob: [4]u8 = [_]u8{0x00} ** 4;
++    var blob: [4]u8 = @splat(0x00);
+     std.mem.writeInt(u32, blob[0..4], @intCast(MAX_SSH_BLOB_FIELD_LENGTH + 1), .big);
+     try std.testing.expectError(error.BlobTooLarge, decode_ed25519_signature_blob(blob[0..]));
+ }
+ 
+ test "strict validators accept valid host key and signature blobs" {
+     const allocator = std.testing.allocator;
+-    const public_key: [32]u8 = [_]u8{0x12} ** 32;
+-    const signature: [64]u8 = [_]u8{0x34} ** 64;
++    const public_key: [32]u8 = @splat(0x12);
++    const signature: [64]u8 = @splat(0x34);
+ 
+     const host_key_blob = try encode_ed25519_host_key_blob(allocator, &public_key);
+     defer allocator.free(host_key_blob);
+@@ -239,7 +239,7 @@ test "strict decoders reject unsupported algorithm names" {
+ 
+ test "host key fingerprint is deterministic and prefixed" {
+     const allocator = std.testing.allocator;
+-    const public_key: [32]u8 = [_]u8{0x77} ** 32;
++    const public_key: [32]u8 = @splat(0x77);
+ 
+     const host_key_blob = try encode_ed25519_host_key_blob(allocator, &public_key);
+     defer allocator.free(host_key_blob);
+diff --git a/src/ssh/kex_methods.zig b/src/ssh/kex_methods.zig
+index 8355e28..1b6394f 100644
+--- a/src/ssh/kex_methods.zig
++++ b/src/ssh/kex_methods.zig
+@@ -110,8 +110,8 @@ pub const KexState = struct {
+         switch (self.method) {
+             .curve25519_sha256 => {
+                 var private: [32]u8 = undefined;
+-                crypto.random.bytes(&private);
+-                const public = crypto.dh.X25519.recoverPublicKey(private) catch return error.KeyExchangeFailed;
++                std.Io.Threaded.global_single_threaded.io().random(&private);
++                const public = crypto.dh.X25519.recoverPublicKey(private);
+                 self.curve25519_private = private;
+                 self.curve25519_public = public;
+                 return self.allocator.dupe(u8, &public);
+@@ -201,7 +201,7 @@ pub fn assemble_exchange_hash_transcript(
+     allocator: std.mem.Allocator,
+     input: ExchangeHashTranscriptInput,
+ ) KexError![]u8 {
+-    var out: std.ArrayList(u8) = .{};
++    var out: std.ArrayList(u8) = .empty;
+     defer out.deinit(allocator);
+ 
+     try out.appendSlice(allocator, input.client_id_string);
+diff --git a/src/ssh/obfuscation.zig b/src/ssh/obfuscation.zig
+index 095af81..4733a73 100644
+--- a/src/ssh/obfuscation.zig
++++ b/src/ssh/obfuscation.zig
+@@ -33,7 +33,7 @@ pub const ObfuscatedEnvelope = struct {
+         if (output.len < plaintext.len + OVERHEAD) return error.BufferTooSmall;
+ 
+         var nonce: [NONCE_LEN]u8 = undefined;
+-        crypto.random.bytes(&nonce);
++        std.Io.Threaded.global_single_threaded.io().random(&nonce);
+         nonce[0] |= 0x80;
+ 
+         const Aes256Gcm = crypto.aead.aes_gcm.Aes256Gcm;
+diff --git a/src/ssh/rekey.zig b/src/ssh/rekey.zig
+index f766d67..5f3252c 100644
+--- a/src/ssh/rekey.zig
++++ b/src/ssh/rekey.zig
+@@ -197,8 +197,8 @@ test "derive next generation traffic secrets varies by generation" {
+ 
+ test "derive updated traffic secrets is deterministic and generation scoped" {
+     var current = RekeyTrafficSecrets{
+-        .client_to_server = [_]u8{0x1A} ** 32,
+-        .server_to_client = [_]u8{0x2B} ** 32,
++        .client_to_server = @splat(0x1A),
++        .server_to_client = @splat(0x2B),
+     };
+     defer current.zeroize();
+ 
+@@ -217,8 +217,8 @@ test "derive updated traffic secrets is deterministic and generation scoped" {
+ 
+ test "derive updated traffic secrets separates contexts" {
+     var current = RekeyTrafficSecrets{
+-        .client_to_server = [_]u8{0x9C} ** 32,
+-        .server_to_client = [_]u8{0x3D} ** 32,
++        .client_to_server = @splat(0x9C),
++        .server_to_client = @splat(0x3D),
+     };
+     defer current.zeroize();
+ 
+@@ -236,8 +236,8 @@ test "derive updated traffic secrets separates contexts" {
+ 
+ test "derive updated traffic secrets does not mutate source secrets" {
+     var current = RekeyTrafficSecrets{
+-        .client_to_server = [_]u8{0xA7} ** 32,
+-        .server_to_client = [_]u8{0xB8} ** 32,
++        .client_to_server = @splat(0xA7),
++        .server_to_client = @splat(0xB8),
+     };
+     defer current.zeroize();
+ 
+@@ -263,14 +263,15 @@ test "owned secret buffer stores independent copy" {
+ 
+ test "rekey traffic secrets zeroize clears both directions" {
+     var secrets = RekeyTrafficSecrets{
+-        .client_to_server = [_]u8{0x11} ** 32,
+-        .server_to_client = [_]u8{0x22} ** 32,
++        .client_to_server = @splat(0x11),
++        .server_to_client = @splat(0x22),
+     };
+ 
+     secrets.zeroize();
+ 
+-    try std.testing.expectEqualSlices(u8, &[_]u8{0} ** 32, &secrets.client_to_server);
+-    try std.testing.expectEqualSlices(u8, &[_]u8{0} ** 32, &secrets.server_to_client);
++    const expected_zero: [32]u8 = @splat(0);
++    try std.testing.expectEqualSlices(u8, &expected_zero, &secrets.client_to_server);
++    try std.testing.expectEqualSlices(u8, &expected_zero, &secrets.server_to_client);
+ }
+ 
+ test "owned secret buffer deinit resets slice" {
+diff --git a/src/ssh/secret_derivation.zig b/src/ssh/secret_derivation.zig
+index 51df98a..7f2afed 100644
+--- a/src/ssh/secret_derivation.zig
++++ b/src/ssh/secret_derivation.zig
+@@ -444,15 +444,16 @@ test "encode canonical positive mpint rejects oversized input" {
+ 
+ test "quic secrets zeroize clears both directions" {
+     var secrets = QuicSecrets{
+-        .client_initial_secret = [_]u8{0xAA} ** 32,
+-        .server_initial_secret = [_]u8{0x55} ** 32,
++        .client_initial_secret = @splat(0xAA),
++        .server_initial_secret = @splat(0x55),
+         .hash_algorithm = .sha256,
+     };
+ 
+     secrets.zeroize();
+ 
+-    try std.testing.expectEqualSlices(u8, &[_]u8{0} ** 32, &secrets.client_initial_secret);
+-    try std.testing.expectEqualSlices(u8, &[_]u8{0} ** 32, &secrets.server_initial_secret);
++    const expected_zero: [32]u8 = @splat(0);
++    try std.testing.expectEqualSlices(u8, &expected_zero, &secrets.client_initial_secret);
++    try std.testing.expectEqualSlices(u8, &expected_zero, &secrets.server_initial_secret);
+ }
+ 
+ test "expand label is deterministic across invocations" {
+diff --git a/src/tls/diagnostics.zig b/src/tls/diagnostics.zig
+index 51d3bcb..225f0a5 100644
+--- a/src/tls/diagnostics.zig
++++ b/src/tls/diagnostics.zig
+@@ -121,7 +121,7 @@ test "build diagnostics includes redacted fingerprints and lengths" {
+ 
+ test "emit keylog line validates inputs" {
+     const allocator = std.testing.allocator;
+-    const random = [_]u8{0x11} ** 32;
++    const random: [32]u8 = @splat(0x11);
+ 
+     try std.testing.expectError(error.EmptyLabel, emit_keylog_line(allocator, dummy_callback, "", &random, "secret"));
+     try std.testing.expectError(error.EmptySecret, emit_keylog_line(allocator, dummy_callback, "CLIENT_TRAFFIC_SECRET_0", &random, ""));
+@@ -133,7 +133,7 @@ test "emit keylog line validates inputs" {
+ 
+ test "emit keylog line format" {
+     const allocator = std.testing.allocator;
+-    const random = [_]u8{0xAB} ** 32;
++    const random: [32]u8 = @splat(0xAB);
+     const secret = [_]u8{ 0x01, 0x02, 0x03, 0x04 };
+ 
+     captured_len = 0;
+@@ -144,7 +144,7 @@ test "emit keylog line format" {
+     try std.testing.expect(std.mem.endsWith(u8, line, " 01020304\n"));
+ }
+ 
+-var captured_buf: [256]u8 = [_]u8{0} ** 256;
++var captured_buf: [256]u8 = @splat(0);
+ var captured_len: usize = 0;
+ 
+ fn dummy_callback(_: []const u8) void {}
+diff --git a/src/tls/finished.zig b/src/tls/finished.zig
+index 4eb6685..018db41 100644
+--- a/src/tls/finished.zig
++++ b/src/tls/finished.zig
+@@ -57,7 +57,7 @@ test "verify finished data accepts matching payload" {
+     defer ks.deinit();
+     ks.updateTranscript("transcript");
+ 
+-    const server_handshake_secret = [_]u8{0x33} ** 32;
++    const server_handshake_secret: [32]u8 = @splat(0x33);
+ 
+     var finished_key: [32]u8 = undefined;
+     try keys_mod.hkdfExpandLabel(
+@@ -83,8 +83,8 @@ test "verify finished data rejects mismatched payload" {
+     defer ks.deinit();
+     ks.updateTranscript("transcript");
+ 
+-    const server_handshake_secret = [_]u8{0x44} ** 32;
+-    const wrong = [_]u8{0xAA} ** 32;
++    const server_handshake_secret: [32]u8 = @splat(0x44);
++    const wrong: [32]u8 = @splat(0xAA);
+ 
+     try std.testing.expectError(error.VerificationFailed, verify_finished_data(allocator, &ks, &server_handshake_secret, &wrong));
+ }
+diff --git a/src/tls/handshake.zig b/src/tls/handshake.zig
+index 6857df3..2018832 100644
+--- a/src/tls/handshake.zig
++++ b/src/tls/handshake.zig
+@@ -38,7 +38,7 @@ pub const ClientHello = struct {
+     extensions: []const Extension,
+ 
+     pub fn encode(self: ClientHello, allocator: std.mem.Allocator) HandshakeError![]u8 {
+-        var data: std.ArrayList(u8) = .{};
++        var data: std.ArrayList(u8) = .empty;
+         errdefer data.deinit(allocator);
+ 
+         try data.append(allocator, @intFromEnum(HandshakeType.client_hello));
+@@ -134,7 +134,7 @@ pub const ServerHello = struct {
+     extensions: []const Extension,
+ 
+     pub fn encode(self: ServerHello, allocator: std.mem.Allocator) HandshakeError![]u8 {
+-        var data: std.ArrayList(u8) = .{};
++        var data: std.ArrayList(u8) = .empty;
+         errdefer data.deinit(allocator);
+ 
+         try data.append(allocator, @intFromEnum(HandshakeType.server_hello));
+@@ -256,13 +256,13 @@ fn encodeExtensions(data: *std.ArrayList(u8), allocator: std.mem.Allocator, exte
+ test "client and server hello encode parse" {
+     const allocator = std.testing.allocator;
+     const suites = [_]u16{TLS_AES_128_GCM_SHA256};
+-    const ch = ClientHello{ .random = [_]u8{0} ** 32, .cipher_suites = &suites, .extensions = &.{} };
++    const ch = ClientHello{ .random = @splat(0), .cipher_suites = &suites, .extensions = &.{} };
+     const ch_bytes = try ch.encode(allocator);
+     defer allocator.free(ch_bytes);
+     const parsed_ch = try parseClientHello(ch_bytes);
+     try std.testing.expect(parsed_ch.cipher_suites.len == 2);
+ 
+-    const sh = ServerHello{ .random = [_]u8{1} ** 32, .cipher_suite = TLS_AES_128_GCM_SHA256, .extensions = &.{} };
++    const sh = ServerHello{ .random = @splat(1), .cipher_suite = TLS_AES_128_GCM_SHA256, .extensions = &.{} };
+     const sh_bytes = try sh.encode(allocator);
+     defer allocator.free(sh_bytes);
+     const parsed_sh = try parseServerHello(sh_bytes);
+@@ -272,7 +272,7 @@ test "client and server hello encode parse" {
+ test "parse client hello rejects truncated message" {
+     const allocator = std.testing.allocator;
+     const suites = [_]u16{TLS_AES_128_GCM_SHA256};
+-    const ch = ClientHello{ .random = [_]u8{0x10} ** 32, .cipher_suites = &suites, .extensions = &.{} };
++    const ch = ClientHello{ .random = @splat(0x10), .cipher_suites = &suites, .extensions = &.{} };
+     const encoded = try ch.encode(allocator);
+     defer allocator.free(encoded);
+ 
+@@ -282,7 +282,7 @@ test "parse client hello rejects truncated message" {
+ test "parse client hello rejects invalid cipher suite list length" {
+     const allocator = std.testing.allocator;
+     const suites = [_]u16{TLS_AES_128_GCM_SHA256};
+-    const ch = ClientHello{ .random = [_]u8{0x20} ** 32, .cipher_suites = &suites, .extensions = &.{} };
++    const ch = ClientHello{ .random = @splat(0x20), .cipher_suites = &suites, .extensions = &.{} };
+     const encoded = try ch.encode(allocator);
+     defer allocator.free(encoded);
+ 
+@@ -298,7 +298,7 @@ test "parse client hello rejects invalid cipher suite list length" {
+ 
+ test "parse server hello rejects truncated message" {
+     const allocator = std.testing.allocator;
+-    const sh = ServerHello{ .random = [_]u8{0x30} ** 32, .cipher_suite = TLS_AES_128_GCM_SHA256, .extensions = &.{} };
++    const sh = ServerHello{ .random = @splat(0x30), .cipher_suite = TLS_AES_128_GCM_SHA256, .extensions = &.{} };
+     const encoded = try sh.encode(allocator);
+     defer allocator.free(encoded);
+ 
+@@ -337,7 +337,7 @@ test "find unique extension returns null when extension is absent" {
+ test "parse client hello rejects unsupported legacy version" {
+     const allocator = std.testing.allocator;
+     const suites = [_]u16{TLS_AES_128_GCM_SHA256};
+-    const ch = ClientHello{ .random = [_]u8{0x55} ** 32, .cipher_suites = &suites, .extensions = &.{} };
++    const ch = ClientHello{ .random = @splat(0x55), .cipher_suites = &suites, .extensions = &.{} };
+     const encoded = try ch.encode(allocator);
+     defer allocator.free(encoded);
+ 
+@@ -351,7 +351,7 @@ test "parse client hello rejects unsupported legacy version" {
+ 
+ test "parse server hello rejects unsupported legacy version" {
+     const allocator = std.testing.allocator;
+-    const sh = ServerHello{ .random = [_]u8{0x66} ** 32, .cipher_suite = TLS_AES_128_GCM_SHA256, .extensions = &.{} };
++    const sh = ServerHello{ .random = @splat(0x66), .cipher_suite = TLS_AES_128_GCM_SHA256, .extensions = &.{} };
+     const encoded = try sh.encode(allocator);
+     defer allocator.free(encoded);
+ 
+@@ -374,7 +374,7 @@ test "client hello encode rejects oversized extension data" {
+         .extension_type = @intFromEnum(ExtensionType.quic_transport_parameters),
+         .extension_data = oversized,
+     }};
+-    const ch = ClientHello{ .random = [_]u8{0x77} ** 32, .cipher_suites = &suites, .extensions = &ext };
++    const ch = ClientHello{ .random = @splat(0x77), .cipher_suites = &suites, .extensions = &ext };
+ 
+     try std.testing.expectError(error.InvalidMessage, ch.encode(allocator));
+ }
+@@ -389,7 +389,7 @@ test "server hello encode rejects oversized extension data" {
+         .extension_type = @intFromEnum(ExtensionType.application_layer_protocol_negotiation),
+         .extension_data = oversized,
+     }};
+-    const sh = ServerHello{ .random = [_]u8{0x88} ** 32, .cipher_suite = TLS_AES_128_GCM_SHA256, .extensions = &ext };
++    const sh = ServerHello{ .random = @splat(0x88), .cipher_suite = TLS_AES_128_GCM_SHA256, .extensions = &ext };
+ 
+     try std.testing.expectError(error.InvalidMessage, sh.encode(allocator));
+ }
+@@ -397,7 +397,7 @@ test "server hello encode rejects oversized extension data" {
+ test "parse client hello rejects zero compression methods" {
+     const allocator = std.testing.allocator;
+     const suites = [_]u16{TLS_AES_128_GCM_SHA256};
+-    const ch = ClientHello{ .random = [_]u8{0x44} ** 32, .cipher_suites = &suites, .extensions = &.{} };
++    const ch = ClientHello{ .random = @splat(0x44), .cipher_suites = &suites, .extensions = &.{} };
+     const encoded = try ch.encode(allocator);
+     defer allocator.free(encoded);
+ 
+diff --git a/src/tls/interop.zig b/src/tls/interop.zig
+index e2bb437..276bcc5 100644
+--- a/src/tls/interop.zig
++++ b/src/tls/interop.zig
+@@ -121,7 +121,7 @@ test "interop hook reports success for valid server hello" {
+         },
+     };
+     const sh = handshake_mod.ServerHello{
+-        .random = [_]u8{0x61} ** 32,
++        .random = @splat(0x61),
+         .cipher_suite = handshake_mod.TLS_AES_128_GCM_SHA256,
+         .extensions = &ext,
+     };
+@@ -150,7 +150,7 @@ test "interop hook reports alpn mismatch" {
+         },
+     };
+     const sh = handshake_mod.ServerHello{
+-        .random = [_]u8{0x62} ** 32,
++        .random = @splat(0x62),
+         .cipher_suite = handshake_mod.TLS_AES_128_GCM_SHA256,
+         .extensions = &ext,
+     };
+@@ -165,7 +165,7 @@ test "interop hook reports unsupported cipher and malformed payload" {
+     const allocator = std.testing.allocator;
+ 
+     const bad_cipher_sh = handshake_mod.ServerHello{
+-        .random = [_]u8{0x63} ** 32,
++        .random = @splat(0x63),
+         .cipher_suite = 0xDEAD,
+         .extensions = &[_]handshake_mod.Extension{},
+     };
+diff --git a/src/tls/tls_context.zig b/src/tls/tls_context.zig
+index fafee43..e4b889a 100644
+--- a/src/tls/tls_context.zig
++++ b/src/tls/tls_context.zig
+@@ -48,7 +48,7 @@ pub const TlsContext = struct {
+             .allocator = allocator,
+             .is_client = is_client,
+             .state = .idle,
+-            .transcript = .{},
++            .transcript = .empty,
+         };
+     }
+ 
+@@ -83,7 +83,7 @@ pub const TlsContext = struct {
+         }
+ 
+         var random: [32]u8 = undefined;
+-        std.crypto.random.bytes(&random);
++        std.Io.Threaded.global_single_threaded.io().random(&random);
+ 
+         const cipher_suites = [_]u16{
+             handshake_mod.TLS_AES_128_GCM_SHA256,
+@@ -160,7 +160,7 @@ pub const TlsContext = struct {
+         self.selected_alpn = try self.allocator.dupe(u8, selected_alpn);
+ 
+         var random: [32]u8 = undefined;
+-        std.crypto.random.bytes(&random);
++        std.Io.Threaded.global_single_threaded.io().random(&random);
+ 
+         const ext = [_]handshake_mod.Extension{
+             .{ .extension_type = @intFromEnum(handshake_mod.ExtensionType.application_layer_protocol_negotiation), .extension_data = selected_alpn_wire },
+@@ -429,7 +429,7 @@ fn makeServerHelloWithExtensions(
+     allocator: std.mem.Allocator,
+     extensions: []const handshake_mod.Extension,
+ ) ![]u8 {
+-    const random: [32]u8 = [_]u8{77} ** 32;
++    const random: [32]u8 = @splat(77);
+     const msg = handshake_mod.ServerHello{
+         .random = random,
+         .cipher_suite = handshake_mod.TLS_AES_128_GCM_SHA256,
+@@ -629,7 +629,7 @@ test "select server alpn from client hello requires ALPN extension" {
+     const allocator = std.testing.allocator;
+ 
+     const suites = [_]u16{handshake_mod.TLS_AES_128_GCM_SHA256};
+-    const random: [32]u8 = [_]u8{0x99} ** 32;
++    const random: [32]u8 = @splat(0x99);
+     const tp_payload = [_]u8{0x00};
+     const extensions = [_]handshake_mod.Extension{.{
+         .extension_type = @intFromEnum(handshake_mod.ExtensionType.quic_transport_parameters),
+@@ -658,7 +658,7 @@ test "build server hello rejects client hello without transport parameters" {
+     defer server.deinit();
+ 
+     const suites = [_]u16{handshake_mod.TLS_AES_128_GCM_SHA256};
+-    const random: [32]u8 = [_]u8{0x42} ** 32;
++    const random: [32]u8 = @splat(0x42);
+     const alpn_offer = [_]u8{ 0x00, 0x03, 0x02, 'h', '3' };
+     const client_ext = [_]handshake_mod.Extension{.{
+         .extension_type = @intFromEnum(handshake_mod.ExtensionType.application_layer_protocol_negotiation),
+@@ -698,7 +698,7 @@ test "build server hello rejects duplicate client transport parameters" {
+     defer allocator.free(client_tp_encoded);
+ 
+     const suites = [_]u16{handshake_mod.TLS_AES_128_GCM_SHA256};
+-    const random: [32]u8 = [_]u8{0x43} ** 32;
++    const random: [32]u8 = @splat(0x43);
+     const alpn_offer = [_]u8{ 0x00, 0x03, 0x02, 'h', '3' };
+     const client_ext = [_]handshake_mod.Extension{
+         .{ .extension_type = @intFromEnum(handshake_mod.ExtensionType.application_layer_protocol_negotiation), .extension_data = &alpn_offer },
+@@ -796,7 +796,7 @@ test "build server hello unsupported cipher offer leaves server idle" {
+     defer server.deinit();
+ 
+     const suites = [_]u16{0x00FF};
+-    const random: [32]u8 = [_]u8{0x11} ** 32;
++    const random: [32]u8 = @splat(0x11);
+     const alpn_offer = [_]u8{ 0x00, 0x03, 0x02, 'h', '3' };
+ 
+     var client_tp = transport_params_mod.TransportParams.defaultClient();
+@@ -845,7 +845,7 @@ test "build server hello rejects client hello without ALPN extension" {
+         .extension_data = client_tp_encoded,
+     }};
+     const ch = handshake_mod.ClientHello{
+-        .random = [_]u8{0x21} ** 32,
++        .random = @splat(0x21),
+         .cipher_suites = &suites,
+         .extensions = &ext,
+     };
+@@ -883,7 +883,7 @@ test "build server hello rejects malformed client ALPN extension payload" {
+         .{ .extension_type = @intFromEnum(handshake_mod.ExtensionType.quic_transport_parameters), .extension_data = client_tp_encoded },
+     };
+     const ch = handshake_mod.ClientHello{
+-        .random = [_]u8{0x31} ** 32,
++        .random = @splat(0x31),
+         .cipher_suites = &suites,
+         .extensions = &ext,
+     };
+@@ -917,7 +917,7 @@ test "process server hello rejects unsupported cipher without mutating client st
+     defer allocator.free(ch);
+ 
+     const sh = handshake_mod.ServerHello{
+-        .random = [_]u8{0x41} ** 32,
++        .random = @splat(0x41),
+         .cipher_suite = 0xDEAD,
+         .extensions = &[_]handshake_mod.Extension{},
+     };
+@@ -1174,7 +1174,7 @@ test "verify finished data accepts matching verify_data" {
+     defer ks.deinit();
+     ks.updateTranscript("transcript-bytes");
+ 
+-    const server_handshake_secret = [_]u8{0x5A} ** 32;
++    const server_handshake_secret: [32]u8 = @splat(0x5A);
+ 
+     var finished_key: [32]u8 = undefined;
+     defer @memset(&finished_key, 0);
+@@ -1205,8 +1205,8 @@ test "verify finished data rejects wrong length" {
+     defer ks.deinit();
+     ks.updateTranscript("transcript-bytes");
+ 
+-    const server_handshake_secret = [_]u8{0x7B} ** 32;
+-    const short_verify = [_]u8{0x01} ** 31;
++    const server_handshake_secret: [32]u8 = @splat(0x7B);
++    const short_verify: [31]u8 = @splat(0x01);
+     try std.testing.expectError(
+         error.HandshakeFailed,
+         ctx.verifyFinishedData(&ks, &server_handshake_secret, &short_verify),
+@@ -1223,8 +1223,8 @@ test "verify finished data rejects mismatched payload" {
+     defer ks.deinit();
+     ks.updateTranscript("transcript-bytes");
+ 
+-    const server_handshake_secret = [_]u8{0x11} ** 32;
+-    const wrong_verify = [_]u8{0x22} ** 32;
++    const server_handshake_secret: [32]u8 = @splat(0x11);
++    const wrong_verify: [32]u8 = @splat(0x22);
+     try std.testing.expectError(
+         error.HandshakeFailed,
+         ctx.verifyFinishedData(&ks, &server_handshake_secret, &wrong_verify),
+@@ -1341,7 +1341,7 @@ test "build server hello chooses preferred cipher over client order" {
+         .{ .extension_type = @intFromEnum(handshake_mod.ExtensionType.quic_transport_parameters), .extension_data = client_tp_encoded },
+     };
+     const ch = handshake_mod.ClientHello{
+-        .random = [_]u8{0xA1} ** 32,
++        .random = @splat(0xA1),
+         .cipher_suites = &suites,
+         .extensions = &ext,
+     };

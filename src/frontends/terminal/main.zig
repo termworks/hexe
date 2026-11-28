@@ -3,10 +3,6 @@ const posix = std.posix;
 const core = @import("core");
 const terminal = @import("terminal.zig");
 
-const c = @cImport({
-    @cInclude("stdlib.h");
-});
-
 const FrontendAttach = core.FrontendAttach;
 const FrontendRuntime = core.FrontendRuntime;
 const FrontendConnectOptions = core.FrontendConnectOptions;
@@ -40,11 +36,11 @@ var global_state: std.atomic.Value(?*State) = std.atomic.Value(?*State).init(nul
 /// the handler only does a relaxed atomic store.
 pub var winch_pending: std.atomic.Value(bool) = std.atomic.Value(bool).init(true);
 
-fn sigwinchHandler(_: c_int) callconv(.c) void {
+fn sigwinchHandler(_: posix.SIG) callconv(.c) void {
     winch_pending.store(true, .release);
 }
 
-fn sighupHandler(_: c_int) callconv(.c) void {
+fn sighupHandler(_: posix.SIG) callconv(.c) void {
     if (global_state.load(.acquire)) |state| {
         state.runtime.requestFrontendDisconnectStop();
     }
@@ -52,7 +48,7 @@ fn sighupHandler(_: c_int) callconv(.c) void {
 
 /// SIGTERM/SIGINT handler: gracefully stop the main loop.
 /// This allows the defer cleanup to run (disable kitty keyboard protocol, etc.).
-fn sigtermHandler(_: c_int) callconv(.c) void {
+fn sigtermHandler(_: posix.SIG) callconv(.c) void {
     if (global_state.load(.acquire)) |state| {
         state.running = false;
     }
@@ -105,7 +101,7 @@ const ResolvedAttachTarget = union(enum) {
 fn resolveDotAttachTarget(allocator: std.mem.Allocator, runtime: *FrontendRuntime, original: []const u8) !ResolvedAttachTarget {
     if (!std.mem.eql(u8, original, ".")) return .{ .exact = .{ .target = original } };
 
-    const cwd = try std.fs.cwd().realpathAlloc(allocator, ".");
+    const cwd = try std.Io.Dir.cwd().realPathFileAlloc(core.compat.io(), ".", allocator);
     defer allocator.free(cwd);
 
     var sessions: [64]DetachedSessionInfo = undefined;
@@ -156,13 +152,12 @@ fn resolveDotAttachTarget(allocator: std.mem.Allocator, runtime: *FrontendRuntim
 
     // Multiple sessions match cwd: on a TTY, open the unified vaxis session
     // picker; on a non-TTY (scripts), print candidates and fail cleanly.
-    if (std.posix.isatty(std.posix.STDIN_FILENO) and std.posix.isatty(std.posix.STDOUT_FILENO)) {
+    if (core.compat.isatty(std.posix.STDIN_FILENO) and core.compat.isatty(std.posix.STDOUT_FILENO)) {
         return .pick_cwd;
     }
 
     var buf: [4096]u8 = undefined;
-    var stream = std.io.fixedBufferStream(&buf);
-    const w = stream.writer();
+    var w = std.Io.Writer.fixed(&buf);
     w.print("Multiple sessions rooted at {s}:\n", .{cwd}) catch {};
     for (matches[0..match_count]) |session_idx| {
         const session = sessions[session_idx];
@@ -171,7 +166,7 @@ fn resolveDotAttachTarget(allocator: std.mem.Allocator, runtime: *FrontendRuntim
         w.print("  [{s}] {s} ({d} panes){s}\n", .{ session.session_id[0..8], name, session.pane_count, state_tag }) catch {};
     }
     w.print("Attach by UUID prefix instead (e.g. `hexe attach <id>`).\n", .{}) catch {};
-    writeStartupMessage(stream.getWritten());
+    writeStartupMessage(w.buffered());
     return error.InvalidSelection;
 }
 
@@ -225,7 +220,7 @@ pub fn run(terminal_args: TerminalArgs) !void {
         };
         if (sess_count > 0) {
             std.debug.print("Sessions (attach by name or UUID prefix; attached ones are stolen):\n", .{});
-            const instance = std.posix.getenv("HEXE_INSTANCE");
+            const instance = core.compat.getenv("HEXE_INSTANCE");
             for (sessions[0..sess_count]) |s| {
                 const name = s.session_name[0..s.session_name_len];
                 const base_root = s.base_root[0..s.base_root_len];
@@ -404,15 +399,15 @@ pub fn run(terminal_args: TerminalArgs) !void {
     }
 
     // Keep the legacy env var for shell integrations.
-    _ = c.setenv("HEXE_MUX_SOCKET", "1", 1);
+    core.compat.setEnvVar("HEXE_MUX_SOCKET", "1");
 
     // Panes inherit this, so anything running in one — the CLI included — can
     // build palette sequences on the number this session actually listens on
     // rather than guessing the default.
     {
         var osc_buf: [16]u8 = undefined;
-        const osc_z = std.fmt.bufPrintZ(&osc_buf, "{d}", .{core.palette.default_osc}) catch "1330";
-        _ = c.setenv("HEXE_PALETTE_OSC", osc_z.ptr, 1);
+        const osc_str = std.fmt.bufPrint(&osc_buf, "{d}", .{core.palette.default_osc}) catch "1330";
+        core.compat.setEnvVar("HEXE_PALETTE_OSC", osc_str);
     }
 
     // Connect to ses daemon FIRST (start it if needed).
@@ -447,11 +442,8 @@ pub fn run(terminal_args: TerminalArgs) !void {
 
     // Export session ID so child panes can identify their parent terminal session.
     // Must happen BEFORE createTab/reattach which fork pane shells.
-    var session_id_z: [33]u8 = undefined;
     const session_uuid = state.runtime.sessionUuid();
-    @memcpy(session_id_z[0..32], &session_uuid);
-    session_id_z[32] = 0;
-    _ = c.setenv("HEXE_SESSION", &session_id_z, 1);
+    core.compat.setEnvVar("HEXE_SESSION", &session_uuid);
 
     var restored_existing_target = false;
 
@@ -465,13 +457,13 @@ pub fn run(terminal_args: TerminalArgs) !void {
     if (terminal_args.attach) |uuid_prefix| {
         var attach_attempt: usize = 0;
         attach_retry: while (true) : (attach_attempt += 1) {
-            if (attach_attempt > 0) std.Thread.sleep(250 * std.time.ns_per_ms);
+            if (attach_attempt > 0) core.compat.sleepNs(250 * std.time.ns_per_ms);
             const last_try = attach_attempt + 1 >= 4;
             var resolved_attach = resolveDotAttachTarget(allocator, state.runtime, uuid_prefix) catch |err| {
                 debugLog("attach: failed to resolve target {s}: {s} (attempt {d})", .{ uuid_prefix, @errorName(err), attach_attempt + 1 });
                 if (err == error.SessionNotFound and !last_try) continue :attach_retry;
                 if (err == error.SessionNotFound) {
-                    const cwd = std.fs.cwd().realpathAlloc(allocator, ".") catch null;
+                    const cwd = std.Io.Dir.cwd().realPathFileAlloc(core.compat.io(), ".", allocator) catch null;
                     defer if (cwd) |d| allocator.free(d);
                     var msg_buf: [512]u8 = undefined;
                     const p = core.cli_ui.Palette.forFd(real_stderr orelse posix.STDERR_FILENO);
@@ -500,12 +492,11 @@ pub fn run(terminal_args: TerminalArgs) !void {
                             state.notifications.show("Session reattached");
                             restored_existing_target = true;
                             const reattached_uuid = state.runtime.sessionUuid();
-                            @memcpy(session_id_z[0..32], &reattached_uuid);
-                            _ = c.setenv("HEXE_SESSION", &session_id_z, 1);
+                            core.compat.setEnvVar("HEXE_SESSION", &reattached_uuid);
                             break :attach_retry;
                         },
                         .ambiguous => {
-                            if (posix.isatty(posix.STDIN_FILENO) and posix.isatty(posix.STDOUT_FILENO)) {
+                            if (core.compat.isatty(posix.STDIN_FILENO) and core.compat.isatty(posix.STDOUT_FILENO)) {
                                 startup_chooser.beginAttach(&state, .attach_filter, ex.target);
                                 break :attach_retry;
                             }
@@ -686,7 +677,7 @@ fn printExitSummary(allocator: std.mem.Allocator, summary: *const state_types.Ex
     if (summary.kind == .none) return;
     const out_fd = real_stderr orelse posix.STDERR_FILENO;
     const color = core.cli_ui.useColor(out_fd);
-    const profile = posix.getenv("HEXE_INSTANCE");
+    const profile = core.compat.getenv("HEXE_INSTANCE");
     const uuid8 = summary.session_uuid[0..8];
     const name = summary.sessionName();
 
@@ -707,17 +698,12 @@ fn printExitSummary(allocator: std.mem.Allocator, summary: *const state_types.Ex
 /// uuid, so this must be re-run after any identity change (startup and the
 /// loop's auto-reconnect both use it).
 pub fn exportSessionEnv(session_uuid: [32]u8) void {
-    var session_id_z: [33]u8 = undefined;
-    @memcpy(session_id_z[0..32], &session_uuid);
-    session_id_z[32] = 0;
-    _ = c.setenv("HEXE_SESSION", &session_id_z, 1);
+    core.compat.setEnvVar("HEXE_SESSION", &session_uuid);
 }
 
-pub fn main() !void {
-    const allocator = std.heap.smp_allocator;
-
-    const args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, args);
+pub fn main(init: std.process.Init) !void {
+    core.compat.setIo(init.io);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     var terminal_args = TerminalArgs{};
     var i: usize = 1;
@@ -772,7 +758,7 @@ pub fn writeStartupMessage(msg: []const u8) void {
     const fd = real_stderr orelse posix.STDOUT_FILENO;
     var off: usize = 0;
     while (off < msg.len) {
-        off += posix.write(fd, msg[off..]) catch return;
+        off += core.compat.writeFd(fd, msg[off..]) catch return;
     }
 }
 
@@ -780,20 +766,21 @@ fn redirectStderr(log_file: ?[]const u8) void {
     // Taken before anything is replaced, so the fd still refers to the
     // terminal the user is looking at.
     if (real_stderr == null) {
-        real_stderr = posix.dup(posix.STDERR_FILENO) catch null;
+        const dup_rc = std.c.dup(posix.STDERR_FILENO);
+        real_stderr = if (dup_rc >= 0) dup_rc else null;
     }
     var redirected = false;
     if (log_file) |path| {
         if (path.len > 0) {
-            const logfd = posix.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o644) catch |err| fd_blk: {
+            const logfd = core.compat.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o644) catch |err| fd_blk: {
                 core.logging.logError("terminal", "failed to open terminal log file", err);
                 break :fd_blk null;
             };
             if (logfd) |fd| {
-                posix.dup2(fd, posix.STDERR_FILENO) catch |err| {
+                core.compat.dup2(fd, posix.STDERR_FILENO) catch |err| {
                     core.logging.logError("terminal", "failed to dup2 stderr for logging", err);
                 };
-                if (fd > 2) posix.close(fd);
+                if (fd > 2) core.compat.closeFd(fd);
                 redirected = true;
             }
         }
@@ -801,14 +788,14 @@ fn redirectStderr(log_file: ?[]const u8) void {
 
     if (redirected) return;
 
-    const devnull = std.fs.openFileAbsolute("/dev/null", .{ .mode = .write_only }) catch |err| {
+    const devnull = core.compat.openFile("/dev/null", .{ .mode = .write_only }) catch |err| {
         core.logging.logError("terminal", "failed to open /dev/null for stderr redirection", err);
         return;
     };
-    posix.dup2(devnull.handle, posix.STDERR_FILENO) catch |err| {
+    core.compat.dup2(devnull.handle, posix.STDERR_FILENO) catch |err| {
         core.logging.logError("terminal", "failed to redirect stderr to /dev/null", err);
     };
-    devnull.close();
+    devnull.close(core.compat.io());
 }
 
 fn sendNotifyToParentTerminal(allocator: std.mem.Allocator, connect_options: FrontendConnectOptions, message: []const u8) void {

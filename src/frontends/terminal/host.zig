@@ -42,9 +42,9 @@ fn handleStopRequest(state: *State, request: frontend_core.StopRequest) void {
 }
 
 fn applyPostQueryFeatureModes(state: *State) void {
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     var tty_buf: [1024]u8 = undefined;
-    var tty = stdout.writer(&tty_buf);
+    var tty = stdout.writerStreaming(core.compat.io(), &tty_buf);
 
     // Prefer Unicode width handling when explicit-width modifiers are supported.
     // This lets render output use richer grapheme width semantics without relying
@@ -107,9 +107,9 @@ fn finalizeCapabilities(state: *State, now_ms: i64) void {
     const timed_out = now_ms >= state.terminal_query_deadline_ms;
     if (!query_done and !timed_out) return;
 
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     var tty_buf: [1024]u8 = undefined;
-    var tty = stdout.writer(&tty_buf);
+    var tty = stdout.writerStreaming(core.compat.io(), &tty_buf);
     state.renderer.vx.enableDetectedFeatures(&tty.interface) catch |err| {
         core.logging.logError("terminal", "failed to enable detected terminal features", err);
     };
@@ -128,9 +128,9 @@ fn finalizeCapabilities(state: *State, now_ms: i64) void {
 }
 
 fn startHostColorDiscovery(state: *State, now_ms: i64) void {
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     var buffer: [1024]u8 = undefined;
-    var writer = stdout.writer(&buffer);
+    var writer = stdout.writerStreaming(core.compat.io(), &buffer);
     state.host_colors.queryAll(&writer.interface, now_ms) catch |err| {
         core.logging.logError("terminal", "failed to query host colours", err);
     };
@@ -140,9 +140,9 @@ fn startHostColorDiscovery(state: *State, now_ms: i64) void {
 }
 
 fn pollHostColors(state: *State, now_ms: i64) void {
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     var buffer: [1024]u8 = undefined;
-    var writer = stdout.writer(&buffer);
+    var writer = stdout.writerStreaming(core.compat.io(), &buffer);
     const queried = state.host_colors.pollUsed(&writer.interface, now_ms) catch |err| {
         core.logging.logError("terminal", "failed to poll host colours", err);
         return;
@@ -166,11 +166,11 @@ fn pollResize(state: *State) void {
     // second. The flag starts set so the initial size is still read once.
     const signalled = terminal_main.winch_pending.swap(false, .acquire);
     if (!signalled) {
-        const now = std.time.milliTimestamp();
+        const now = core.compat.milliTimestamp();
         if (now - last_resize_check_ms < RESIZE_BACKSTOP_MS) return;
         last_resize_check_ms = now;
     } else {
-        last_resize_check_ms = std.time.milliTimestamp();
+        last_resize_check_ms = core.compat.milliTimestamp();
     }
     const new_size = terminal.getTermSize();
     if (new_size.cols != state.term_width or new_size.rows != state.term_height) {
@@ -183,7 +183,7 @@ fn readInput(fd: posix.fd_t, buffer: []u8) !usize {
 }
 
 fn render(state: *State) !void {
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     try loop_render.renderTo(state, stdout);
 }
 
@@ -227,7 +227,7 @@ fn terminalWriteGone(err: anyerror) bool {
 fn renderIfDue(state: *State, last_render_ms: *i64) void {
     if (!state.needs_render) return;
 
-    const render_now = std.time.milliTimestamp();
+    const render_now = core.compat.milliTimestamp();
     if (render_now - last_render_ms.* < 16) return; // ~60fps
 
     // **Hold the frame while a pane is still building one.** Otherwise a full-screen repaint
@@ -308,9 +308,9 @@ pub const TerminalHost = struct {
     }
 
     fn enterTerminalScreen(self: *TerminalHost) !void {
-        const stdout = std.fs.File.stdout();
+        const stdout = std.Io.File.stdout();
         var tty_init_buf: [1024]u8 = undefined;
-        var tty_init = stdout.writer(&tty_init_buf);
+        var tty_init = stdout.writerStreaming(core.compat.io(), &tty_init_buf);
         try self.state.renderer.vx.enterAltScreen(&tty_init.interface);
         try self.state.renderer.vx.setBracketedPaste(&tty_init.interface, true);
         try self.state.renderer.vx.setMouseMode(&tty_init.interface, true);
@@ -326,19 +326,19 @@ pub const TerminalHost = struct {
             self.state.terminal_caps_ready = true;
             self.state.terminal_query_timed_out = true;
             logTerminalCapabilities(self.state, true);
-            startHostColorDiscovery(self.state, std.time.milliTimestamp());
+            startHostColorDiscovery(self.state, core.compat.milliTimestamp());
         };
         if (!self.state.renderer.vx.queries_done.load(.unordered)) {
             self.state.terminal_query_in_flight = true;
-            self.state.terminal_query_deadline_ms = std.time.milliTimestamp() + TERMINAL_QUERY_TIMEOUT_MS;
+            self.state.terminal_query_deadline_ms = core.compat.milliTimestamp() + TERMINAL_QUERY_TIMEOUT_MS;
         }
         try tty_init.interface.flush();
     }
 
     fn restoreTerminalScreen(self: *TerminalHost) void {
-        const stdout = std.fs.File.stdout();
+        const stdout = std.Io.File.stdout();
         var tty_restore_buf: [512]u8 = undefined;
-        var tty_restore = stdout.writer(&tty_restore_buf);
+        var tty_restore = stdout.writerStreaming(core.compat.io(), &tty_restore_buf);
         if (self.state.view.tab_views.items.len > 0) {
             var split_it = self.state.currentLayout().splitIterator();
             while (split_it.next()) |pane| {

@@ -13,6 +13,7 @@
 //! needs to know an image came from hexe rather than from a program.
 
 const std = @import("std");
+const compat = @import("compat.zig");
 
 pub const Error = error{
     NotAnImage,
@@ -51,18 +52,25 @@ pub fn fromFile(
     cols: u16,
     rows: u16,
     id: u32,
-) (Error || std.fs.File.OpenError || std.fs.File.ReadError)![]u8 {
-    const file = try std.fs.cwd().openFile(path, .{});
-    defer file.close();
+) ![]u8 {
+    const file = try compat.openFile(path, .{});
+    defer file.close(compat.io());
 
-    const stat = try file.stat();
-    if (stat.size > max_file_bytes) return error.FileTooLarge;
+    const st = try compat.fstat(file.handle);
+    if (st.size < 0) return error.NotAnImage;
+    const size: usize = @intCast(st.size);
+    if (size > max_file_bytes) return error.FileTooLarge;
 
-    const bytes = try alloc.alloc(u8, @intCast(stat.size));
+    const bytes = try alloc.alloc(u8, size);
     defer alloc.free(bytes);
-    const n = try file.readAll(bytes);
+    var total: usize = 0;
+    while (total < bytes.len) {
+        const n = try compat.fileRead(file, bytes[total..]);
+        if (n == 0) break;
+        total += n;
+    }
 
-    return encode(alloc, bytes[0..n], cols, rows, id);
+    return encode(alloc, bytes[0..total], cols, rows, id);
 }
 
 /// Encode already-read image bytes. Split out from `fromFile` so the encoding

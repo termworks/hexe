@@ -1,6 +1,7 @@
 const std = @import("std");
 const testing = std.testing;
 const core = @import("core");
+const compat = core.compat;
 const state = @import("state.zig");
 const txlog = @import("txlog.zig");
 const persist = @import("persist.zig");
@@ -106,7 +107,7 @@ test "PaneState: all invalid transitions fail" {
 
 test "Pane.transitionState: valid transition updates state" {
     var pane = state.Pane{
-        .uuid = [_]u8{0} ** 32,
+        .uuid = @as([32]u8, @splat(0)),
         .name = null,
         .pod_pid = 1234,
         .pod_socket_path = "/tmp/test",
@@ -129,7 +130,7 @@ test "Pane.transitionState: valid transition updates state" {
 
 test "Pane.transitionState: invalid transition rejected" {
     var pane = state.Pane{
-        .uuid = [_]u8{0} ** 32,
+        .uuid = @as([32]u8, @splat(0)),
         .name = null,
         .pod_pid = 1234,
         .pod_socket_path = "/tmp/test",
@@ -138,7 +139,7 @@ test "Pane.transitionState: invalid transition rejected" {
         .sticky_pwd = null,
         .sticky_key = null,
         .attached_to = null,
-        .session_id = [_]u8{1} ** 16,
+        .session_id = @as([16]u8, @splat(1)),
         .created_at = 0,
         .orphaned_at = null,
         .allocator = testing.allocator,
@@ -152,7 +153,7 @@ test "Pane.transitionState: invalid transition rejected" {
 
 test "Pane.transitionState: sets orphaned_at timestamp" {
     var pane = state.Pane{
-        .uuid = [_]u8{0} ** 32,
+        .uuid = @as([32]u8, @splat(0)),
         .name = null,
         .pod_pid = 1234,
         .pod_socket_path = "/tmp/test",
@@ -180,7 +181,7 @@ test "SessionLock: acquire and release" {
     var ses_state = state.SesState.init(testing.allocator);
     defer ses_state.deinit();
 
-    const session_id = [_]u8{1} ** 16;
+    const session_id = @as([16]u8, @splat(1));
     const client_id: usize = 1;
 
     // Should acquire successfully
@@ -205,7 +206,7 @@ test "SessionLock: timeout releases stale locks" {
     var ses_state = state.SesState.init(testing.allocator);
     defer ses_state.deinit();
 
-    const session_id = [_]u8{1} ** 16;
+    const session_id = @as([16]u8, @splat(1));
     const client_id: usize = 1;
 
     // Acquire lock
@@ -214,7 +215,7 @@ test "SessionLock: timeout releases stale locks" {
 
     // Manually set lock timestamp to old value (simulate timeout)
     if (ses_state.locks.session_locks.getPtr(session_id)) |lock| {
-        lock.locked_at = std.time.timestamp() - 31; // 31 seconds ago (timeout is 30s)
+        lock.locked_at = compat.timestamp() - 31; // 31 seconds ago (timeout is 30s)
     }
 
     // Should acquire successfully (old lock auto-removed)
@@ -228,8 +229,8 @@ test "SessionLock: releaseClient clears locks owned by disconnected client" {
     var ses_state = state.SesState.init(testing.allocator);
     defer ses_state.deinit();
 
-    const first_session = [_]u8{1} ** 16;
-    const second_session = [_]u8{2} ** 16;
+    const first_session = @as([16]u8, @splat(1));
+    const second_session = @as([16]u8, @splat(2));
 
     try ses_state.acquireSessionLock(first_session, 10, .attaching);
     try ses_state.acquireSessionLock(second_session, 20, .attaching);
@@ -243,7 +244,7 @@ test "SessionLock: releaseClient clears locks owned by disconnected client" {
 }
 
 test "SessionProjection: active tab survives before first attached snapshot" {
-    var projection = try core.SessionProjection.init(testing.allocator, [_]u8{1} ** 32, "active-test", "");
+    var projection = try core.SessionProjection.init(testing.allocator, @as([32]u8, @splat(1)), "active-test", "");
     defer projection.deinit();
 
     projection.setActiveTab(1);
@@ -252,10 +253,10 @@ test "SessionProjection: active tab survives before first attached snapshot" {
 }
 
 test "SessionProjection: failed metadata replacement preserves old owned strings" {
-    var projection = try core.SessionProjection.init(testing.allocator, [_]u8{1} ** 32, "meta-test", "");
+    var projection = try core.SessionProjection.init(testing.allocator, @as([32]u8, @splat(1)), "meta-test", "");
     defer projection.deinit();
 
-    const pane_uuid = [_]u8{'m'} ** 32;
+    const pane_uuid = @as([32]u8, @splat('m'));
     projection.setPaneShell(pane_uuid, "old-cmd", "old-cwd", null, null, null);
     projection.setPaneProc(pane_uuid, "old-proc", 123);
     projection.setPaneNameOwned(pane_uuid, try testing.allocator.dupe(u8, "old-name"));
@@ -279,7 +280,7 @@ test "SessionProjection: failed metadata replacement preserves old owned strings
 }
 
 test "SessionProjection: failed tab focus memory updates are transactional" {
-    var projection = try core.SessionProjection.init(testing.allocator, [_]u8{2} ** 32, "focus-test", "");
+    var projection = try core.SessionProjection.init(testing.allocator, @as([32]u8, @splat(2)), "focus-test", "");
     defer projection.deinit();
 
     try projection.resetTabFocusMemory(1);
@@ -312,21 +313,21 @@ test "SessionProjection: failed tab focus memory updates are transactional" {
 }
 
 test "SessionProjection: failed snapshot replacement preserves old projection" {
-    var projection = try core.SessionProjection.init(testing.allocator, [_]u8{3} ** 32, "initial", "");
+    var projection = try core.SessionProjection.init(testing.allocator, @as([32]u8, @splat(3)), "initial", "");
     defer projection.deinit();
 
-    var old_snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'o'} ** 32, "old");
+    var old_snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('o')), "old");
     try old_snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @as([32]u8, @splat('t')),
         .name = try testing.allocator.dupe(u8, "old-tab"),
         .allocator = testing.allocator,
     });
     try projection.replaceAttachedSnapshotOwned(old_snapshot);
 
-    var new_snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'n'} ** 32, "new");
+    var new_snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('n')), "new");
     defer new_snapshot.deinit();
     try new_snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'u'} ** 32,
+        .uuid = @as([32]u8, @splat('u')),
         .name = try testing.allocator.dupe(u8, "new-tab"),
         .allocator = testing.allocator,
     });
@@ -338,7 +339,7 @@ test "SessionProjection: failed snapshot replacement preserves old projection" {
     projection.allocator = original_allocator;
 
     const snapshot = projection.attachedSnapshot() orelse return error.TestUnexpectedResult;
-    try testing.expectEqual([_]u8{'o'} ** 32, snapshot.uuid);
+    try testing.expectEqual(@as([32]u8, @splat('o')), snapshot.uuid);
     try testing.expectEqualStrings("old", snapshot.session_name);
     try testing.expectEqualStrings("old", projection.sessionName());
     try testing.expectEqual(@as(usize, 1), projection.tabs.items.len);
@@ -348,17 +349,17 @@ test "SessionProjection: failed snapshot replacement preserves old projection" {
 }
 
 test "SessionProjection: snapshot replacement preserves per-tab float focus memory" {
-    var projection = try core.SessionProjection.init(testing.allocator, [_]u8{4} ** 32, "focus-memory", "");
+    var projection = try core.SessionProjection.init(testing.allocator, @as([32]u8, @splat(4)), "focus-memory", "");
     defer projection.deinit();
 
-    const tab_a = [_]u8{'a'} ** 32;
-    const tab_b = [_]u8{'b'} ** 32;
-    const split_a = [_]u8{'1'} ** 32;
-    const split_b = [_]u8{'2'} ** 32;
-    const float_a = [_]u8{'f'} ** 32;
-    const float_b = [_]u8{'g'} ** 32;
+    const tab_a = @as([32]u8, @splat('a'));
+    const tab_b = @as([32]u8, @splat('b'));
+    const split_a = @as([32]u8, @splat('1'));
+    const split_b = @as([32]u8, @splat('2'));
+    const float_a = @as([32]u8, @splat('f'));
+    const float_b = @as([32]u8, @splat('g'));
 
-    var old_snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'o'} ** 32, "old");
+    var old_snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('o')), "old");
     try old_snapshot.tabs.append(testing.allocator, .{
         .uuid = tab_a,
         .name = try testing.allocator.dupe(u8, "a"),
@@ -381,7 +382,7 @@ test "SessionProjection: snapshot replacement preserves per-tab float focus memo
     try projection.replaceAttachedSnapshotOwned(old_snapshot);
     projection.rememberFloatingFocus(0, float_a);
 
-    var new_snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'n'} ** 32, "new");
+    var new_snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('n')), "new");
     try new_snapshot.tabs.append(testing.allocator, .{
         .uuid = tab_a,
         .name = try testing.allocator.dupe(u8, "a"),
@@ -416,9 +417,9 @@ test "reattachSession: returns snapshot borrowed from detached session map" {
     var ses_state = state.SesState.init(testing.allocator);
     defer ses_state.deinit();
 
-    const session_id = [_]u8{4} ** 16;
+    const session_id = @as([16]u8, @splat(4));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
-    const pane_uuid = [_]u8{'a'} ** 32;
+    const pane_uuid = @as([32]u8, @splat('a'));
     const live_pid: std.posix.pid_t = @intCast(std.c.getpid());
 
     var snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, session_hex, "borrowed");
@@ -444,7 +445,7 @@ test "reattachSession: returns snapshot borrowed from detached session map" {
         .sticky_key = null,
         .attached_to = null,
         .session_id = session_id,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .allocator = testing.allocator,
     });
@@ -453,7 +454,7 @@ test "reattachSession: returns snapshot borrowed from detached session map" {
         .session_id = session_id,
         .session_snapshot = snapshot,
         .pane_uuids = pane_uuids,
-        .detached_at = std.time.timestamp(),
+        .detached_at = compat.timestamp(),
         .allocator = testing.allocator,
     });
 
@@ -470,15 +471,15 @@ test "reattachSession: seeds live client snapshot from detached state" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(1);
-    const session_id = [_]u8{6} ** 16;
+    const session_id = @as([16]u8, @splat(6));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
-    const pane_uuid = [_]u8{'p'} ** 32;
+    const pane_uuid = @as([32]u8, @splat('p'));
     const live_pid: std.posix.pid_t = @intCast(std.c.getpid());
 
     var snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, session_hex, "seeded");
     errdefer snapshot.deinit();
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @as([32]u8, @splat('t')),
         .name = try testing.allocator.dupe(u8, "seeded-1"),
         .focused_pane_uuid = pane_uuid,
         .allocator = testing.allocator,
@@ -505,7 +506,7 @@ test "reattachSession: seeds live client snapshot from detached state" {
         .sticky_key = null,
         .attached_to = null,
         .session_id = session_id,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .allocator = testing.allocator,
     });
@@ -514,7 +515,7 @@ test "reattachSession: seeds live client snapshot from detached state" {
         .session_id = session_id,
         .session_snapshot = snapshot,
         .pane_uuids = pane_uuids,
-        .detached_at = std.time.timestamp(),
+        .detached_at = compat.timestamp(),
         .allocator = testing.allocator,
     });
 
@@ -534,11 +535,11 @@ test "cancelPendingReattach: restores adopted panes without replacing detached s
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(1);
-    const session_id = [_]u8{8} ** 16;
-    const temp_session_id = [_]u8{9} ** 16;
+    const session_id = @as([16]u8, @splat(8));
+    const temp_session_id = @as([16]u8, @splat(9));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
-    const pane_a = [_]u8{'a'} ** 32;
-    const pane_b = [_]u8{'b'} ** 32;
+    const pane_a = @as([32]u8, @splat('a'));
+    const pane_b = @as([32]u8, @splat('b'));
     const live_pid: std.posix.pid_t = @intCast(std.c.getpid());
 
     if (ses_state.getClient(client_id)) |client| {
@@ -566,7 +567,7 @@ test "cancelPendingReattach: restores adopted panes without replacing detached s
         .sticky_key = null,
         .attached_to = null,
         .session_id = session_id,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .allocator = testing.allocator,
     });
@@ -581,7 +582,7 @@ test "cancelPendingReattach: restores adopted panes without replacing detached s
         .sticky_key = null,
         .attached_to = null,
         .session_id = session_id,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .allocator = testing.allocator,
     });
@@ -590,7 +591,7 @@ test "cancelPendingReattach: restores adopted panes without replacing detached s
         .session_id = session_id,
         .session_snapshot = snapshot,
         .pane_uuids = pane_uuids,
-        .detached_at = std.time.timestamp(),
+        .detached_at = compat.timestamp(),
         .allocator = testing.allocator,
     });
 
@@ -623,9 +624,9 @@ test "reattachSession: prunes stale detached pane uuids before returning" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(1);
-    const session_id = [_]u8{7} ** 16;
+    const session_id = @as([16]u8, @splat(7));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
-    const stale_uuid = [_]u8{'f'} ** 32;
+    const stale_uuid = @as([32]u8, @splat('f'));
 
     var snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, session_hex, "stale");
     errdefer snapshot.deinit();
@@ -655,7 +656,7 @@ test "reattachSession: prunes stale detached pane uuids before returning" {
         .session_id = session_id,
         .session_snapshot = snapshot,
         .pane_uuids = pane_uuids,
-        .detached_at = std.time.timestamp(),
+        .detached_at = compat.timestamp(),
         .allocator = testing.allocator,
     });
 
@@ -675,10 +676,10 @@ test "detach to reattach to adopt preserves pane ownership and snapshot" {
     defer ses_state.deinit();
 
     const original_client_id = try ses_state.addClient(99);
-    const session_id = [_]u8{8} ** 16;
+    const session_id = @as([16]u8, @splat(8));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
-    const pane_uuid = [_]u8{'r'} ** 32;
-    const tab_uuid = [_]u8{'t'} ** 32;
+    const pane_uuid = @as([32]u8, @splat('r'));
+    const tab_uuid = @as([32]u8, @splat('t'));
     const live_pid: std.posix.pid_t = @intCast(std.c.getpid());
 
     if (ses_state.getClient(original_client_id)) |client| {
@@ -801,7 +802,7 @@ test "resolveSessionName: ignores matching detached session on reattach" {
     var ses_state = state.SesState.init(testing.allocator);
     defer ses_state.deinit();
 
-    const session_id = [_]u8{5} ** 16;
+    const session_id = @as([16]u8, @splat(5));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
 
     var snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, session_hex, "alpha");
@@ -814,7 +815,7 @@ test "resolveSessionName: ignores matching detached session on reattach" {
         .session_id = session_id,
         .session_snapshot = snapshot,
         .pane_uuids = pane_uuids,
-        .detached_at = std.time.timestamp(),
+        .detached_at = compat.timestamp(),
         .allocator = testing.allocator,
     });
 
@@ -830,14 +831,14 @@ test "resolveSessionName: ignores matching detached session on reattach" {
 
 test "TxLog: write and read entries" {
     const tmp_path = "/tmp/hexa-test-txlog";
-    defer std.fs.cwd().deleteFile(tmp_path) catch {};
+    defer compat.deleteFile(tmp_path) catch {};
 
     var log = txlog.TxLog.init(testing.allocator, tmp_path);
     defer log.deinit();
 
     try log.open();
 
-    const session_id = [_]u8{1} ** 16;
+    const session_id = @as([16]u8, @splat(1));
     const payload = "test_payload";
 
     // Write detach_start
@@ -863,13 +864,13 @@ test "TxLog: write and read entries" {
 
 test "TxLog: readAll stops cleanly on truncated trailing entry" {
     const tmp_path = "/tmp/hexe-test-txlog-truncated";
-    defer std.fs.cwd().deleteFile(tmp_path) catch {};
+    defer compat.deleteFile(tmp_path) catch {};
 
     var log = txlog.TxLog.init(testing.allocator, tmp_path);
     defer log.deinit();
     try log.open();
 
-    const session_id = [_]u8{7} ** 16;
+    const session_id = @as([16]u8, @splat(7));
     try log.write(.detach_start, session_id, "ok");
 
     // Append a partial entry: write a header claiming 100-byte payload but
@@ -882,9 +883,9 @@ test "TxLog: readAll stops cleanly on truncated trailing entry" {
         .payload_len = 100,
     };
     const fd = log.log_fd.?;
-    _ = try std.posix.write(fd, std.mem.asBytes(&partial));
-    var junk: [10]u8 = [_]u8{'x'} ** 10;
-    _ = try std.posix.write(fd, &junk);
+    _ = try compat.writeFd(fd, std.mem.asBytes(&partial));
+    var junk: [10]u8 = @as([10]u8, @splat('x'));
+    _ = try compat.writeFd(fd, &junk);
 
     var entries = try log.readAll(testing.allocator);
     defer {
@@ -901,9 +902,9 @@ test "TxLog: readAll stops cleanly on truncated trailing entry" {
 
 test "TxLog: open resets legacy unversioned log" {
     const tmp_path = "/tmp/hexe-test-txlog-legacy";
-    defer std.fs.cwd().deleteFile(tmp_path) catch {};
+    defer compat.deleteFile(tmp_path) catch {};
 
-    const session_id = [_]u8{9} ** 16;
+    const session_id = @as([16]u8, @splat(9));
     const legacy_entry: txlog.TxEntry = .{
         .tx_type = .detach_start,
         .timestamp = 0,
@@ -912,9 +913,9 @@ test "TxLog: open resets legacy unversioned log" {
     };
 
     {
-        var file = try std.fs.createFileAbsolute(tmp_path, .{ .truncate = true, .mode = 0o600 });
-        defer file.close();
-        try file.writeAll(std.mem.asBytes(&legacy_entry));
+        var file = try compat.createFile(tmp_path, .{ .truncate = true, .permissions = .fromMode(0o600) });
+        defer file.close(compat.io());
+        try compat.fileWriteAll(file, std.mem.asBytes(&legacy_entry));
     }
 
     var log = txlog.TxLog.init(testing.allocator, tmp_path);
@@ -929,13 +930,13 @@ test "TxLog: open resets legacy unversioned log" {
 
 test "TxLog: readAll rejects per-entry payload_len over 1MB cap" {
     const tmp_path = "/tmp/hexe-test-txlog-oversize";
-    defer std.fs.cwd().deleteFile(tmp_path) catch {};
+    defer compat.deleteFile(tmp_path) catch {};
 
     var log = txlog.TxLog.init(testing.allocator, tmp_path);
     defer log.deinit();
     try log.open();
 
-    const session_id = [_]u8{8} ** 16;
+    const session_id = @as([16]u8, @splat(8));
     try log.write(.detach_start, session_id, "valid");
 
     // Forge a header with a 2MB payload_len. readAll caps per-entry payload
@@ -947,7 +948,7 @@ test "TxLog: readAll rejects per-entry payload_len over 1MB cap" {
         .payload_len = 2 * 1024 * 1024,
     };
     const fd = log.log_fd.?;
-    _ = try std.posix.write(fd, std.mem.asBytes(&forged));
+    _ = try compat.writeFd(fd, std.mem.asBytes(&forged));
 
     var entries = try log.readAll(testing.allocator);
     defer {
@@ -966,8 +967,8 @@ test "TxLog: findIncompleteTransactions detects incomplete detach" {
     var entries: std.ArrayList(txlog.TxLogEntry) = .empty;
     defer entries.deinit(page_alloc);
 
-    const session_id_1 = [_]u8{1} ** 16;
-    const session_id_2 = [_]u8{2} ** 16;
+    const session_id_1 = @as([16]u8, @splat(1));
+    const session_id_2 = @as([16]u8, @splat(2));
 
     // Complete transaction
     try entries.append(page_alloc, .{
@@ -1003,7 +1004,7 @@ test "TxLog: findIncompleteOperations preserves reattach type" {
     var entries: std.ArrayList(txlog.TxLogEntry) = .empty;
     defer entries.deinit(page_alloc);
 
-    const session_id = [_]u8{3} ** 16;
+    const session_id = @as([16]u8, @splat(3));
 
     try entries.append(page_alloc, .{
         .tx_type = .reattach_start,
@@ -1022,14 +1023,14 @@ test "TxLog: findIncompleteOperations preserves reattach type" {
 
 test "TxLog: truncate clears log" {
     const tmp_path = "/tmp/hexa-test-txlog-truncate";
-    defer std.fs.cwd().deleteFile(tmp_path) catch {};
+    defer compat.deleteFile(tmp_path) catch {};
 
     var log = txlog.TxLog.init(testing.allocator, tmp_path);
     defer log.deinit();
 
     try log.open();
 
-    const session_id = [_]u8{1} ** 16;
+    const session_id = @as([16]u8, @splat(1));
     try log.write(.detach_start, session_id, "payload");
 
     // Truncate
@@ -1067,14 +1068,14 @@ test "persist: parseStoredUuidHex rejects malformed pane uuids" {
 }
 
 test "persist: writeJsonString escapes persisted strings" {
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(testing.allocator);
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
 
-    try persist.writeJsonString(out.writer(testing.allocator), "a\"b\\c\n\r\t\x08\x0c\x01");
+    try persist.writeJsonString(&out.writer, "a\"b\\c\n\r\t\x08\x0c\x01");
 
     try testing.expectEqualStrings(
         "\"a\\\"b\\\\c\\n\\r\\t\\b\\f\\u0001\"",
-        out.items,
+        out.writer.buffered(),
     );
 }
 
@@ -1083,9 +1084,9 @@ test "persist: attached session is serialized as a recoverable detached entry" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(1);
-    const session_id = [_]u8{3} ** 16;
+    const session_id = @as([16]u8, @splat(3));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
-    const pane_uuid = [_]u8{'a'} ** 32;
+    const pane_uuid = @as([32]u8, @splat('a'));
 
     var snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, session_hex, "attached-work");
     errdefer snapshot.deinit();
@@ -1120,7 +1121,7 @@ test "detachSession: allocation failure during name dupe" {
     const client_id = try ses_state.addClient(fd);
 
     if (ses_state.getClient(client_id)) |client| {
-        client.session_id = [_]u8{1} ** 16;
+        client.session_id = @as([16]u8, @splat(1));
         client.session_name = try ses_state.allocator.dupe(u8, "test-session");
     }
     defer {
@@ -1150,15 +1151,15 @@ test "detachSession: includes panes present only in canonical snapshot" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(99);
-    const session_id = [_]u8{1} ** 16;
-    const pane_a = [_]u8{'a'} ** 32;
-    const pane_b = [_]u8{'b'} ** 32;
-    const orphaned_old_pane = [_]u8{'o'} ** 32;
+    const session_id = @as([16]u8, @splat(1));
+    const pane_a = @as([32]u8, @splat('a'));
+    const pane_b = @as([32]u8, @splat('b'));
+    const orphaned_old_pane = @as([32]u8, @splat('o'));
 
     if (ses_state.getClient(client_id)) |client| {
         client.session_id = session_id;
         client.session_name = try ses_state.allocator.dupe(u8, "alpha");
-        client.session_snapshot = try state.SessionSnapshot.initMinimal(ses_state.allocator, [_]u8{'1'} ** 32, "alpha");
+        client.session_snapshot = try state.SessionSnapshot.initMinimal(ses_state.allocator, @as([32]u8, @splat('1')), "alpha");
         try client.session_snapshot.?.panes.put(pane_a, .{ .uuid = pane_a, .kind = .split, .parent_tab = 0 });
         try client.session_snapshot.?.panes.put(pane_b, .{ .uuid = pane_b, .kind = .split, .parent_tab = 0 });
         try client.session_snapshot.?.panes.put(orphaned_old_pane, .{ .uuid = orphaned_old_pane, .kind = .split, .parent_tab = 0 });
@@ -1235,20 +1236,18 @@ test "detachSession: includes panes present only in canonical snapshot" {
 }
 
 test "detachSession: closes POD VT routing without removing detached pane" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    if (rc != 0) return error.SocketpairFailed;
+    const fds = compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0) catch return error.SocketpairFailed;
     var close_pod_vt = true;
-    defer if (close_pod_vt) std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    defer if (close_pod_vt) compat.closeFd(fds[0]);
+    defer compat.closeFd(fds[1]);
 
     var ses_state = state.SesState.init(testing.allocator);
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(99);
-    const session_id = [_]u8{9} ** 16;
+    const session_id = @as([16]u8, @splat(9));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
-    const pane_uuid = [_]u8{'v'} ** 32;
+    const pane_uuid = @as([32]u8, @splat('v'));
     const pane_id: u16 = 77;
 
     if (ses_state.getClient(client_id)) |client| {
@@ -1300,7 +1299,7 @@ test "cleanupOrphanedPanes: removes timed-out panes" {
     defer ses_state.deinit();
 
     // Create orphaned pane with old timestamp
-    const uuid = [_]u8{1} ** 32;
+    const uuid = @as([32]u8, @splat(1));
     const pane = state.Pane{
         .uuid = uuid,
         .name = try testing.allocator.dupe(u8, "test-pane"),
@@ -1313,7 +1312,7 @@ test "cleanupOrphanedPanes: removes timed-out panes" {
         .attached_to = null,
         .session_id = null,
         .created_at = 0,
-        .orphaned_at = std.time.timestamp() - (25 * 3600), // 25 hours ago
+        .orphaned_at = compat.timestamp() - (25 * 3600), // 25 hours ago
         .allocator = testing.allocator,
     };
 
@@ -1332,23 +1331,25 @@ test "cleanupOrphanedPanes: removes timed-out panes" {
 /// pod process: the sweep's pid-identity check reads /proc/<pid>/cmdline, so
 /// the test-process pid no longer passes for a pod.
 fn spawnFakePod(allocator: std.mem.Allocator, uuid: [32]u8) !std.process.Child {
-    var child = std.process.Child.init(&.{ "/bin/sh", "-c", "sleep 30", uuid[0..] }, allocator);
+    _ = allocator;
     // Detach from the test runner's stdio. Inheriting it keeps the runner's
     // stdout pipe open in the child, so `zig build test` blocks reading to EOF
     // for the child's full lifetime — 30s added to a sub-second suite.
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    try child.spawn();
+    var child = try std.process.spawn(compat.io(), .{
+        .argv = &.{ "/bin/sh", "-c", "sleep 30", uuid[0..] },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
     // Wait out the fork->exec window: until exec completes, /proc/<pid>/cmdline
     // still shows the parent image and the pid-identity check would miss.
     var tries: usize = 0;
     while (tries < 200) : (tries += 1) {
         const sticky_panes = @import("sticky_panes.zig");
-        if (sticky_panes.podPidMatchesPane(child.id, uuid)) return child;
-        std.Thread.sleep(5 * std.time.ns_per_ms);
+        if (sticky_panes.podPidMatchesPane(child.id.?, uuid)) return child;
+        compat.sleepNs(5 * std.time.ns_per_ms);
     }
-    _ = child.kill() catch {};
+    child.kill(compat.io());
     return error.FakePodNeverExeced;
 }
 
@@ -1356,12 +1357,12 @@ test "cleanupOrphanedPanes: keyed sticky float with live pod survives timeout" {
     var ses_state = state.SesState.init(testing.allocator);
     defer ses_state.deinit();
 
-    const uuid = [_]u8{7} ** 32;
+    const uuid = @as([32]u8, @splat(7));
     var fake_pod = try spawnFakePod(testing.allocator, uuid);
     defer {
-        _ = fake_pod.kill() catch {};
+        fake_pod.kill(compat.io());
     }
-    const live_pid: std.posix.pid_t = fake_pod.id;
+    const live_pid: std.posix.pid_t = fake_pod.id.?;
     try ses_state.store.panes.put(uuid, .{
         .uuid = uuid,
         .name = null,
@@ -1374,7 +1375,7 @@ test "cleanupOrphanedPanes: keyed sticky float with live pod survives timeout" {
         .attached_to = null,
         .session_id = null,
         .created_at = 0,
-        .orphaned_at = std.time.timestamp() - (400 * 3600),
+        .orphaned_at = compat.timestamp() - (400 * 3600),
         .allocator = testing.allocator,
     });
     ses_state.store.orphan_timeout_hours = 24;
@@ -1393,7 +1394,7 @@ test "cleanupDetachedSessions: duplicate-named live session is never killed" {
     const live_pid: std.posix.pid_t = @intCast(std.c.getpid());
 
     // Older live session "work" with a live pane.
-    const live_pane_uuid = [_]u8{4} ** 32;
+    const live_pane_uuid = @as([32]u8, @splat(4));
     try ses_state.store.panes.put(live_pane_uuid, .{
         .uuid = live_pane_uuid,
         .name = null,
@@ -1410,7 +1411,7 @@ test "cleanupDetachedSessions: duplicate-named live session is never killed" {
         .allocator = testing.allocator,
     });
 
-    const live_sid = [_]u8{1} ** 16;
+    const live_sid = @as([16]u8, @splat(1));
     var live_snapshot = try core.session_model.SessionSnapshot.initMinimal(
         testing.allocator,
         std.fmt.bytesToHex(&live_sid, .lower),
@@ -1427,7 +1428,7 @@ test "cleanupDetachedSessions: duplicate-named live session is never killed" {
     });
 
     // Newer dead session with the same name (pane pid long gone).
-    const dead_pane_uuid = [_]u8{5} ** 32;
+    const dead_pane_uuid = @as([32]u8, @splat(5));
     try ses_state.store.panes.put(dead_pane_uuid, .{
         .uuid = dead_pane_uuid,
         .name = null,
@@ -1444,7 +1445,7 @@ test "cleanupDetachedSessions: duplicate-named live session is never killed" {
         .allocator = testing.allocator,
     });
 
-    const dead_sid = [_]u8{2} ** 16;
+    const dead_sid = @as([16]u8, @splat(2));
     var dead_snapshot = try core.session_model.SessionSnapshot.initMinimal(
         testing.allocator,
         std.fmt.bytesToHex(&dead_sid, .lower),
@@ -1474,9 +1475,9 @@ test "killAllOrphanedPanes: removes all orphaned and sticky panes" {
     defer ses_state.deinit();
 
     // Create multiple panes in different states
-    const orphaned_uuid = [_]u8{1} ** 32;
-    const sticky_uuid = [_]u8{2} ** 32;
-    const attached_uuid = [_]u8{3} ** 32;
+    const orphaned_uuid = @as([32]u8, @splat(1));
+    const sticky_uuid = @as([32]u8, @splat(2));
+    const attached_uuid = @as([32]u8, @splat(3));
 
     const orphaned_pane = state.Pane{
         .uuid = orphaned_uuid,
@@ -1490,7 +1491,7 @@ test "killAllOrphanedPanes: removes all orphaned and sticky panes" {
         .attached_to = null,
         .session_id = null,
         .created_at = 0,
-        .orphaned_at = std.time.timestamp(),
+        .orphaned_at = compat.timestamp(),
         .allocator = testing.allocator,
     };
 
@@ -1506,7 +1507,7 @@ test "killAllOrphanedPanes: removes all orphaned and sticky panes" {
         .attached_to = null,
         .session_id = null,
         .created_at = 0,
-        .orphaned_at = std.time.timestamp(),
+        .orphaned_at = compat.timestamp(),
         .allocator = testing.allocator,
     };
 
@@ -1545,7 +1546,7 @@ test "killAllOrphanedPanes: removes all orphaned and sticky panes" {
 
 test "Pane.deinit: cleans up all optional fields" {
     const pane = state.Pane{
-        .uuid = [_]u8{0} ** 32,
+        .uuid = @as([32]u8, @splat(0)),
         .name = try testing.allocator.dupe(u8, "test-pane"),
         .pod_pid = 1234,
         .pod_socket_path = try testing.allocator.dupe(u8, "/tmp/test"),
@@ -1574,10 +1575,10 @@ test "Client.deinit: cleans up all resources" {
     var client = state.Client.init(testing.allocator, 1, 99);
 
     client.session_name = try testing.allocator.dupe(u8, "test-session");
-    client.session_snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'a'} ** 32, "test-session");
+    client.session_snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('a')), "test-session");
 
-    try client.appendUuid([_]u8{1} ** 32);
-    try client.appendUuid([_]u8{2} ** 32);
+    try client.appendUuid(@as([32]u8, @splat(1)));
+    try client.appendUuid(@as([32]u8, @splat(2)));
 
     // This should not leak - verified by test allocator
     client.deinit();
@@ -1587,7 +1588,7 @@ test "Client.appendUuid: ignores duplicate pane UUIDs" {
     var client = state.Client.init(testing.allocator, 1, 99);
     defer client.deinit();
 
-    const uuid = [_]u8{7} ** 32;
+    const uuid = @as([32]u8, @splat(7));
     try client.appendUuid(uuid);
     try client.appendUuid(uuid);
 
@@ -1597,10 +1598,10 @@ test "Client.appendUuid: ignores duplicate pane UUIDs" {
 
 test "DetachedSessionState.deinit: cleans up all resources" {
     var detached = state.DetachedSessionState{
-        .session_id = [_]u8{1} ** 16,
-        .session_snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'a'} ** 32, "alpha"),
+        .session_id = @as([16]u8, @splat(1)),
+        .session_snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('a')), "alpha"),
         .pane_uuids = try testing.allocator.alloc([32]u8, 2),
-        .detached_at = std.time.timestamp(),
+        .detached_at = compat.timestamp(),
         .allocator = testing.allocator,
     };
 
@@ -1686,25 +1687,25 @@ test "SessionSnapshot.fromMuxJson: parses canonical session structure" {
     try testing.expectEqual(@as(usize, 1), snapshot.floats.items.len);
     try testing.expect(snapshot.active_float_uuid != null);
     try testing.expect(snapshot.focused_pane_uuid != null);
-    try testing.expect(snapshot.panes.contains([_]u8{'1'} ** 32));
-    try testing.expect(snapshot.panes.contains([_]u8{'2'} ** 32));
-    try testing.expect(snapshot.panes.contains([_]u8{'3'} ** 32));
+    try testing.expect(snapshot.panes.contains(@as([32]u8, @splat('1'))));
+    try testing.expect(snapshot.panes.contains(@as([32]u8, @splat('2'))));
+    try testing.expect(snapshot.panes.contains(@as([32]u8, @splat('3'))));
     try testing.expectEqualStrings("alpha-1", snapshot.tabs.items[0].name);
-    try testing.expectEqual([_]u8{'2'} ** 32, snapshot.tabs.items[0].focused_pane_uuid.?);
-    try testing.expectEqual([_]u8{'3'} ** 32, snapshot.active_float_uuid.?);
-    try testing.expectEqual([_]u8{'3'} ** 32, snapshot.focused_pane_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('2')), snapshot.tabs.items[0].focused_pane_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('3')), snapshot.active_float_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('3')), snapshot.focused_pane_uuid.?);
 }
 
 test "SessionSnapshot.toJson/fromJson: round trips canonical snapshot" {
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'a'} ** 32, "alpha");
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('a')), "alpha");
     defer snapshot.deinit();
     snapshot.base_root = try testing.allocator.dupe(u8, "/tmp/hexe-root");
 
     const root = try testing.allocator.create(core.session_model.SessionLayoutNode);
     const first = try testing.allocator.create(core.session_model.SessionLayoutNode);
     const second = try testing.allocator.create(core.session_model.SessionLayoutNode);
-    first.* = .{ .pane = [_]u8{'1'} ** 32 };
-    second.* = .{ .pane = [_]u8{'2'} ** 32 };
+    first.* = .{ .pane = @as([32]u8, @splat('1')) };
+    second.* = .{ .pane = @as([32]u8, @splat('2')) };
     root.* = .{
         .split = .{
             .dir = .horizontal,
@@ -1715,20 +1716,20 @@ test "SessionSnapshot.toJson/fromJson: round trips canonical snapshot" {
     };
 
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'b'} ** 32,
+        .uuid = @as([32]u8, @splat('b')),
         .name = try testing.allocator.dupe(u8, "alpha-1"),
         .root = root,
-        .focused_pane_uuid = [_]u8{'2'} ** 32,
+        .focused_pane_uuid = @as([32]u8, @splat('2')),
         .allocator = testing.allocator,
     });
     snapshot.tab_counter = 2;
     snapshot.active_tab = 0;
-    snapshot.active_float_uuid = [_]u8{'3'} ** 32;
-    snapshot.focused_pane_uuid = [_]u8{'3'} ** 32;
-    try snapshot.panes.put([_]u8{'1'} ** 32, .{ .uuid = [_]u8{'1'} ** 32, .kind = .split, .parent_tab = 0 });
-    try snapshot.panes.put([_]u8{'2'} ** 32, .{ .uuid = [_]u8{'2'} ** 32, .kind = .split, .parent_tab = 0 });
-    try snapshot.panes.put([_]u8{'3'} ** 32, .{
-        .uuid = [_]u8{'3'} ** 32,
+    snapshot.active_float_uuid = @as([32]u8, @splat('3'));
+    snapshot.focused_pane_uuid = @as([32]u8, @splat('3'));
+    try snapshot.panes.put(@as([32]u8, @splat('1')), .{ .uuid = @as([32]u8, @splat('1')), .kind = .split, .parent_tab = 0 });
+    try snapshot.panes.put(@as([32]u8, @splat('2')), .{ .uuid = @as([32]u8, @splat('2')), .kind = .split, .parent_tab = 0 });
+    try snapshot.panes.put(@as([32]u8, @splat('3')), .{
+        .uuid = @as([32]u8, @splat('3')),
         .kind = .float,
         .parent_tab = 0,
         .sticky = true,
@@ -1736,7 +1737,7 @@ test "SessionSnapshot.toJson/fromJson: round trips canonical snapshot" {
         .float_key = 102,
     });
     try snapshot.floats.append(testing.allocator, .{
-        .pane_uuid = [_]u8{'3'} ** 32,
+        .pane_uuid = @as([32]u8, @splat('3')),
         .parent_tab = 0,
         .visible = true,
         .tab_visible = 1,
@@ -1761,8 +1762,8 @@ test "SessionSnapshot.toJson/fromJson: round trips canonical snapshot" {
     try testing.expectEqualStrings("/tmp/hexe-root", reparsed.base_root.?);
     try testing.expectEqual(@as(usize, 1), reparsed.tabs.items.len);
     try testing.expectEqual(@as(usize, 1), reparsed.floats.items.len);
-    try testing.expectEqual([_]u8{'3'} ** 32, reparsed.active_float_uuid.?);
-    try testing.expectEqual([_]u8{'2'} ** 32, reparsed.tabs.items[0].focused_pane_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('3')), reparsed.active_float_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('2')), reparsed.tabs.items[0].focused_pane_uuid.?);
     try testing.expect(reparsed.tabs.items[0].root != null);
 }
 
@@ -1773,27 +1774,27 @@ test "updateClientSessionFocus: split focus updates active tab and tab focus" {
     const client_id = try ses_state.addClient(1);
     const client = ses_state.getClient(client_id).?;
 
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'a'} ** 32, "alpha");
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('a')), "alpha");
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @as([32]u8, @splat('t')),
         .name = try testing.allocator.dupe(u8, "alpha-1"),
         .focused_pane_uuid = null,
         .allocator = testing.allocator,
     });
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'u'} ** 32,
+        .uuid = @as([32]u8, @splat('u')),
         .name = try testing.allocator.dupe(u8, "alpha-2"),
         .focused_pane_uuid = null,
         .allocator = testing.allocator,
     });
-    try snapshot.panes.put([_]u8{'1'} ** 32, .{ .uuid = [_]u8{'1'} ** 32, .kind = .split, .parent_tab = 1 });
+    try snapshot.panes.put(@as([32]u8, @splat('1')), .{ .uuid = @as([32]u8, @splat('1')), .kind = .split, .parent_tab = 1 });
     client.updateSessionSnapshot(snapshot);
 
-    ses_state.updateClientSessionFocus(client_id, [_]u8{'1'} ** 32, 1, true);
+    ses_state.updateClientSessionFocus(client_id, @as([32]u8, @splat('1')), 1, true);
 
     try testing.expectEqual(@as(usize, 1), client.session_snapshot.?.active_tab);
-    try testing.expectEqual([_]u8{'1'} ** 32, client.session_snapshot.?.focused_pane_uuid.?);
-    try testing.expectEqual([_]u8{'1'} ** 32, client.session_snapshot.?.tabs.items[1].focused_pane_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('1')), client.session_snapshot.?.focused_pane_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('1')), client.session_snapshot.?.tabs.items[1].focused_pane_uuid.?);
     try testing.expect(client.session_snapshot.?.active_float_uuid == null);
 }
 
@@ -1804,25 +1805,25 @@ test "updateClientSessionFocus: float focus preserves split focus and tracks act
     const client_id = try ses_state.addClient(1);
     const client = ses_state.getClient(client_id).?;
 
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'a'} ** 32, "alpha");
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('a')), "alpha");
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @as([32]u8, @splat('t')),
         .name = try testing.allocator.dupe(u8, "alpha-1"),
-        .focused_pane_uuid = [_]u8{'1'} ** 32,
+        .focused_pane_uuid = @as([32]u8, @splat('1')),
         .allocator = testing.allocator,
     });
     snapshot.active_tab = 0;
-    snapshot.focused_pane_uuid = [_]u8{'1'} ** 32;
-    try snapshot.panes.put([_]u8{'1'} ** 32, .{ .uuid = [_]u8{'1'} ** 32, .kind = .split, .parent_tab = 0 });
-    try snapshot.panes.put([_]u8{'f'} ** 32, .{ .uuid = [_]u8{'f'} ** 32, .kind = .float, .parent_tab = null });
+    snapshot.focused_pane_uuid = @as([32]u8, @splat('1'));
+    try snapshot.panes.put(@as([32]u8, @splat('1')), .{ .uuid = @as([32]u8, @splat('1')), .kind = .split, .parent_tab = 0 });
+    try snapshot.panes.put(@as([32]u8, @splat('f')), .{ .uuid = @as([32]u8, @splat('f')), .kind = .float, .parent_tab = null });
     client.updateSessionSnapshot(snapshot);
 
-    ses_state.updateClientSessionFocus(client_id, [_]u8{'f'} ** 32, 0, true);
+    ses_state.updateClientSessionFocus(client_id, @as([32]u8, @splat('f')), 0, true);
 
     try testing.expectEqual(@as(usize, 0), client.session_snapshot.?.active_tab);
-    try testing.expectEqual([_]u8{'f'} ** 32, client.session_snapshot.?.focused_pane_uuid.?);
-    try testing.expectEqual([_]u8{'f'} ** 32, client.session_snapshot.?.active_float_uuid.?);
-    try testing.expectEqual([_]u8{'1'} ** 32, client.session_snapshot.?.tabs.items[0].focused_pane_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('f')), client.session_snapshot.?.focused_pane_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('f')), client.session_snapshot.?.active_float_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('1')), client.session_snapshot.?.tabs.items[0].focused_pane_uuid.?);
 }
 
 test "updateClientSessionFocus: repeating the same focus leaves the store clean" {
@@ -1832,26 +1833,26 @@ test "updateClientSessionFocus: repeating the same focus leaves the store clean"
     const client_id = try ses_state.addClient(1);
     const client = ses_state.getClient(client_id).?;
 
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'a'} ** 32, "alpha");
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('a')), "alpha");
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @as([32]u8, @splat('t')),
         .name = try testing.allocator.dupe(u8, "alpha-1"),
         .focused_pane_uuid = null,
         .allocator = testing.allocator,
     });
-    try snapshot.panes.put([_]u8{'1'} ** 32, .{ .uuid = [_]u8{'1'} ** 32, .kind = .split, .parent_tab = 0 });
-    try snapshot.panes.put([_]u8{'2'} ** 32, .{ .uuid = [_]u8{'2'} ** 32, .kind = .split, .parent_tab = 0 });
+    try snapshot.panes.put(@as([32]u8, @splat('1')), .{ .uuid = @as([32]u8, @splat('1')), .kind = .split, .parent_tab = 0 });
+    try snapshot.panes.put(@as([32]u8, @splat('2')), .{ .uuid = @as([32]u8, @splat('2')), .kind = .split, .parent_tab = 0 });
     client.updateSessionSnapshot(snapshot);
 
     ses_state.store.dirty = false;
-    ses_state.updateClientSessionFocus(client_id, [_]u8{'1'} ** 32, 0, true);
+    ses_state.updateClientSessionFocus(client_id, @as([32]u8, @splat('1')), 0, true);
     try testing.expect(ses_state.store.dirty);
 
     ses_state.store.dirty = false;
-    ses_state.updateClientSessionFocus(client_id, [_]u8{'1'} ** 32, 0, true);
+    ses_state.updateClientSessionFocus(client_id, @as([32]u8, @splat('1')), 0, true);
     try testing.expect(!ses_state.store.dirty);
 
-    ses_state.updateClientSessionFocus(client_id, [_]u8{'2'} ** 32, 0, true);
+    ses_state.updateClientSessionFocus(client_id, @as([32]u8, @splat('2')), 0, true);
     try testing.expect(ses_state.store.dirty);
 }
 
@@ -1862,24 +1863,24 @@ test "addClientSessionTab: inserts active tab with focused split pane" {
     const client_id = try ses_state.addClient(1);
     const client = ses_state.getClient(client_id).?;
 
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'a'} ** 32, "alpha");
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('a')), "alpha");
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @as([32]u8, @splat('t')),
         .name = try testing.allocator.dupe(u8, "alpha-1"),
-        .focused_pane_uuid = [_]u8{'1'} ** 32,
+        .focused_pane_uuid = @as([32]u8, @splat('1')),
         .allocator = testing.allocator,
     });
-    try snapshot.panes.put([_]u8{'1'} ** 32, .{ .uuid = [_]u8{'1'} ** 32, .kind = .split, .parent_tab = 0 });
+    try snapshot.panes.put(@as([32]u8, @splat('1')), .{ .uuid = @as([32]u8, @splat('1')), .kind = .split, .parent_tab = 0 });
     client.updateSessionSnapshot(snapshot);
 
-    try ses_state.addClientSessionTab(client_id, [_]u8{'u'} ** 32, [_]u8{'2'} ** 32, 1, "alpha-2");
+    try ses_state.addClientSessionTab(client_id, @as([32]u8, @splat('u')), @as([32]u8, @splat('2')), 1, "alpha-2");
 
     try testing.expectEqual(@as(usize, 2), client.session_snapshot.?.tabs.items.len);
     try testing.expectEqualStrings("alpha-2", client.session_snapshot.?.tabs.items[1].name);
     try testing.expectEqual(@as(usize, 1), client.session_snapshot.?.active_tab);
-    try testing.expectEqual([_]u8{'2'} ** 32, client.session_snapshot.?.focused_pane_uuid.?);
-    try testing.expectEqual([_]u8{'2'} ** 32, client.session_snapshot.?.tabs.items[1].focused_pane_uuid.?);
-    try testing.expectEqual(@as(usize, 1), client.session_snapshot.?.panes.get([_]u8{'2'} ** 32).?.parent_tab.?);
+    try testing.expectEqual(@as([32]u8, @splat('2')), client.session_snapshot.?.focused_pane_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('2')), client.session_snapshot.?.tabs.items[1].focused_pane_uuid.?);
+    try testing.expectEqual(@as(usize, 1), client.session_snapshot.?.panes.get(@as([32]u8, @splat('2'))).?.parent_tab.?);
 }
 
 test "removeClientSessionTab: removes split panes and shifts later tab parents" {
@@ -1889,37 +1890,37 @@ test "removeClientSessionTab: removes split panes and shifts later tab parents" 
     const client_id = try ses_state.addClient(1);
     const client = ses_state.getClient(client_id).?;
 
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'a'} ** 32, "alpha");
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('a')), "alpha");
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @as([32]u8, @splat('t')),
         .name = try testing.allocator.dupe(u8, "alpha-1"),
-        .focused_pane_uuid = [_]u8{'1'} ** 32,
+        .focused_pane_uuid = @as([32]u8, @splat('1')),
         .allocator = testing.allocator,
     });
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'u'} ** 32,
+        .uuid = @as([32]u8, @splat('u')),
         .name = try testing.allocator.dupe(u8, "alpha-2"),
-        .focused_pane_uuid = [_]u8{'2'} ** 32,
+        .focused_pane_uuid = @as([32]u8, @splat('2')),
         .allocator = testing.allocator,
     });
-    try snapshot.panes.put([_]u8{'1'} ** 32, .{ .uuid = [_]u8{'1'} ** 32, .kind = .split, .parent_tab = 0 });
-    try snapshot.panes.put([_]u8{'2'} ** 32, .{ .uuid = [_]u8{'2'} ** 32, .kind = .split, .parent_tab = 1 });
-    try snapshot.panes.put([_]u8{'f'} ** 32, .{ .uuid = [_]u8{'f'} ** 32, .kind = .float, .parent_tab = 0 });
-    try snapshot.panes.put([_]u8{'g'} ** 32, .{ .uuid = [_]u8{'g'} ** 32, .kind = .float, .parent_tab = 1 });
-    try snapshot.floats.append(testing.allocator, .{ .pane_uuid = [_]u8{'f'} ** 32, .parent_tab = 0 });
-    try snapshot.floats.append(testing.allocator, .{ .pane_uuid = [_]u8{'g'} ** 32, .parent_tab = 1 });
+    try snapshot.panes.put(@as([32]u8, @splat('1')), .{ .uuid = @as([32]u8, @splat('1')), .kind = .split, .parent_tab = 0 });
+    try snapshot.panes.put(@as([32]u8, @splat('2')), .{ .uuid = @as([32]u8, @splat('2')), .kind = .split, .parent_tab = 1 });
+    try snapshot.panes.put(@as([32]u8, @splat('f')), .{ .uuid = @as([32]u8, @splat('f')), .kind = .float, .parent_tab = 0 });
+    try snapshot.panes.put(@as([32]u8, @splat('g')), .{ .uuid = @as([32]u8, @splat('g')), .kind = .float, .parent_tab = 1 });
+    try snapshot.floats.append(testing.allocator, .{ .pane_uuid = @as([32]u8, @splat('f')), .parent_tab = 0 });
+    try snapshot.floats.append(testing.allocator, .{ .pane_uuid = @as([32]u8, @splat('g')), .parent_tab = 1 });
     client.updateSessionSnapshot(snapshot);
 
-    ses_state.removeClientSessionTab(client_id, [_]u8{'t'} ** 32, 0);
+    ses_state.removeClientSessionTab(client_id, @as([32]u8, @splat('t')), 0);
 
     try testing.expectEqual(@as(usize, 1), client.session_snapshot.?.tabs.items.len);
     try testing.expectEqualStrings("alpha-2", client.session_snapshot.?.tabs.items[0].name);
-    try testing.expect(client.session_snapshot.?.panes.get([_]u8{'1'} ** 32) == null);
-    try testing.expect(client.session_snapshot.?.panes.get([_]u8{'f'} ** 32) == null);
-    try testing.expectEqual(@as(usize, 0), client.session_snapshot.?.panes.get([_]u8{'2'} ** 32).?.parent_tab.?);
-    try testing.expectEqual(@as(usize, 0), client.session_snapshot.?.panes.get([_]u8{'g'} ** 32).?.parent_tab.?);
+    try testing.expect(client.session_snapshot.?.panes.get(@as([32]u8, @splat('1'))) == null);
+    try testing.expect(client.session_snapshot.?.panes.get(@as([32]u8, @splat('f'))) == null);
+    try testing.expectEqual(@as(usize, 0), client.session_snapshot.?.panes.get(@as([32]u8, @splat('2'))).?.parent_tab.?);
+    try testing.expectEqual(@as(usize, 0), client.session_snapshot.?.panes.get(@as([32]u8, @splat('g'))).?.parent_tab.?);
     try testing.expectEqual(@as(usize, 1), client.session_snapshot.?.floats.items.len);
-    try testing.expectEqual([_]u8{'g'} ** 32, client.session_snapshot.?.floats.items[0].pane_uuid);
+    try testing.expectEqual(@as([32]u8, @splat('g')), client.session_snapshot.?.floats.items[0].pane_uuid);
     try testing.expectEqual(@as(usize, 0), client.session_snapshot.?.floats.items[0].parent_tab.?);
     try testing.expectEqual(@as(usize, 0), client.session_snapshot.?.active_tab);
 }
@@ -1931,28 +1932,28 @@ test "renameClientSessionTab: renames the matching tab and leaves others intact"
     const client_id = try ses_state.addClient(1);
     const client = ses_state.getClient(client_id).?;
 
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'a'} ** 32, "alpha");
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('a')), "alpha");
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @as([32]u8, @splat('t')),
         .name = try testing.allocator.dupe(u8, "alpha-1"),
-        .focused_pane_uuid = [_]u8{'1'} ** 32,
+        .focused_pane_uuid = @as([32]u8, @splat('1')),
         .allocator = testing.allocator,
     });
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'u'} ** 32,
+        .uuid = @as([32]u8, @splat('u')),
         .name = try testing.allocator.dupe(u8, "alpha-2"),
-        .focused_pane_uuid = [_]u8{'2'} ** 32,
+        .focused_pane_uuid = @as([32]u8, @splat('2')),
         .allocator = testing.allocator,
     });
     client.updateSessionSnapshot(snapshot);
 
     // Rename the first tab; the second must be untouched.
-    ses_state.renameClientSessionTab(client_id, [_]u8{'t'} ** 32, "renamed");
+    ses_state.renameClientSessionTab(client_id, @as([32]u8, @splat('t')), "renamed");
     try testing.expectEqualStrings("renamed", client.session_snapshot.?.tabs.items[0].name);
     try testing.expectEqualStrings("alpha-2", client.session_snapshot.?.tabs.items[1].name);
 
     // Renaming an unknown tab uuid is a no-op (no crash, no change).
-    ses_state.renameClientSessionTab(client_id, [_]u8{'z'} ** 32, "ignored");
+    ses_state.renameClientSessionTab(client_id, @as([32]u8, @splat('z')), "ignored");
     try testing.expectEqualStrings("renamed", client.session_snapshot.?.tabs.items[0].name);
     try testing.expectEqualStrings("alpha-2", client.session_snapshot.?.tabs.items[1].name);
 }
@@ -1964,32 +1965,32 @@ test "syncClientSessionFloat: upserts visibility and active float state" {
     const client_id = try ses_state.addClient(1);
     const client = ses_state.getClient(client_id).?;
 
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'a'} ** 32, "alpha");
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('a')), "alpha");
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @as([32]u8, @splat('t')),
         .name = try testing.allocator.dupe(u8, "alpha-1"),
-        .focused_pane_uuid = [_]u8{'1'} ** 32,
+        .focused_pane_uuid = @as([32]u8, @splat('1')),
         .allocator = testing.allocator,
     });
     snapshot.active_tab = 0;
-    snapshot.focused_pane_uuid = [_]u8{'1'} ** 32;
-    try snapshot.panes.put([_]u8{'1'} ** 32, .{ .uuid = [_]u8{'1'} ** 32, .kind = .split, .parent_tab = 0 });
+    snapshot.focused_pane_uuid = @as([32]u8, @splat('1'));
+    try snapshot.panes.put(@as([32]u8, @splat('1')), .{ .uuid = @as([32]u8, @splat('1')), .kind = .split, .parent_tab = 0 });
     client.updateSessionSnapshot(snapshot);
 
-    try ses_state.syncClientSessionFloat(client_id, [_]u8{'f'} ** 32, 0, null, true, 1, true, false, 7, 60, 50, 40, 30, 1, 0, true, null, 0);
+    try ses_state.syncClientSessionFloat(client_id, @as([32]u8, @splat('f')), 0, null, true, 1, true, false, 7, 60, 50, 40, 30, 1, 0, true, null, 0);
 
     try testing.expectEqual(@as(usize, 1), client.session_snapshot.?.floats.items.len);
-    try testing.expectEqual([_]u8{'f'} ** 32, client.session_snapshot.?.active_float_uuid.?);
-    try testing.expectEqual([_]u8{'f'} ** 32, client.session_snapshot.?.focused_pane_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('f')), client.session_snapshot.?.active_float_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('f')), client.session_snapshot.?.focused_pane_uuid.?);
 
-    try ses_state.syncClientSessionFloat(client_id, [_]u8{'f'} ** 32, 0, null, false, 0, true, false, 7, 60, 50, 40, 30, 1, 0, false, null, 0);
+    try ses_state.syncClientSessionFloat(client_id, @as([32]u8, @splat('f')), 0, null, false, 0, true, false, 7, 60, 50, 40, 30, 1, 0, false, null, 0);
 
     try testing.expect(client.session_snapshot.?.active_float_uuid == null);
-    try testing.expectEqual([_]u8{'1'} ** 32, client.session_snapshot.?.focused_pane_uuid.?);
+    try testing.expectEqual(@as([32]u8, @splat('1')), client.session_snapshot.?.focused_pane_uuid.?);
 
-    ses_state.removeClientSessionFloat(client_id, [_]u8{'f'} ** 32);
+    ses_state.removeClientSessionFloat(client_id, @as([32]u8, @splat('f')));
     try testing.expectEqual(@as(usize, 0), client.session_snapshot.?.floats.items.len);
-    try testing.expect(client.session_snapshot.?.panes.get([_]u8{'f'} ** 32) == null);
+    try testing.expect(client.session_snapshot.?.panes.get(@as([32]u8, @splat('f'))) == null);
 }
 
 // ============================================================================
@@ -2000,17 +2001,27 @@ test "syncClientSessionFloat: upserts visibility and active float state" {
 /// probes the socket (pid checks lie across pid reuse), so synthetic panes in
 /// these tests must be backed by something that actually accepts.
 const TestPodSocket = struct {
-    server: std.net.Server,
+    fd: std.posix.fd_t,
     buf: [96]u8,
     len: usize,
+
+    fn listenUnix(sock_path: []const u8) !std.posix.fd_t {
+        const fd = try compat.socketFd(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0);
+        errdefer compat.closeFd(fd);
+        var addr: std.posix.sockaddr.un = .{ .family = std.posix.AF.UNIX, .path = @splat(0) };
+        if (sock_path.len >= addr.path.len) return error.NameTooLong;
+        @memcpy(addr.path[0..sock_path.len], sock_path);
+        try compat.bindFd(fd, @ptrCast(&addr), @intCast(@offsetOf(std.posix.sockaddr.un, "path") + sock_path.len + 1));
+        try compat.listenFd(fd, 8);
+        return fd;
+    }
 
     fn init(tag: []const u8) !TestPodSocket {
         var self: TestPodSocket = undefined;
         const sock_path = try std.fmt.bufPrint(&self.buf, "/tmp/hexe-tps-{d}-{s}.sock", .{ std.os.linux.getpid(), tag });
         self.len = sock_path.len;
-        std.fs.deleteFileAbsolute(sock_path) catch {};
-        const addr = try std.net.Address.initUnix(sock_path);
-        self.server = try addr.listen(.{});
+        compat.deleteFile(sock_path) catch {};
+        self.fd = try listenUnix(sock_path);
         return self;
     }
 
@@ -2020,9 +2031,16 @@ const TestPodSocket = struct {
         return self.buf[0..self.len];
     }
 
+    fn closeListener(self: *TestPodSocket) void {
+        if (self.fd >= 0) {
+            compat.closeFd(self.fd);
+            self.fd = -1;
+        }
+    }
+
     fn deinit(self: *TestPodSocket) void {
-        self.server.deinit();
-        std.fs.deleteFileAbsolute(self.path()) catch {};
+        self.closeListener();
+        compat.deleteFile(self.path()) catch {};
     }
 };
 
@@ -2043,8 +2061,8 @@ test "findStickyPaneWithAffinity: prefers same session" {
     defer tps2.deinit();
 
     // Create two sticky panes with same pwd+key, different sessions
-    const uuid1 = [_]u8{1} ** 32;
-    const uuid2 = [_]u8{2} ** 32;
+    const uuid1 = @as([32]u8, @splat(1));
+    const uuid2 = @as([32]u8, @splat(2));
 
     const pane1 = state.Pane{
         .uuid = uuid1,
@@ -2059,7 +2077,7 @@ test "findStickyPaneWithAffinity: prefers same session" {
         .attached_to = null,
         .session_id = null,
         .created_at = 0,
-        .orphaned_at = std.time.timestamp(),
+        .orphaned_at = compat.timestamp(),
         .allocator = testing.allocator,
     };
 
@@ -2076,7 +2094,7 @@ test "findStickyPaneWithAffinity: prefers same session" {
         .attached_to = null,
         .session_id = null,
         .created_at = 0,
-        .orphaned_at = std.time.timestamp(),
+        .orphaned_at = compat.timestamp(),
         .allocator = testing.allocator,
     };
 
@@ -2107,7 +2125,7 @@ test "findStickyPaneWithAffinity: fallback when no affinity match" {
     var tps = try TestPodSocket.init("fallback");
     defer tps.deinit();
 
-    const uuid = [_]u8{1} ** 32;
+    const uuid = @as([32]u8, @splat(1));
     const pane = state.Pane{
         .uuid = uuid,
         .name = try testing.allocator.dupe(u8, "pane1"),
@@ -2121,7 +2139,7 @@ test "findStickyPaneWithAffinity: fallback when no affinity match" {
         .attached_to = null,
         .session_id = null,
         .created_at = 0,
-        .orphaned_at = std.time.timestamp(),
+        .orphaned_at = compat.timestamp(),
         .allocator = testing.allocator,
     };
 
@@ -2143,8 +2161,8 @@ test "findStickyPaneWithAffinity: finds detached per-cwd sticky pane" {
     const pwd = "/home/test";
     const key: u8 = '2';
     const live_pid: std.posix.pid_t = @intCast(std.os.linux.getpid());
-    const session_id = [_]u8{9} ** 16;
-    const uuid = [_]u8{3} ** 32;
+    const session_id = @as([16]u8, @splat(9));
+    const uuid = @as([32]u8, @splat(3));
     var tps = try TestPodSocket.init("detcwd");
     defer tps.deinit();
 
@@ -2161,7 +2179,7 @@ test "findStickyPaneWithAffinity: finds detached per-cwd sticky pane" {
         .attached_to = null,
         .session_id = session_id,
         .created_at = 0,
-        .orphaned_at = std.time.timestamp(),
+        .orphaned_at = compat.timestamp(),
         .allocator = testing.allocator,
     };
     try ses_state.store.panes.put(uuid, pane);
@@ -2179,9 +2197,9 @@ test "per-CWD sticky floats: keys 1/2/3 in one pwd resolve independently" {
     const live_pid: std.posix.pid_t = @intCast(std.os.linux.getpid());
     const keys = [_]u8{ '1', '2', '3' };
     const uuids = [_][32]u8{
-        [_]u8{0x41} ** 32,
-        [_]u8{0x42} ** 32,
-        [_]u8{0x43} ** 32,
+        @as([32]u8, @splat(0x41)),
+        @as([32]u8, @splat(0x42)),
+        @as([32]u8, @splat(0x43)),
     };
 
     var tps_arr: [3]TestPodSocket = undefined;
@@ -2204,7 +2222,7 @@ test "per-CWD sticky floats: keys 1/2/3 in one pwd resolve independently" {
             .attached_to = null,
             .session_id = null,
             .created_at = 0,
-            .orphaned_at = std.time.timestamp(),
+            .orphaned_at = compat.timestamp(),
             .allocator = testing.allocator,
         });
     }
@@ -2228,9 +2246,9 @@ test "per-CWD sticky float takeover transfers ownership without spawning" {
     const live_pid: std.posix.pid_t = @intCast(std.os.linux.getpid());
     const keys = [_]u8{ '1', '2', '3' };
     const uuids = [_][32]u8{
-        [_]u8{0x51} ** 32,
-        [_]u8{0x52} ** 32,
-        [_]u8{0x53} ** 32,
+        @as([32]u8, @splat(0x51)),
+        @as([32]u8, @splat(0x52)),
+        @as([32]u8, @splat(0x53)),
     };
 
     for (keys, uuids) |key, uuid| {
@@ -2248,7 +2266,7 @@ test "per-CWD sticky float takeover transfers ownership without spawning" {
             .attached_to = null,
             .session_id = null,
             .created_at = 0,
-            .orphaned_at = std.time.timestamp(),
+            .orphaned_at = compat.timestamp(),
             .allocator = testing.allocator,
         });
     }
@@ -2331,10 +2349,10 @@ fn makeSplitLayout(
 }
 
 test "removePaneFromSessionSnapshot: float removal clears panes, floats, and active_float_uuid" {
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('s')), "alpha");
     defer snapshot.deinit();
 
-    const float_uuid = [_]u8{'f'} ** 32;
+    const float_uuid = @as([32]u8, @splat('f'));
     try snapshot.panes.put(float_uuid, .{
         .uuid = float_uuid,
         .kind = .float,
@@ -2357,15 +2375,15 @@ test "removePaneFromSessionSnapshot: float removal clears panes, floats, and act
 }
 
 test "removePaneFromSessionSnapshot: removing one of two split panes keeps tab and updates focus" {
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('s')), "alpha");
     defer snapshot.deinit();
 
-    const left = [_]u8{'1'} ** 32;
-    const right = [_]u8{'2'} ** 32;
+    const left = @as([32]u8, @splat('1'));
+    const right = @as([32]u8, @splat('2'));
 
     const root = try makeSplitLayout(testing.allocator, left, right);
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @as([32]u8, @splat('t')),
         .name = try testing.allocator.dupe(u8, "tab-0"),
         .root = root,
         .focused_pane_uuid = left,
@@ -2391,17 +2409,17 @@ test "removePaneFromSessionSnapshot: removing one of two split panes keeps tab a
 }
 
 test "removePaneFromSessionSnapshot: emptying a tab reindexes floats in later tabs" {
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('s')), "alpha");
     defer snapshot.deinit();
 
-    const split0 = [_]u8{'1'} ** 32;
-    const split1 = [_]u8{'2'} ** 32;
-    const float_in_tab1 = [_]u8{'f'} ** 32;
+    const split0 = @as([32]u8, @splat('1'));
+    const split1 = @as([32]u8, @splat('2'));
+    const float_in_tab1 = @as([32]u8, @splat('f'));
 
     // Tab 0: single split pane (will be removed → tab disappears).
     const root0 = try makeLeafLayout(testing.allocator, split0);
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @as([32]u8, @splat('t')),
         .name = try testing.allocator.dupe(u8, "tab-0"),
         .root = root0,
         .focused_pane_uuid = split0,
@@ -2411,7 +2429,7 @@ test "removePaneFromSessionSnapshot: emptying a tab reindexes floats in later ta
     // Tab 1: another split pane, plus a float anchored to this tab.
     const root1 = try makeLeafLayout(testing.allocator, split1);
     try snapshot.tabs.append(testing.allocator, .{
-        .uuid = [_]u8{'u'} ** 32,
+        .uuid = @as([32]u8, @splat('u')),
         .name = try testing.allocator.dupe(u8, "tab-1"),
         .root = root1,
         .focused_pane_uuid = split1,
@@ -2457,11 +2475,11 @@ test "suspendPane: prunes pane from client snapshot" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(99);
-    const pane_uuid = [_]u8{'p'} ** 32;
-    const session_uuid = [_]u8{'s'} ** 32;
+    const pane_uuid = @as([32]u8, @splat('p'));
+    const session_uuid = @as([32]u8, @splat('s'));
 
     if (ses_state.getClient(client_id)) |client| {
-        client.session_id = [_]u8{1} ** 16;
+        client.session_id = @as([16]u8, @splat(1));
         client.session_name = try ses_state.allocator.dupe(u8, "alpha");
         client.session_snapshot = try state.SessionSnapshot.initMinimal(ses_state.allocator, session_uuid, "alpha");
         try client.session_snapshot.?.panes.put(pane_uuid, .{ .uuid = pane_uuid, .kind = .split, .parent_tab = 0 });
@@ -2500,7 +2518,7 @@ test "attachPane: missing client leaves pane adoptable" {
     var ses_state = state.SesState.init(testing.allocator);
     defer ses_state.deinit();
 
-    const pane_uuid = [_]u8{'a'} ** 32;
+    const pane_uuid = @as([32]u8, @splat('a'));
     try ses_state.store.panes.put(pane_uuid, .{
         .uuid = pane_uuid,
         .pod_pid = 1001,
@@ -2530,7 +2548,7 @@ test "attachPane: recovers persisted attached pane with no owner" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(99);
-    const pane_uuid = [_]u8{'r'} ** 32;
+    const pane_uuid = @as([32]u8, @splat('r'));
     try ses_state.store.panes.put(pane_uuid, .{
         .uuid = pane_uuid,
         .pod_pid = 1001,
@@ -2559,8 +2577,8 @@ test "paneAttachedToClient: requires live attached ownership" {
     var ses_state = state.SesState.init(testing.allocator);
     defer ses_state.deinit();
 
-    const attached_uuid = [_]u8{'a'} ** 32;
-    const orphan_uuid = [_]u8{'o'} ** 32;
+    const attached_uuid = @as([32]u8, @splat('a'));
+    const orphan_uuid = @as([32]u8, @splat('o'));
 
     try ses_state.store.panes.put(attached_uuid, .{
         .uuid = attached_uuid,
@@ -2594,7 +2612,7 @@ test "paneAttachedToClient: requires live attached ownership" {
     try testing.expect(ses_state.paneAttachedToClient(attached_uuid, 7));
     try testing.expect(!ses_state.paneAttachedToClient(attached_uuid, 8));
     try testing.expect(!ses_state.paneAttachedToClient(orphan_uuid, 7));
-    try testing.expect(!ses_state.paneAttachedToClient([_]u8{'m'} ** 32, 7));
+    try testing.expect(!ses_state.paneAttachedToClient(@as([32]u8, @splat('m')), 7));
 }
 
 // ============================================================================
@@ -2610,35 +2628,35 @@ test "snapshotOwnsPane: allows when no snapshot attached" {
     var client = state.Client.init(testing.allocator, 1, 42);
     defer client.deinit();
 
-    try testing.expect(client.snapshotOwnsPane([_]u8{'x'} ** 32));
+    try testing.expect(client.snapshotOwnsPane(@as([32]u8, @splat('x'))));
 }
 
 test "snapshotOwnsPane: accepts known pane, rejects unknown" {
     var client = state.Client.init(testing.allocator, 1, 42);
     defer client.deinit();
 
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'s'} ** 32, "alpha");
-    const known = [_]u8{'k'} ** 32;
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('s')), "alpha");
+    const known = @as([32]u8, @splat('k'));
     try snapshot.panes.put(known, .{ .uuid = known, .kind = .split, .parent_tab = 0 });
     client.updateSessionSnapshot(snapshot);
 
     try testing.expect(client.snapshotOwnsPane(known));
-    try testing.expect(!client.snapshotOwnsPane([_]u8{'u'} ** 32));
+    try testing.expect(!client.snapshotOwnsPane(@as([32]u8, @splat('u'))));
 }
 
 test "snapshotOwnsTab: allows when no snapshot attached" {
     var client = state.Client.init(testing.allocator, 1, 42);
     defer client.deinit();
 
-    try testing.expect(client.snapshotOwnsTab([_]u8{'x'} ** 32));
+    try testing.expect(client.snapshotOwnsTab(@as([32]u8, @splat('x'))));
 }
 
 test "snapshotOwnsTab: accepts known tab, rejects unknown" {
     var client = state.Client.init(testing.allocator, 1, 42);
     defer client.deinit();
 
-    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, [_]u8{'s'} ** 32, "alpha");
-    const known = [_]u8{'t'} ** 32;
+    var snapshot = try state.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('s')), "alpha");
+    const known = @as([32]u8, @splat('t'));
     try snapshot.tabs.append(testing.allocator, .{
         .uuid = known,
         .name = try testing.allocator.dupe(u8, "tab-known"),
@@ -2647,7 +2665,7 @@ test "snapshotOwnsTab: accepts known tab, rejects unknown" {
     client.updateSessionSnapshot(snapshot);
 
     try testing.expect(client.snapshotOwnsTab(known));
-    try testing.expect(!client.snapshotOwnsTab([_]u8{'u'} ** 32));
+    try testing.expect(!client.snapshotOwnsTab(@as([32]u8, @splat('u'))));
 }
 
 // ============================================================================
@@ -2659,9 +2677,9 @@ test "attachPane: refuses pane parked in another detached session" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(1);
-    const parked_session = [_]u8{7} ** 16;
+    const parked_session = @as([16]u8, @splat(7));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&parked_session, .lower);
-    const pane_uuid = [_]u8{'q'} ** 32;
+    const pane_uuid = @as([32]u8, @splat('q'));
     const live_pid: std.posix.pid_t = @intCast(std.c.getpid());
 
     var snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, session_hex, "parked");
@@ -2683,7 +2701,7 @@ test "attachPane: refuses pane parked in another detached session" {
         .sticky_key = null,
         .attached_to = null,
         .session_id = parked_session,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .allocator = testing.allocator,
     });
@@ -2692,7 +2710,7 @@ test "attachPane: refuses pane parked in another detached session" {
         .session_id = parked_session,
         .session_snapshot = snapshot,
         .pane_uuids = pane_uuids,
-        .detached_at = std.time.timestamp(),
+        .detached_at = compat.timestamp(),
         .allocator = testing.allocator,
     });
 
@@ -2714,9 +2732,9 @@ test "attachPane: reattach client reclaims exact snapshot float from live owner"
 
     const old_owner = try ses_state.addClient(1);
     const reattach_client = try ses_state.addClient(2);
-    const session_id = [_]u8{8} ** 16;
+    const session_id = @as([16]u8, @splat(8));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
-    const float_uuid = [_]u8{'r'} ** 32;
+    const float_uuid = @as([32]u8, @splat('r'));
     const live_pid: std.posix.pid_t = @intCast(std.c.getpid());
 
     try ses_state.store.panes.put(float_uuid, .{
@@ -2730,7 +2748,7 @@ test "attachPane: reattach client reclaims exact snapshot float from live owner"
         .sticky_key = 'g',
         .attached_to = old_owner,
         .session_id = null,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .allocator = testing.allocator,
     });
@@ -2754,7 +2772,7 @@ test "attachPane: reattach client reclaims exact snapshot float from live owner"
 
     if (ses_state.getClient(reattach_client)) |client| {
         client.pending_reattach_session_id = session_id;
-        client.pending_reattach_started_at = std.time.timestamp();
+        client.pending_reattach_started_at = compat.timestamp();
         client.updateSessionSnapshot(snapshot);
     }
 
@@ -2772,10 +2790,10 @@ test "detachSession: keeps sticky float identity owned by another client" {
 
     const client_a = try ses_state.addClient(1);
     const client_b = try ses_state.addClient(2);
-    const session_id = [_]u8{4} ** 16;
+    const session_id = @as([16]u8, @splat(4));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
-    const tile_uuid = [_]u8{'t'} ** 32;
-    const float_uuid = [_]u8{'f'} ** 32;
+    const tile_uuid = @as([32]u8, @splat('t'));
+    const float_uuid = @as([32]u8, @splat('f'));
     const live_pid: std.posix.pid_t = @intCast(std.c.getpid());
 
     try ses_state.store.panes.put(tile_uuid, .{
@@ -2789,7 +2807,7 @@ test "detachSession: keeps sticky float identity owned by another client" {
         .sticky_key = null,
         .attached_to = client_a,
         .session_id = null,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .allocator = testing.allocator,
     });
@@ -2805,7 +2823,7 @@ test "detachSession: keeps sticky float identity owned by another client" {
         .sticky_key = 'g',
         .attached_to = client_b,
         .session_id = null,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .allocator = testing.allocator,
     });
@@ -2853,7 +2871,7 @@ test "removeClient: preserves sticky panes when keepalive is off" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(1);
-    const float_uuid = [_]u8{'s'} ** 32;
+    const float_uuid = @as([32]u8, @splat('s'));
     const live_pid: std.posix.pid_t = @intCast(std.c.getpid());
 
     try ses_state.store.panes.put(float_uuid, .{
@@ -2867,7 +2885,7 @@ test "removeClient: preserves sticky panes when keepalive is off" {
         .sticky_key = 'g',
         .attached_to = client_id,
         .session_id = null,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .allocator = testing.allocator,
     });
@@ -2888,10 +2906,10 @@ test "reattachSession: sweeps dead sticky floats kept in detached snapshot" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(1);
-    const session_id = [_]u8{5} ** 16;
+    const session_id = @as([16]u8, @splat(5));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
-    const tile_uuid = [_]u8{'t'} ** 32;
-    const dead_float_uuid = [_]u8{'d'} ** 32;
+    const tile_uuid = @as([32]u8, @splat('t'));
+    const dead_float_uuid = @as([32]u8, @splat('d'));
     const live_pid: std.posix.pid_t = @intCast(std.c.getpid());
 
     var snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, session_hex, "sweep");
@@ -2927,7 +2945,7 @@ test "reattachSession: sweeps dead sticky floats kept in detached snapshot" {
         .sticky_key = null,
         .attached_to = null,
         .session_id = session_id,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .allocator = testing.allocator,
     });
@@ -2937,7 +2955,7 @@ test "reattachSession: sweeps dead sticky floats kept in detached snapshot" {
         .session_id = session_id,
         .session_snapshot = snapshot,
         .pane_uuids = pane_uuids,
-        .detached_at = std.time.timestamp(),
+        .detached_at = compat.timestamp(),
         .allocator = testing.allocator,
     });
 
@@ -2954,10 +2972,10 @@ test "isPaneParked: requires actual membership, stale session_id is not parked" 
     var ses_state = state.SesState.init(testing.allocator);
     defer ses_state.deinit();
 
-    const session_id = [_]u8{3} ** 16;
+    const session_id = @as([16]u8, @splat(3));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
-    const parked_uuid = [_]u8{'k'} ** 32;
-    const stale_uuid = [_]u8{'z'} ** 32;
+    const parked_uuid = @as([32]u8, @splat('k'));
+    const stale_uuid = @as([32]u8, @splat('z'));
     const live_pid: std.posix.pid_t = @intCast(std.c.getpid());
 
     var snapshot = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, session_hex, "parked");
@@ -2979,7 +2997,7 @@ test "isPaneParked: requires actual membership, stale session_id is not parked" 
         .sticky_key = null,
         .attached_to = null,
         .session_id = session_id,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .allocator = testing.allocator,
     });
@@ -2996,8 +3014,8 @@ test "isPaneParked: requires actual membership, stale session_id is not parked" 
         .sticky_key = 'g',
         .attached_to = null,
         .session_id = session_id,
-        .created_at = std.time.timestamp(),
-        .orphaned_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
+        .orphaned_at = compat.timestamp(),
         .allocator = testing.allocator,
     });
 
@@ -3005,7 +3023,7 @@ test "isPaneParked: requires actual membership, stale session_id is not parked" 
         .session_id = session_id,
         .session_snapshot = snapshot,
         .pane_uuids = pane_uuids,
-        .detached_at = std.time.timestamp(),
+        .detached_at = compat.timestamp(),
         .allocator = testing.allocator,
     });
 
@@ -3023,8 +3041,8 @@ test "stealAttachedPane and suspendPane clear the session marker" {
     defer ses_state.deinit();
 
     const client_a = try ses_state.addClient(1);
-    const stale_session = [_]u8{2} ** 16;
-    const float_uuid = [_]u8{'w'} ** 32;
+    const stale_session = @as([16]u8, @splat(2));
+    const float_uuid = @as([32]u8, @splat('w'));
     const live_pid: std.posix.pid_t = @intCast(std.c.getpid());
 
     try ses_state.store.panes.put(float_uuid, .{
@@ -3038,7 +3056,7 @@ test "stealAttachedPane and suspendPane clear the session marker" {
         .sticky_key = 'g',
         .attached_to = client_a,
         .session_id = stale_session,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .allocator = testing.allocator,
     });
@@ -3066,11 +3084,11 @@ test "persist buildStateJson -> restore: detached snapshot survives incl float t
     defer ses_state.deinit();
 
     const SLN = core.session_model.SessionLayoutNode;
-    const session_id = [_]u8{7} ** 16;
+    const session_id = @as([16]u8, @splat(7));
     const session_hex: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
-    const fu = [_]u8{'f'} ** 32;
+    const pa = @as([32]u8, @splat('a'));
+    const pb = @as([32]u8, @splat('b'));
+    const fu = @as([32]u8, @splat('f'));
 
     // Build a detached-session snapshot: a tab with an h-split of two panes,
     // and a sticky, all-tabs-visible float (tab_visible = maxInt(u64)).
@@ -3082,7 +3100,7 @@ test "persist buildStateJson -> restore: detached snapshot survives incl float t
     const root = try allocator.create(SLN);
     root.* = .{ .split = .{ .dir = .horizontal, .ratio = 0.5, .first = first, .second = second } };
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @as([32]u8, @splat('t')),
         .name = try allocator.dupe(u8, "T"),
         .root = root,
         .focused_pane_uuid = pa,
@@ -3110,7 +3128,7 @@ test "persist buildStateJson -> restore: detached snapshot survives incl float t
         .session_id = session_id,
         .session_snapshot = snapshot,
         .pane_uuids = pane_uuids,
-        .detached_at = std.time.timestamp(),
+        .detached_at = compat.timestamp(),
         .allocator = allocator,
     });
 
@@ -3170,9 +3188,9 @@ test "layout_template: restore a session layout tree from a saved template" {
     try testing.expect(cwds.items[2] == null);
 
     // Build the tree, assigning freshly-created pane uuids in DFS order.
-    const pua = [_]u8{'1'} ** 32;
-    const pub_ = [_]u8{'2'} ** 32;
-    const puc = [_]u8{'3'} ** 32;
+    const pua = @as([32]u8, @splat('1'));
+    const pub_ = @as([32]u8, @splat('2'));
+    const puc = @as([32]u8, @splat('3'));
     const uuids = [_][32]u8{ pua, pub_, puc };
     var idx: usize = 0;
     const root = try layout_template.buildTemplateLayoutNode(allocator, parsed.value, &uuids, &idx);
@@ -3240,7 +3258,7 @@ test "store.allocPaneId: after wrapping, never aliases a live pane" {
 
     // A live pane holding id 1. Before this fix the counter handed 1 straight
     // back after wrapping, and connectPodVt then overwrote this pane's routes.
-    const live_uuid = [_]u8{'L'} ** 32;
+    const live_uuid = @as([32]u8, @splat('L'));
     try store.panes.put(live_uuid, .{
         .uuid = live_uuid,
         .pod_pid = 0,
@@ -3276,18 +3294,18 @@ test "findByNameOrPrefix: an ambiguous NAME resolves to nothing, not an arbitrar
     // Duplicate names are deliberately tolerated (cleanup keeps both, and
     // persist.load can create a pair). Returning the first hashmap-order match
     // meant `hexe kill-session dup` destroyed an arbitrary one of them.
-    const id_a = [_]u8{'a'} ** 16;
-    const id_b = [_]u8{'b'} ** 16;
+    const id_a = @as([16]u8, @splat('a'));
+    const id_b = @as([16]u8, @splat('b'));
     try store.detached_sessions.put(id_a, .{
         .session_id = id_a,
-        .session_snapshot = try state.SessionSnapshot.initMinimal(store.allocator, [_]u8{'1'} ** 32, "dup"),
+        .session_snapshot = try state.SessionSnapshot.initMinimal(store.allocator, @as([32]u8, @splat('1')), "dup"),
         .pane_uuids = try store.allocator.alloc([32]u8, 0),
         .detached_at = 0,
         .allocator = store.allocator,
     });
     try store.detached_sessions.put(id_b, .{
         .session_id = id_b,
-        .session_snapshot = try state.SessionSnapshot.initMinimal(store.allocator, [_]u8{'2'} ** 32, "dup"),
+        .session_snapshot = try state.SessionSnapshot.initMinimal(store.allocator, @as([32]u8, @splat('2')), "dup"),
         .pane_uuids = try store.allocator.alloc([32]u8, 0),
         .detached_at = 0,
         .allocator = store.allocator,
@@ -3297,10 +3315,10 @@ test "findByNameOrPrefix: an ambiguous NAME resolves to nothing, not an arbitrar
     try testing.expect(detached_sessions.findByNameOrPrefix(store, "dup") == null);
 
     // A unique name still resolves.
-    const id_c = [_]u8{'c'} ** 16;
+    const id_c = @as([16]u8, @splat('c'));
     try store.detached_sessions.put(id_c, .{
         .session_id = id_c,
-        .session_snapshot = try state.SessionSnapshot.initMinimal(store.allocator, [_]u8{'3'} ** 32, "solo"),
+        .session_snapshot = try state.SessionSnapshot.initMinimal(store.allocator, @as([32]u8, @splat('3')), "solo"),
         .pane_uuids = try store.allocator.alloc([32]u8, 0),
         .detached_at = 0,
         .allocator = store.allocator,
@@ -3343,8 +3361,8 @@ test "client snapshot: addTab then renameTab mutate the canonical snapshot" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(1);
-    const tab_uuid = [_]u8{'t'} ** 32;
-    const pane_uuid = [_]u8{'p'} ** 32;
+    const tab_uuid = @as([32]u8, @splat('t'));
+    const pane_uuid = @as([32]u8, @splat('p'));
 
     try css.addTab(&ses_state, client_id, tab_uuid, pane_uuid, 0, "first");
 
@@ -3370,9 +3388,9 @@ test "client snapshot: splitPane grows the tab layout tree" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(1);
-    const tab_uuid = [_]u8{'t'} ** 32;
-    const pane_uuid = [_]u8{'p'} ** 32;
-    const new_pane = [_]u8{'n'} ** 32;
+    const tab_uuid = @as([32]u8, @splat('t'));
+    const pane_uuid = @as([32]u8, @splat('p'));
+    const new_pane = @as([32]u8, @splat('n'));
 
     try css.addTab(&ses_state, client_id, tab_uuid, pane_uuid, 0, "T");
     try css.splitPane(&ses_state, client_id, tab_uuid, pane_uuid, new_pane, 0, null, .vertical);
@@ -3393,12 +3411,12 @@ test "client snapshot: inserting a tab reindexes later panes' parent_tab" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(1);
-    const ta = [_]u8{'A'} ** 32;
-    const tb = [_]u8{'B'} ** 32;
-    const tc = [_]u8{'C'} ** 32;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
-    const pc = [_]u8{'c'} ** 32;
+    const ta = @as([32]u8, @splat('A'));
+    const tb = @as([32]u8, @splat('B'));
+    const tc = @as([32]u8, @splat('C'));
+    const pa = @as([32]u8, @splat('a'));
+    const pb = @as([32]u8, @splat('b'));
+    const pc = @as([32]u8, @splat('c'));
 
     try css.addTab(&ses_state, client_id, ta, pa, 0, "A"); // [A]        pa->0
     try css.addTab(&ses_state, client_id, tb, pb, 1, "B"); // [A,B]      pb->1
@@ -3425,9 +3443,9 @@ test "client snapshot: syncFloat records a float (survives in the snapshot)" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(1);
-    try css.addTab(&ses_state, client_id, [_]u8{'t'} ** 32, [_]u8{'p'} ** 32, 0, "T");
+    try css.addTab(&ses_state, client_id, @as([32]u8, @splat('t')), @as([32]u8, @splat('p')), 0, "T");
 
-    const fu = [_]u8{'f'} ** 32;
+    const fu = @as([32]u8, @splat('f'));
     try css.syncFloat(&ses_state, client_id, fu, 0, null, true, std.math.maxInt(u64), true, true, 'g', 72, 48, 40, 30, 2, 1, true, null, 0);
 
     const client = ses_state.getClient(client_id) orelse return error.TestUnexpectedResult;
@@ -3456,10 +3474,10 @@ test "client snapshot: removeTab drops its panes and reindexes the rest" {
     defer ses_state.deinit();
 
     const client_id = try ses_state.addClient(1);
-    const ta = [_]u8{'A'} ** 32;
-    const tb = [_]u8{'B'} ** 32;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
+    const ta = @as([32]u8, @splat('A'));
+    const tb = @as([32]u8, @splat('B'));
+    const pa = @as([32]u8, @splat('a'));
+    const pb = @as([32]u8, @splat('b'));
 
     try css.addTab(&ses_state, client_id, ta, pa, 0, "A"); // pa -> tab 0
     try css.addTab(&ses_state, client_id, tb, pb, 1, "B"); // pb -> tab 1
@@ -3483,7 +3501,7 @@ test "persist buildStateJson: adversarial sticky_pwd/socket produce valid, faith
     // hand-rolled JSON escaping and re-parse identically.
     const nasty_pwd = "/pa\"th\\with\nnewline\ttab\x01ctrl";
     const nasty_sock = "/tmp/so\"ck\\et\r.sock";
-    const uuid = [_]u8{'p'} ** 32;
+    const uuid = @as([32]u8, @splat('p'));
     try ses_state.store.panes.put(uuid, .{
         .uuid = uuid,
         .name = null,
@@ -3494,7 +3512,7 @@ test "persist buildStateJson: adversarial sticky_pwd/socket produce valid, faith
         .sticky_pwd = try allocator.dupe(u8, nasty_pwd),
         .sticky_key = 'k',
         .attached_to = null,
-        .session_id = [_]u8{9} ** 16,
+        .session_id = @as([16]u8, @splat(9)),
         .created_at = 0,
         .orphaned_at = null,
         .allocator = allocator,
@@ -3519,35 +3537,35 @@ test "client snapshot: error and no-op paths on invalid input" {
     var ses_state = state.SesState.init(allocator);
     defer ses_state.deinit();
     const cid = try ses_state.addClient(1);
-    const tab = [_]u8{'t'} ** 32;
-    const pane = [_]u8{'p'} ** 32;
+    const tab = @as([32]u8, @splat('t'));
+    const pane = @as([32]u8, @splat('p'));
     try css.addTab(&ses_state, cid, tab, pane, 0, "T");
 
     // splitPane into a non-existent tab → error, layout untouched.
-    try testing.expectError(error.InvalidLayout, css.splitPane(&ses_state, cid, [_]u8{'z'} ** 32, pane, [_]u8{'n'} ** 32, 0, null, .vertical));
+    try testing.expectError(error.InvalidLayout, css.splitPane(&ses_state, cid, @as([32]u8, @splat('z')), pane, @as([32]u8, @splat('n')), 0, null, .vertical));
     // splitPane whose source pane isn't in the tab layout → error.
-    try testing.expectError(error.InvalidLayout, css.splitPane(&ses_state, cid, tab, [_]u8{'q'} ** 32, [_]u8{'n'} ** 32, 0, null, .vertical));
+    try testing.expectError(error.InvalidLayout, css.splitPane(&ses_state, cid, tab, @as([32]u8, @splat('q')), @as([32]u8, @splat('n')), 0, null, .vertical));
 
     // Unregistered client → InvalidClient (not a crash).
-    try testing.expectError(error.InvalidClient, css.splitPane(&ses_state, 999, tab, pane, [_]u8{'n'} ** 32, 0, null, .vertical));
+    try testing.expectError(error.InvalidClient, css.splitPane(&ses_state, 999, tab, pane, @as([32]u8, @splat('n')), 0, null, .vertical));
     try testing.expectError(error.InvalidClient, css.addTab(&ses_state, 999, tab, pane, 0, "X"));
 
     {
         const snap = &(ses_state.getClient(cid).?.session_snapshot.?);
         try testing.expect(snap.tabs.items[0].root.?.* == .pane); // unchanged by failed splits
-        try testing.expect(!snap.panes.contains([_]u8{'n'} ** 32)); // no phantom pane added
+        try testing.expect(!snap.panes.contains(@as([32]u8, @splat('n')))); // no phantom pane added
 
         // renameTab / removeTab / updateFocus of non-existent targets are no-ops.
-        css.renameTab(&ses_state, cid, [_]u8{'z'} ** 32, "nope");
+        css.renameTab(&ses_state, cid, @as([32]u8, @splat('z')), "nope");
         try testing.expectEqualStrings("T", snap.tabs.items[0].name);
-        css.removeTab(&ses_state, cid, [_]u8{'z'} ** 32, null);
+        css.removeTab(&ses_state, cid, @as([32]u8, @splat('z')), null);
         try testing.expectEqual(@as(usize, 1), snap.tabs.items.len);
-        css.updateFocus(&ses_state, cid, [_]u8{'q'} ** 32, 0, true); // pane not in snapshot
+        css.updateFocus(&ses_state, cid, @as([32]u8, @splat('q')), 0, true); // pane not in snapshot
     }
 
     // addTab index beyond len clamps to an append.
-    const tab2 = [_]u8{'u'} ** 32;
-    try css.addTab(&ses_state, cid, tab2, [_]u8{'b'} ** 32, 99, "second");
+    const tab2 = @as([32]u8, @splat('u'));
+    try css.addTab(&ses_state, cid, tab2, @as([32]u8, @splat('b')), 99, "second");
     {
         const snap = &(ses_state.getClient(cid).?.session_snapshot.?);
         try testing.expectEqual(@as(usize, 2), snap.tabs.items.len);
@@ -3562,14 +3580,14 @@ test "client snapshot: replaceSplitPane / setSplitRatio / removeFloat" {
     var ses_state = state.SesState.init(allocator);
     defer ses_state.deinit();
     const cid = try ses_state.addClient(1);
-    const tab = [_]u8{'t'} ** 32;
-    const p = [_]u8{'p'} ** 32;
-    const n = [_]u8{'n'} ** 32;
+    const tab = @as([32]u8, @splat('t'));
+    const p = @as([32]u8, @splat('p'));
+    const n = @as([32]u8, @splat('n'));
     try css.addTab(&ses_state, cid, tab, p, 0, "T");
     try css.splitPane(&ses_state, cid, tab, p, n, 0, null, .vertical);
 
     // replaceSplitPane swaps a pane uuid (e.g. on pod reconnect) in tree + map.
-    const x = [_]u8{'x'} ** 32;
+    const x = @as([32]u8, @splat('x'));
     try css.replaceSplitPane(&ses_state, cid, tab, p, x, 0, null);
     {
         const snap = &(ses_state.getClient(cid).?.session_snapshot.?);
@@ -3588,7 +3606,7 @@ test "client snapshot: replaceSplitPane / setSplitRatio / removeFloat" {
     }
 
     // removeFloat drops the float from both the list and the pane map.
-    const f = [_]u8{'f'} ** 32;
+    const f = @as([32]u8, @splat('f'));
     try css.syncFloat(&ses_state, cid, f, 0, null, true, 1, false, false, 'a', 60, 60, 50, 50, 1, 0, true, null, 0);
     try testing.expectEqual(@as(usize, 1), ses_state.getClient(cid).?.session_snapshot.?.floats.items.len);
     css.removeFloat(&ses_state, cid, f);
@@ -3619,8 +3637,8 @@ test "findByNameOrPrefix: matches exact name, hex-id prefix, full id; rejects mi
     var ses_state = state.SesState.init(allocator);
     defer ses_state.deinit();
 
-    const sid1 = [_]u8{0x11} ** 16;
-    const sid2 = [_]u8{0xab} ** 16;
+    const sid1 = @as([16]u8, @splat(0x11));
+    const sid2 = @as([16]u8, @splat(0xab));
     try addDetachedNamed(&ses_state, sid1, "alpha");
     try addDetachedNamed(&ses_state, sid2, "beta");
     const store = &ses_state.store;
@@ -3674,10 +3692,10 @@ test "removePaneFromDetachedSessions: prunes pane; deletes the session when it e
     defer ses_state.deinit();
     const store = &ses_state.store;
 
-    const sid = [_]u8{7} ** 16;
+    const sid = @as([16]u8, @splat(7));
     const hex: [32]u8 = std.fmt.bytesToHex(&sid, .lower);
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
+    const pa = @as([32]u8, @splat('a'));
+    const pb = @as([32]u8, @splat('b'));
 
     var snap = try core.session_model.SessionSnapshot.initMinimal(allocator, hex, "s");
     // Layout h[a, b] + both panes in the map.
@@ -3687,7 +3705,7 @@ test "removePaneFromDetachedSessions: prunes pane; deletes the session when it e
     second.* = .{ .pane = pb };
     const root = try allocator.create(SLN);
     root.* = .{ .split = .{ .dir = .horizontal, .ratio = 0.5, .first = first, .second = second } };
-    try snap.tabs.append(allocator, .{ .uuid = [_]u8{'t'} ** 32, .name = try allocator.dupe(u8, "T"), .root = root, .allocator = allocator });
+    try snap.tabs.append(allocator, .{ .uuid = @as([32]u8, @splat('t')), .name = try allocator.dupe(u8, "T"), .root = root, .allocator = allocator });
     try snap.panes.put(pa, .{ .uuid = pa, .kind = .split, .parent_tab = 0 });
     try snap.panes.put(pb, .{ .uuid = pb, .kind = .split, .parent_tab = 0 });
 
@@ -3724,9 +3742,9 @@ test "snapshot: paneUuidInList + firstLayoutPaneUuid (DFS leftmost)" {
     const snapshot = @import("snapshot.zig");
     const sm = core.session_model;
     const SLN = sm.SessionLayoutNode;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
-    const pc = [_]u8{'c'} ** 32;
+    const pa = @as([32]u8, @splat('a'));
+    const pb = @as([32]u8, @splat('b'));
+    const pc = @as([32]u8, @splat('c'));
 
     const list = [_][32]u8{ pa, pb };
     try testing.expect(snapshot.paneUuidInList(&list, pa));
@@ -3757,16 +3775,16 @@ test "snapshot: normalizeAfterPaneRemoval repairs dangling focus/active pointers
     const allocator = testing.allocator;
     const snapshot = @import("snapshot.zig");
     const sm = core.session_model;
-    var snap = try sm.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "s");
+    var snap = try sm.SessionSnapshot.initMinimal(allocator, @as([32]u8, @splat('s')), "s");
     defer snap.deinit();
 
-    const pa = [_]u8{'a'} ** 32;
+    const pa = @as([32]u8, @splat('a'));
     const root = try allocator.create(sm.SessionLayoutNode);
     root.* = .{ .pane = pa };
-    try snap.tabs.append(allocator, .{ .uuid = [_]u8{'t'} ** 32, .name = try allocator.dupe(u8, "T"), .root = root, .focused_pane_uuid = null, .allocator = allocator });
+    try snap.tabs.append(allocator, .{ .uuid = @as([32]u8, @splat('t')), .name = try allocator.dupe(u8, "T"), .root = root, .focused_pane_uuid = null, .allocator = allocator });
     try snap.panes.put(pa, .{ .uuid = pa, .kind = .split, .parent_tab = 0 });
     snap.active_tab = 99; // out of range
-    snap.active_float_uuid = [_]u8{'z'} ** 32; // dangling (not in panes)
+    snap.active_float_uuid = @as([32]u8, @splat('z')); // dangling (not in panes)
 
     snapshot.normalizeAfterPaneRemoval(&snap);
 
@@ -3783,10 +3801,10 @@ test "snapshot: normalizeAfterPaneRemoval with no tabs" {
 
     // No tabs, dangling active float → everything clears.
     {
-        var snap = try sm.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "s");
+        var snap = try sm.SessionSnapshot.initMinimal(allocator, @as([32]u8, @splat('s')), "s");
         defer snap.deinit();
         snap.active_tab = 5;
-        snap.active_float_uuid = [_]u8{'z'} ** 32;
+        snap.active_float_uuid = @as([32]u8, @splat('z'));
         snapshot.normalizeAfterPaneRemoval(&snap);
         try testing.expectEqual(@as(usize, 0), snap.active_tab);
         try testing.expect(snap.active_float_uuid == null);
@@ -3794,9 +3812,9 @@ test "snapshot: normalizeAfterPaneRemoval with no tabs" {
     }
     // No tabs but a live float → focus stays on the float.
     {
-        var snap = try sm.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "s");
+        var snap = try sm.SessionSnapshot.initMinimal(allocator, @as([32]u8, @splat('s')), "s");
         defer snap.deinit();
-        const fu = [_]u8{'f'} ** 32;
+        const fu = @as([32]u8, @splat('f'));
         try snap.panes.put(fu, .{ .uuid = fu, .kind = .float });
         snap.active_float_uuid = fu;
         snapshot.normalizeAfterPaneRemoval(&snap);
@@ -3809,14 +3827,14 @@ test "removePaneFromSessionSnapshot: removing a float drops it and clears active
     const allocator = testing.allocator;
     const snapshot = @import("snapshot.zig");
     const sm = core.session_model;
-    var snap = try sm.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "s");
+    var snap = try sm.SessionSnapshot.initMinimal(allocator, @as([32]u8, @splat('s')), "s");
     defer snap.deinit();
 
-    const pa = [_]u8{'a'} ** 32;
-    const pf = [_]u8{'f'} ** 32;
+    const pa = @as([32]u8, @splat('a'));
+    const pf = @as([32]u8, @splat('f'));
     const root = try allocator.create(sm.SessionLayoutNode);
     root.* = .{ .pane = pa };
-    try snap.tabs.append(allocator, .{ .uuid = [_]u8{'t'} ** 32, .name = try allocator.dupe(u8, "T"), .root = root, .focused_pane_uuid = pa, .allocator = allocator });
+    try snap.tabs.append(allocator, .{ .uuid = @as([32]u8, @splat('t')), .name = try allocator.dupe(u8, "T"), .root = root, .focused_pane_uuid = pa, .allocator = allocator });
     try snap.panes.put(pa, .{ .uuid = pa, .kind = .split, .parent_tab = 0 });
     try snap.floats.append(allocator, .{ .pane_uuid = pf, .float_key = 'g', .visible = true });
     try snap.panes.put(pf, .{ .uuid = pf, .kind = .float, .float_key = 'g' });
@@ -3839,18 +3857,18 @@ test "removePaneFromSessionSnapshot: removing a tiled pane collapses the split" 
     const snapshot = @import("snapshot.zig");
     const sm = core.session_model;
     const SLN = sm.SessionLayoutNode;
-    var snap = try sm.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "s");
+    var snap = try sm.SessionSnapshot.initMinimal(allocator, @as([32]u8, @splat('s')), "s");
     defer snap.deinit();
 
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
+    const pa = @as([32]u8, @splat('a'));
+    const pb = @as([32]u8, @splat('b'));
     const first = try allocator.create(SLN);
     first.* = .{ .pane = pa };
     const second = try allocator.create(SLN);
     second.* = .{ .pane = pb };
     const root = try allocator.create(SLN);
     root.* = .{ .split = .{ .dir = .horizontal, .ratio = 0.5, .first = first, .second = second } };
-    try snap.tabs.append(allocator, .{ .uuid = [_]u8{'t'} ** 32, .name = try allocator.dupe(u8, "T"), .root = root, .focused_pane_uuid = pa, .allocator = allocator });
+    try snap.tabs.append(allocator, .{ .uuid = @as([32]u8, @splat('t')), .name = try allocator.dupe(u8, "T"), .root = root, .focused_pane_uuid = pa, .allocator = allocator });
     try snap.panes.put(pa, .{ .uuid = pa, .kind = .split, .parent_tab = 0 });
     try snap.panes.put(pb, .{ .uuid = pb, .kind = .split, .parent_tab = 0 });
 
@@ -3867,33 +3885,32 @@ test "removePaneFromSessionSnapshot: removing a tiled pane collapses the split" 
 test "podSocketAlive: only a listening socket counts as a live pod" {
     // Sockets live in /tmp directly: unix socket paths are capped at ~108
     // bytes and zig-cache tmp dirs can push past that.
-    var prng = std.Random.DefaultPrng.init(@intCast(std.time.nanoTimestamp() & std.math.maxInt(u62)));
+    var prng = std.Random.DefaultPrng.init(@intCast(compat.nanoTimestamp() & std.math.maxInt(u62)));
     const tag = prng.random().int(u32);
     var live_buf: [64]u8 = undefined;
     var stale_buf: [64]u8 = undefined;
     const live_path = try std.fmt.bufPrint(&live_buf, "/tmp/hexe-test-{x}-live.sock", .{tag});
     const stale_path = try std.fmt.bufPrint(&stale_buf, "/tmp/hexe-test-{x}-stale.sock", .{tag});
-    defer std.fs.deleteFileAbsolute(live_path) catch {};
-    defer std.fs.deleteFileAbsolute(stale_path) catch {};
+    defer compat.deleteFile(live_path) catch {};
+    defer compat.deleteFile(stale_path) catch {};
 
     // A socket with a live listener → alive.
-    const addr_live = try std.net.Address.initUnix(live_path);
-    var server = try addr_live.listen(.{});
-    defer server.deinit();
+    const live_fd = try TestPodSocket.listenUnix(live_path);
+    defer compat.closeFd(live_fd);
     try testing.expect(persist.podSocketAlive(live_path));
 
     // A socket file whose listener is gone (the ghost-pane case) → dead.
     {
-        const addr_stale = try std.net.Address.initUnix(stale_path);
-        var dead = try addr_stale.listen(.{});
-        dead.deinit(); // closes the fd; the file remains on disk
+        const dead_fd = try TestPodSocket.listenUnix(stale_path);
+        compat.closeFd(dead_fd); // closes the fd; the file remains on disk
     }
     try testing.expect(!persist.podSocketAlive(stale_path));
 
     // Nonexistent, empty, and over-long paths → dead.
     try testing.expect(!persist.podSocketAlive("/tmp/hexe-test-definitely-missing.sock"));
     try testing.expect(!persist.podSocketAlive(""));
-    const long = "/tmp/" ++ ("x" ** 120);
+    const xs: [120]u8 = @splat('x');
+    const long = "/tmp/" ++ xs;
     try testing.expect(!persist.podSocketAlive(long));
 }
 
@@ -3906,13 +3923,13 @@ test "findStickyPaneWithAffinity: live pid but dead pod socket is not re-adopted
     // The test process pid is alive — this simulates pid reuse where the pod
     // is gone but some unrelated process holds its old pid.
     const live_pid: std.posix.pid_t = @intCast(std.os.linux.getpid());
-    const uuid = [_]u8{4} ** 32;
+    const uuid = @as([32]u8, @splat(4));
 
     // Stale socket file with no listener behind it.
     var tps = try TestPodSocket.init("ghost");
     const stale = try testing.allocator.dupe(u8, tps.path());
-    tps.server.deinit(); // listener gone; file remains
-    defer std.fs.deleteFileAbsolute(stale) catch {};
+    tps.closeListener(); // listener gone; file remains
+    defer compat.deleteFile(stale) catch {};
 
     try ses_state.store.panes.put(uuid, .{
         .uuid = uuid,
@@ -3926,7 +3943,7 @@ test "findStickyPaneWithAffinity: live pid but dead pod socket is not re-adopted
         .attached_to = null,
         .session_id = null,
         .created_at = 0,
-        .orphaned_at = std.time.timestamp(),
+        .orphaned_at = compat.timestamp(),
         .allocator = testing.allocator,
     });
 
@@ -3940,8 +3957,8 @@ test "client snapshot mutations mark the store dirty (attached crash recovery)" 
     var ses_state = state.SesState.init(allocator);
     defer ses_state.deinit();
     const cid = try ses_state.addClient(1);
-    const tab = [_]u8{'t'} ** 32;
-    const pane = [_]u8{'p'} ** 32;
+    const tab = @as([32]u8, @splat('t'));
+    const pane = @as([32]u8, @splat('p'));
 
     // Every layout mutation must dirty the store, or the periodic save skips
     // the attached session and a daemon crash restores a stale layout.
@@ -3950,7 +3967,7 @@ test "client snapshot mutations mark the store dirty (attached crash recovery)" 
     try testing.expect(ses_state.store.dirty);
 
     ses_state.store.dirty = false;
-    try css.splitPane(&ses_state, cid, tab, pane, [_]u8{'n'} ** 32, 0, null, .vertical);
+    try css.splitPane(&ses_state, cid, tab, pane, @as([32]u8, @splat('n')), 0, null, .vertical);
     try testing.expect(ses_state.store.dirty);
 
     ses_state.store.dirty = false;
@@ -3958,11 +3975,11 @@ test "client snapshot mutations mark the store dirty (attached crash recovery)" 
     try testing.expect(ses_state.store.dirty);
 
     ses_state.store.dirty = false;
-    try css.syncFloat(&ses_state, cid, [_]u8{'f'} ** 32, 0, null, true, 1, false, false, 'a', 50, 50, 50, 50, 1, 0, true, null, 0);
+    try css.syncFloat(&ses_state, cid, @as([32]u8, @splat('f')), 0, null, true, 1, false, false, 'a', 50, 50, 50, 50, 1, 0, true, null, 0);
     try testing.expect(ses_state.store.dirty);
 
     ses_state.store.dirty = false;
-    css.removeFloat(&ses_state, cid, [_]u8{'f'} ** 32);
+    css.removeFloat(&ses_state, cid, @as([32]u8, @splat('f')));
     try testing.expect(ses_state.store.dirty);
 
     ses_state.store.dirty = false;
@@ -3983,7 +4000,7 @@ test "cleanupOrphanedPanes: pid-reused ghost sticky float ages out" {
     // an unrelated process that inherited the pod's pid after reuse). The old
     // pid-only exemption kept such ghosts forever.
     const reused_pid: std.posix.pid_t = @intCast(std.c.getpid());
-    const uuid = [_]u8{8} ** 32;
+    const uuid = @as([32]u8, @splat(8));
     try testing.expect(sticky_panes_mod.isPidAlive(reused_pid));
     try testing.expect(!sticky_panes_mod.podPidMatchesPane(reused_pid, uuid));
 
@@ -3999,7 +4016,7 @@ test "cleanupOrphanedPanes: pid-reused ghost sticky float ages out" {
         .attached_to = null,
         .session_id = null,
         .created_at = 0,
-        .orphaned_at = std.time.timestamp() - (400 * 3600),
+        .orphaned_at = compat.timestamp() - (400 * 3600),
         .allocator = testing.allocator,
     });
     ses_state.store.orphan_timeout_hours = 24;
@@ -4019,8 +4036,8 @@ test "findByNameOrPrefix: ambiguous uuid prefix matches nothing (kill safety)" {
     defer ses_state.deinit();
 
     // Two sessions sharing a 15-byte id prefix; only the last byte differs.
-    var sid1 = [_]u8{0xaa} ** 16;
-    var sid2 = [_]u8{0xaa} ** 16;
+    var sid1 = @as([16]u8, @splat(0xaa));
+    var sid2 = @as([16]u8, @splat(0xaa));
     sid1[15] = 0x01;
     sid2[15] = 0x02;
     try addDetachedNamed(&ses_state, sid1, "amb-one");
@@ -4070,13 +4087,13 @@ test "a live pane's name scope comes from the client it is attached to" {
     defer ses_state.deinit();
     const store = &ses_state.store;
 
-    const sid_a = [_]u8{'A'} ** 16;
+    const sid_a = @as([16]u8, @splat('A'));
     try store.clients.append(store.allocator, store_mod.Client.init(store.allocator, 7, -1));
     store.clients.items[0].session_id = sid_a;
 
     // A live pane carries no session_id of its own -- it is stamped only on
     // detach -- so the scope has to come through `attached_to`.
-    const live = [_]u8{'1'} ** 32;
+    const live = @as([32]u8, @splat('1'));
     try putTestPane(store, live, "romeo", 7, null);
     try testing.expectEqualSlices(
         u8,
@@ -4085,8 +4102,8 @@ test "a live pane's name scope comes from the client it is attached to" {
     );
 
     // A detached pane has the stamp and no client.
-    const sid_b = [_]u8{'B'} ** 16;
-    const detached = [_]u8{'2'} ** 32;
+    const sid_b = @as([16]u8, @splat('B'));
+    const detached = @as([32]u8, @splat('2'));
     try putTestPane(store, detached, "romeo", null, sid_b);
     try testing.expectEqualSlices(
         u8,
@@ -4095,7 +4112,7 @@ test "a live pane's name scope comes from the client it is attached to" {
     );
 
     // A standalone pod belongs to no session at all.
-    const loose = [_]u8{'3'} ** 32;
+    const loose = @as([32]u8, @splat('3'));
     try putTestPane(store, loose, "romeo", null, null);
     try testing.expect(pane_spawn.sessionScopeOf(store, store.panes.getPtr(loose).?) == null);
 }
@@ -4105,10 +4122,10 @@ test "one name is free in two sessions and taken in one" {
     defer ses_state.deinit();
     const store = &ses_state.store;
 
-    const sid_a = [_]u8{'A'} ** 16;
-    const sid_b = [_]u8{'B'} ** 16;
-    const a = [_]u8{'1'} ** 32;
-    const b = [_]u8{'2'} ** 32;
+    const sid_a = @as([16]u8, @splat('A'));
+    const sid_b = @as([16]u8, @splat('B'));
+    const a = @as([32]u8, @splat('1'));
+    const b = @as([32]u8, @splat('2'));
     try putTestPane(store, a, "romeo", null, sid_a);
     try putTestPane(store, b, "juliet", null, sid_b);
 
@@ -4121,7 +4138,7 @@ test "one name is free in two sessions and taken in one" {
     // A rename must not collide with the name the pane already holds.
     try testing.expect(!pane_spawn.paneNameTakenByOther(store, "romeo", a, sid_a));
     // But another pane in the same session does collide.
-    const c = [_]u8{'3'} ** 32;
+    const c = @as([32]u8, @splat('3'));
     try putTestPane(store, c, null, null, sid_a);
     try testing.expect(pane_spawn.paneNameTakenByOther(store, "romeo", c, sid_a));
     // The same name from the other session does not.
@@ -4133,12 +4150,12 @@ test "a selector matching two panes is ambiguous, not the first one" {
     defer ses_state.deinit();
     const store = &ses_state.store;
 
-    const sid_a = [_]u8{'A'} ** 16;
-    const sid_b = [_]u8{'B'} ** 16;
+    const sid_a = @as([16]u8, @splat('A'));
+    const sid_b = @as([16]u8, @splat('B'));
     // Deliberately colliding uuid prefixes, which a live test cannot arrange:
     // uuids are random, so a shared prefix cannot be provoked on demand.
-    var a = [_]u8{'f'} ** 32;
-    var b = [_]u8{'f'} ** 32;
+    var a = @as([32]u8, @splat('f'));
+    var b = @as([32]u8, @splat('f'));
     a[8] = 'a';
     b[8] = 'b';
     try putTestPane(store, a, "romeo", null, sid_a);

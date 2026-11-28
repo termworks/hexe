@@ -61,68 +61,67 @@ pub fn emitKeyPresses(state: *State, inp: []const u8) void {
 }
 
 fn formatChord(ev: input.KeyEvent, buf: *[32]u8) []const u8 {
-    var stream = std.io.fixedBufferStream(buf);
-    const writer = stream.writer();
+    var writer = std.Io.Writer.fixed(buf);
 
     if (ev.mods & 2 != 0) writer.writeAll("C-") catch |err| {
         log.debug("failed to format ctrl modifier: {}", .{err});
-        return buf[0..stream.pos];
+        return writer.buffered();
     };
     if (ev.mods & 1 != 0) writer.writeAll("A-") catch |err| {
         log.debug("failed to format alt modifier: {}", .{err});
-        return buf[0..stream.pos];
+        return writer.buffered();
     };
 
     switch (@as(core.Config.BindKeyKind, ev.key)) {
         .up => writer.writeAll("Up") catch |err| {
             log.debug("failed to format Up key: {}", .{err});
-            return buf[0..stream.pos];
+            return writer.buffered();
         },
         .down => writer.writeAll("Down") catch |err| {
             log.debug("failed to format Down key: {}", .{err});
-            return buf[0..stream.pos];
+            return writer.buffered();
         },
         .left => writer.writeAll("Left") catch |err| {
             log.debug("failed to format Left key: {}", .{err});
-            return buf[0..stream.pos];
+            return writer.buffered();
         },
         .right => writer.writeAll("Right") catch |err| {
             log.debug("failed to format Right key: {}", .{err});
-            return buf[0..stream.pos];
+            return writer.buffered();
         },
         .space => writer.writeAll("Space") catch |err| {
             log.debug("failed to format Space key: {}", .{err});
-            return buf[0..stream.pos];
+            return writer.buffered();
         },
         .char => {
             const ch = ev.key.char;
             switch (ch) {
                 '\r' => writer.writeAll("Enter") catch |err| {
                     log.debug("failed to format Enter key: {}", .{err});
-                    return buf[0..stream.pos];
+                    return writer.buffered();
                 },
                 '\t' => writer.writeAll("Tab") catch |err| {
                     log.debug("failed to format Tab key: {}", .{err});
-                    return buf[0..stream.pos];
+                    return writer.buffered();
                 },
                 0x7f => writer.writeAll("Bksp") catch |err| {
                     log.debug("failed to format Backspace key: {}", .{err});
-                    return buf[0..stream.pos];
+                    return writer.buffered();
                 },
                 0x1b => writer.writeAll("Esc") catch |err| {
                     log.debug("failed to format Escape key: {}", .{err});
-                    return buf[0..stream.pos];
+                    return writer.buffered();
                 },
                 else => {
                     if (ch >= 0x20 and ch < 0x7f) {
                         writer.writeByte(ch) catch |err| {
                             log.debug("failed to format printable byte: {}", .{err});
-                            return buf[0..stream.pos];
+                            return writer.buffered();
                         };
                     } else {
-                        std.fmt.format(writer, "0x{x:0>2}", .{ch}) catch |err| {
+                        writer.print("0x{x:0>2}", .{ch}) catch |err| {
                             log.debug("failed to format byte value: {}", .{err});
-                            return buf[0..stream.pos];
+                            return writer.buffered();
                         };
                     }
                 },
@@ -130,7 +129,7 @@ fn formatChord(ev: input.KeyEvent, buf: *[32]u8) []const u8 {
         },
     }
 
-    return buf[0..stream.pos];
+    return writer.buffered();
 }
 
 /// Check parser-decoded key event against focused float exit_key.

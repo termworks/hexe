@@ -1,15 +1,9 @@
 const std = @import("std");
 const posix = std.posix;
-
-const c = @cImport({
-    @cInclude("fcntl.h");
-    @cInclude("unistd.h");
-    @cInclude("sys/socket.h");
-});
-
 const linux = std.os.linux;
 
 const core = @import("core");
+const compat = core.compat;
 
 /// Verify connecting peer has same UID as current process (security check).
 /// Thin wrapper around `core.ipc.verifyPeerUid` that preserves the debug log.
@@ -117,12 +111,8 @@ const SHARE_CTL_TIMEOUT_MS: i32 = 250;
 const INPUT_SEQ_PREFIX_LEN: usize = 16;
 
 fn setNonBlocking(fd: posix.fd_t) void {
-    const flags = posix.fcntl(fd, posix.F.GETFL, 0) catch |err| {
-        debugLog("setNonBlocking: fcntl GETFL failed for fd={d}: {s}", .{ fd, @errorName(err) });
-        return;
-    };
-    _ = posix.fcntl(fd, posix.F.SETFL, flags | @as(usize, @intCast(c.O_NONBLOCK))) catch |err| {
-        debugLog("setNonBlocking: fcntl SETFL failed for fd={d}: {s}", .{ fd, @errorName(err) });
+    core.ipc.setNonBlocking(fd) catch |err| {
+        debugLog("setNonBlocking: failed for fd={d}: {s}", .{ fd, @errorName(err) });
     };
 }
 
@@ -156,13 +146,13 @@ pub fn run(args: PodArgs) !void {
     };
     _ = std.os.linux.sigaction(posix.SIG.PIPE, &sigpipe_action, null);
 
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: std.heap.DebugAllocator(.{}) = .init;
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
     if (args.uuid.len != 32) return error.InvalidUuid;
 
-    const sh = args.shell orelse (posix.getenv("SHELL") orelse "/bin/sh");
+    const sh = args.shell orelse (compat.getenv("SHELL") orelse "/bin/sh");
     // Use page_allocator for log path since it must survive daemonization
     const log_path: ?[]const u8 = if (args.log_file) |path|
         (if (path.len > 0) path else null)
@@ -190,9 +180,9 @@ pub fn run(args: PodArgs) !void {
     defer pod.deinit();
 
     // Best-effort: write grep-friendly .meta sidecar for discovery.
-    const created_at: i64 = std.time.timestamp();
+    const created_at: i64 = compat.timestamp();
     if (args.write_meta) {
-        writePodMetaSidecar(allocator, args.uuid, args.name, args.cwd, args.labels, @intCast(c.getpid()), pod.pty.child_pid, created_at) catch |e| {
+        writePodMetaSidecar(allocator, args.uuid, args.name, args.cwd, args.labels, compat.getpid(), pod.pty.child_pid, created_at) catch |e| {
             core.logging.logError("pod", "writePodMetaSidecar failed", e);
         };
     }
@@ -218,10 +208,9 @@ pub fn run(args: PodArgs) !void {
 
     if (args.emit_ready) {
         // IMPORTANT: write handshake to stdout (ses reads stdout).
-        const stdout = std.fs.File.stdout();
         var msg_buf: [256]u8 = undefined;
         const msg = try std.fmt.bufPrint(&msg_buf, "{{\"type\":\"pod_ready\",\"uuid\":\"{s}\",\"pid\":{d}}}\n", .{ args.uuid, pod.pty.child_pid });
-        try stdout.writeAll(msg);
+        try compat.stdoutWriteAll(msg);
     }
 
     try pod.run(.{ .write_meta = args.write_meta, .created_at = created_at, .name = args.name, .labels = args.labels });
@@ -233,7 +222,7 @@ pub fn run(args: PodArgs) !void {
         };
     }
     if (created_alias_path) |p| {
-        std.fs.cwd().deleteFile(p) catch |err| {
+        compat.deleteFile(p) catch |err| {
             if (err != error.FileNotFound) debugLog("cleanupMetaForUuid: delete alias failed for '{s}': {s}", .{ p, @errorName(err) });
         };
     }
@@ -247,11 +236,7 @@ fn setProcessName(name: ?[]const u8) void {
     const builtin = @import("builtin");
     if (builtin.os.tag != .linux) return;
 
-    const pc = @cImport({
-        @cInclude("sys/prctl.h");
-    });
-
-    var buf: [16]u8 = .{0} ** 16;
+    var buf: [16]u8 = @splat(0);
     // Prefix helps scanning; keep ASCII and short.
     const prefix = "hexe-pod:";
     var i: usize = 0;
@@ -266,7 +251,7 @@ fn setProcessName(name: ?[]const u8) void {
         i += 1;
     }
     buf[i] = 0;
-    _ = pc.prctl(pc.PR_SET_NAME, @as(*const anyopaque, @ptrCast(&buf)), @as(c_ulong, 0), @as(c_ulong, 0), @as(c_ulong, 0));
+    _ = linux.prctl(@intFromEnum(linux.PR.SET_NAME), @intFromPtr(&buf), 0, 0, 0);
 }
 
 fn writePodMetaSidecar(
@@ -300,7 +285,7 @@ fn writePodMetaSidecar(
     defer allocator.free(path);
 
     const dir = std.fs.path.dirname(path) orelse return;
-    std.fs.cwd().makePath(dir) catch |err| {
+    compat.makePath(dir) catch |err| {
         debugLog("writePodMetaSidecar: makePath failed for '{s}': {s}", .{ dir, @errorName(err) });
         return;
     };
@@ -316,14 +301,14 @@ fn writePodMetaSidecar(
     defer allocator.free(tmp_path);
 
     {
-        var f = try std.fs.cwd().createFile(tmp_path, .{ .truncate = true, .mode = 0o600 });
-        errdefer std.fs.cwd().deleteFile(tmp_path) catch {};
-        defer f.close();
-        try f.writeAll(line);
-        try f.writeAll("\n");
+        var f = try compat.createFile(tmp_path, .{ .truncate = true, .permissions = .fromMode(0o600) });
+        errdefer compat.deleteFile(tmp_path) catch {};
+        defer f.close(compat.io());
+        try compat.fileWriteAll(f, line);
+        try compat.fileWriteAll(f, "\n");
     }
-    errdefer std.fs.cwd().deleteFile(tmp_path) catch {};
-    try std.fs.cwd().rename(tmp_path, path);
+    errdefer compat.deleteFile(tmp_path) catch {};
+    try compat.renamePath(tmp_path, path);
 }
 
 fn detectShell(child_pid: posix.pid_t) ?[]const u8 {
@@ -334,14 +319,14 @@ fn detectShell(child_pid: posix.pid_t) ?[]const u8 {
         debugLog("detectShell: failed to format comm path for pid={d}: {s}", .{ child_pid, @errorName(err) });
         return null;
     };
-    const comm_file = std.fs.openFileAbsolute(comm_path, .{}) catch |err| {
+    const comm_file = compat.openFile(comm_path, .{}) catch |err| {
         debugLog("detectShell: failed to open {s}: {s}", .{ comm_path, @errorName(err) });
         return null;
     };
-    defer comm_file.close();
+    defer comm_file.close(compat.io());
 
     var comm_buf: [64]u8 = undefined;
-    const comm_len = comm_file.read(&comm_buf) catch |err| {
+    const comm_len = compat.fileRead(comm_file, &comm_buf) catch |err| {
         debugLog("detectShell: failed to read {s}: {s}", .{ comm_path, @errorName(err) });
         return null;
     };
@@ -385,13 +370,13 @@ fn createAliasSymlink(allocator: std.mem.Allocator, raw_name: []const u8, target
         // Do not defer free on success; return it.
 
         // Remove existing alias if it points to us; otherwise keep trying.
-        std.fs.cwd().deleteFile(alias_path) catch |err| switch (err) {
+        compat.deleteFile(alias_path) catch |err| switch (err) {
             error.FileNotFound => {},
             else => {},
         };
 
         // Try create. If collision races, just try next.
-        std.fs.cwd().symLink(target_socket_path, alias_path, .{}) catch |err| switch (err) {
+        std.Io.Dir.cwd().symLink(compat.io(), target_socket_path, alias_path, .{}) catch |err| switch (err) {
             error.PathAlreadyExists => {
                 allocator.free(alias_path);
                 continue;
@@ -414,47 +399,47 @@ fn deletePodMetaSidecar(allocator: std.mem.Allocator, uuid: []const u8) !void {
     defer tmp.deinit();
     const path = try tmp.metaPath(allocator);
     defer allocator.free(path);
-    std.fs.cwd().deleteFile(path) catch |err| {
+    compat.deleteFile(path) catch |err| {
         if (err != error.FileNotFound) debugLog("deletePodMetaSidecar: delete failed for '{s}': {s}", .{ path, @errorName(err) });
     };
 }
 
 fn daemonize(log_file: ?[]const u8) !void {
     // First fork
-    const pid1 = try posix.fork();
-    if (pid1 != 0) posix.exit(0);
+    const pid1 = try compat.forkProcess();
+    if (pid1 != 0) compat.exitNow(0);
 
-    _ = try posix.setsid();
+    _ = try compat.setsid();
 
     // Second fork
-    const pid2 = try posix.fork();
-    if (pid2 != 0) posix.exit(0);
+    const pid2 = try compat.forkProcess();
+    if (pid2 != 0) compat.exitNow(0);
 
     // Redirect stdin/stdout/stderr to /dev/null
-    const devnull = try posix.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-    try posix.dup2(devnull, posix.STDIN_FILENO);
-    try posix.dup2(devnull, posix.STDOUT_FILENO);
+    const devnull = try compat.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+    try compat.dup2(devnull, posix.STDIN_FILENO);
+    try compat.dup2(devnull, posix.STDOUT_FILENO);
     if (log_file) |path| {
-        const logfd = try posix.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o644);
-        try posix.dup2(logfd, posix.STDERR_FILENO);
-        if (logfd > 2) posix.close(logfd);
+        const logfd = try compat.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o644);
+        try compat.dup2(logfd, posix.STDERR_FILENO);
+        if (logfd > 2) compat.closeFd(logfd);
     } else {
-        try posix.dup2(devnull, posix.STDERR_FILENO);
+        try compat.dup2(devnull, posix.STDERR_FILENO);
     }
-    if (devnull > 2) posix.close(devnull);
+    if (devnull > 2) compat.closeFd(devnull);
 
-    try std.posix.chdir("/");
+    try compat.chdir("/");
 }
 
 fn redirectStderrToLog(log_path: []const u8) void {
-    const logfd = posix.open(log_path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o644) catch |err| {
+    const logfd = compat.open(log_path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o644) catch |err| {
         debugLog("redirectStderrToLog: open {s} failed: {s}", .{ log_path, @errorName(err) });
         return;
     };
-    posix.dup2(logfd, posix.STDERR_FILENO) catch |err| {
+    compat.dup2(logfd, posix.STDERR_FILENO) catch |err| {
         debugLog("redirectStderrToLog: dup2 failed: {s}", .{@errorName(err)});
     };
-    if (logfd > 2) posix.close(logfd);
+    if (logfd > 2) compat.closeFd(logfd);
 }
 
 /// Write buffer capacity for non-blocking PTY writes.
@@ -603,11 +588,11 @@ const Pod = struct {
     }
 
     pub fn deinit(self: *Pod) void {
-        for (self.pending_handshakes.items) |ph| posix.close(ph.fd);
+        for (self.pending_handshakes.items) |ph| compat.closeFd(ph.fd);
         self.pending_handshakes.deinit(self.allocator);
         for (self.pending_requests.items) |*pr| {
             pr.reader.deinit(self.allocator);
-            posix.close(pr.fd);
+            compat.closeFd(pr.fd);
         }
         self.pending_requests.deinit(self.allocator);
         if (self.client) |*client| {
@@ -762,9 +747,9 @@ const Pod = struct {
                     break;
                 }
                 if (exit_grace_deadline_ms == null) {
-                    exit_grace_deadline_ms = std.time.milliTimestamp() + POD_EXIT_ATTACH_GRACE_MS;
+                    exit_grace_deadline_ms = compat.milliTimestamp() + POD_EXIT_ATTACH_GRACE_MS;
                 }
-                if (std.time.milliTimestamp() >= exit_grace_deadline_ms.?) {
+                if (compat.milliTimestamp() >= exit_grace_deadline_ms.?) {
                     break;
                 }
                 waiting_for_initial_vt_attach = true;
@@ -785,7 +770,7 @@ const Pod = struct {
             if (loop_ok) {
                 loop_err_burst = 0;
             } else if (loop_err_burst > 8) {
-                std.Thread.sleep(20 * std.time.ns_per_ms);
+                compat.sleepNs(20 * std.time.ns_per_ms);
             }
 
             if (should_stop and !waiting_for_initial_vt_attach) break;
@@ -888,7 +873,7 @@ const Pod = struct {
     /// attached VT) are unaffected.
     fn healServerSocket(self: *Pod, loop: *xev.Loop, accept_ctx: *AcceptContext) void {
         const path_exists = blk: {
-            std.fs.cwd().access(self.server.path, .{}) catch |err| {
+            compat.accessPath(self.server.path, .{}) catch |err| {
                 if (err == error.FileNotFound) break :blk false;
                 // Transient stat failure: don't churn the listener over it.
                 break :blk true;
@@ -908,7 +893,7 @@ const Pod = struct {
             // still pending on the old file description never fires after
             // close; its AcceptNode disarms via the fd guard on any late
             // event.
-            posix.close(self.server.fd);
+            compat.closeFd(self.server.fd);
             self.allocator.free(self.server.path);
             self.server = new_server;
         }
@@ -1164,7 +1149,7 @@ const Pod = struct {
             return .disarm;
         }
 
-        pty_ctx.pod.last_io_ms = std.time.milliTimestamp();
+        pty_ctx.pod.last_io_ms = compat.milliTimestamp();
         pty_ctx.pod.processPtyOutput(pty_ctx.io_buf[0..n]);
 
         return .rearm;
@@ -1174,7 +1159,7 @@ const Pod = struct {
     /// Tries to write directly first; any remainder is buffered and
     /// an xev write-readiness watcher drains it asynchronously.
     fn queuePtyWrite(self: *Pod, data: []const u8) void {
-        self.last_io_ms = std.time.milliTimestamp();
+        self.last_io_ms = compat.milliTimestamp();
         // Read the tty mode before these keystrokes go anywhere, so a prompt
         // that turned echo off is never recorded or forwarded as plain input.
         self.pollPasswordMode();
@@ -1313,7 +1298,7 @@ const Pod = struct {
         const uplink_attached = timer_ctx.pod.client != null or timer_ctx.pod.observers.items.len > 0;
         // A cd or a new foreground process comes with pty traffic, so a pane
         // that has been quiet a while is polled at the detached rate.
-        const quiet = std.time.milliTimestamp() - timer_ctx.pod.last_io_ms > QUIET_AFTER_MS;
+        const quiet = compat.milliTimestamp() - timer_ctx.pod.last_io_ms > QUIET_AFTER_MS;
         timer_ctx.pod.uplink.tick(timer_ctx.pod.pty.child_pid, uplink_attached and !quiet);
         // The mutation sites report immediately; this is the retry for the ones
         // that could not reach SES at the time, and the first announcement for a
@@ -1321,7 +1306,7 @@ const Pod = struct {
         timer_ctx.pod.publishObservers();
 
         {
-            const now_ms: i64 = std.time.milliTimestamp();
+            const now_ms: i64 = compat.milliTimestamp();
             if (now_ms - timer_ctx.last_sock_heal_ms >= POD_SOCKET_HEAL_MS) {
                 timer_ctx.last_sock_heal_ms = now_ms;
                 timer_ctx.pod.healServerSocket(loop, timer_ctx.accept_ctx);
@@ -1329,14 +1314,14 @@ const Pod = struct {
         }
 
         if (timer_ctx.opts.write_meta) {
-            const now_ms: i64 = std.time.milliTimestamp();
+            const now_ms: i64 = compat.milliTimestamp();
             if (now_ms - timer_ctx.last_meta_ms >= 1000) {
                 timer_ctx.last_meta_ms = now_ms;
                 var proc_cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
                 const live_cwd: ?[]const u8 = timer_ctx.pod.lastOsc7Cwd() orelse blk: {
                     var link_path_buf: [64]u8 = undefined;
                     const link_path = std.fmt.bufPrint(&link_path_buf, "/proc/{d}/cwd", .{timer_ctx.pod.pty.child_pid}) catch break :blk null;
-                    break :blk std.fs.readLinkAbsolute(link_path, &proc_cwd_buf) catch null;
+                    break :blk compat.readlinkPath(link_path, &proc_cwd_buf) catch null;
                 };
                 // Only the cwd is live in the sidecar; skip the disk write
                 // when it hasn't changed since the last successful write.
@@ -1352,7 +1337,7 @@ const Pod = struct {
                         timer_ctx.opts.name,
                         live_cwd,
                         timer_ctx.opts.labels,
-                        @intCast(c.getpid()),
+                        compat.getpid(),
                         timer_ctx.pod.pty.child_pid,
                         timer_ctx.opts.created_at,
                     )) |_| {
@@ -1387,11 +1372,11 @@ const Pod = struct {
         // Accumulate the handshake without blocking. The common case (the peer
         // wrote both bytes before we accepted) completes inside this call, so a
         // well-behaved connection is no slower than the old blocking read.
-        var pending = PendingPodHandshake{ .fd = conn.fd, .started_ms = std.time.milliTimestamp() };
+        var pending = PendingPodHandshake{ .fd = conn.fd, .started_ms = compat.milliTimestamp() };
         if (self.advancePodHandshake(&pending, backlog_tmp) == .pending) {
             self.pending_handshakes.append(self.allocator, pending) catch |err| {
                 debugLog("failed to track pending handshake fd={d}: {s}", .{ conn.fd, @errorName(err) });
-                posix.close(conn.fd);
+                compat.closeFd(conn.fd);
             };
         }
     }
@@ -1406,13 +1391,13 @@ const Pod = struct {
                 error.WouldBlock => return .pending,
                 else => {
                     debugLog("reject: handshake read failed fd={d}: {s}", .{ ph.fd, @errorName(err) });
-                    posix.close(ph.fd);
+                    compat.closeFd(ph.fd);
                     return .done;
                 },
             };
             if (n == 0) {
                 debugLog("reject: handshake read failed fd={d}: ConnectionClosed", .{ph.fd});
-                posix.close(ph.fd);
+                compat.closeFd(ph.fd);
                 return .done;
             }
             ph.got += n;
@@ -1426,7 +1411,7 @@ const Pod = struct {
     /// for itself instead of freezing the pod.
     fn processPendingHandshakes(self: *Pod, backlog_tmp: []u8) void {
         if (self.pending_handshakes.items.len == 0) return;
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         var i: usize = 0;
         while (i < self.pending_handshakes.items.len) {
             const ph = &self.pending_handshakes.items[i];
@@ -1436,7 +1421,7 @@ const Pod = struct {
             }
             if (now - ph.started_ms > POD_HANDSHAKE_TIMEOUT_MS) {
                 debugLog("handshake preamble timed out on fd={d} ({d}/2 bytes)", .{ ph.fd, ph.got });
-                posix.close(ph.fd);
+                compat.closeFd(ph.fd);
                 _ = self.pending_handshakes.swapRemove(i);
                 continue;
             }
@@ -1597,7 +1582,7 @@ const Pod = struct {
         // a wrong first line beats losing the history behind it.
         vt.feed(bytes) catch {};
 
-        const mode = std.meta.intToEnum(wire.PodReadMode, req.mode) catch return error.InvalidMode;
+        const mode = std.enums.fromInt(wire.PodReadMode, req.mode) orelse return error.InvalidMode;
         const count: usize = req.count;
         const owned = switch (mode) {
             .lines => try core.prompt_marks.lastLinesAlloc(self.allocator, &vt, count),
@@ -1933,13 +1918,13 @@ const Pod = struct {
                 .shp => core.StreamReader.init(@sizeOf(wire.ControlHeader), shpPayloadLen),
                 .aux_input => core.StreamReader.init(5, auxPayloadLen),
             },
-            .started_ms = std.time.milliTimestamp(),
+            .started_ms = compat.milliTimestamp(),
         };
         if (self.advancePodRequest(&pending) == .pending) {
             self.pending_requests.append(self.allocator, pending) catch |err| {
                 debugLog("failed to track pending request fd={d}: {s}", .{ conn.fd, @errorName(err) });
                 pending.reader.deinit(self.allocator);
-                posix.close(conn.fd);
+                compat.closeFd(conn.fd);
             };
         }
     }
@@ -1973,14 +1958,14 @@ const Pod = struct {
 
     fn finishPodRequest(self: *Pod, pr: *PendingPodRequest) void {
         pr.reader.deinit(self.allocator);
-        posix.close(pr.fd);
+        compat.closeFd(pr.fd);
     }
 
     /// Drive one-shot requests that could not complete inline, from the
     /// periodic tick.
     fn processPendingRequests(self: *Pod) void {
         if (self.pending_requests.items.len == 0) return;
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         var i: usize = 0;
         while (i < self.pending_requests.items.len) {
             const pr = &self.pending_requests.items[i];

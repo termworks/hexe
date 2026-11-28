@@ -115,7 +115,7 @@ pub fn destroyFloatPane(state: *State, pane: *Pane) void {
     // Send completion with exit code 130 (like Ctrl+C cancellation).
     if (state.pending_float_requests.fetchRemove(pane.uuid)) |entry| {
         if (entry.value.result_path) |path| {
-            std.fs.cwd().deleteFile(path) catch |err| {
+            core.compat.deleteFile(path) catch |err| {
                 if (err != error.FileNotFound) {
                     terminal_main.debugLog("destroyFloatPane: failed to delete result file '{s}': {s}", .{ path, @errorName(err) });
                 }
@@ -318,20 +318,20 @@ fn isProcessAlive(pid: i32) bool {
         core.logging.logError("terminal", "failed to format process stat path", err);
         return false;
     };
-    const file = std.fs.openFileAbsolute(path, .{}) catch |err| {
+    const file = core.compat.openFile(path, .{}) catch |err| {
         if (err != error.FileNotFound) {
             core.logging.logError("terminal", "failed to open process stat", err);
         }
         return false;
     };
-    defer file.close();
+    defer file.close(core.compat.io());
 
     // A zombie keeps its /proc entry but the process is gone (same rule as
     // SES's sticky-pane liveness check): reading it as alive makes a float
     // toggle reuse a dying pane instead of respawning. The state char is the
     // first non-space byte after the last ')' in the stat line.
     var buf: [512]u8 = undefined;
-    const n = file.read(&buf) catch return true;
+    const n = core.compat.fileRead(file, &buf) catch return true;
     const data = buf[0..n];
     const close_paren = std.mem.lastIndexOfScalar(u8, data, ')') orelse return true;
     var i = close_paren + 1;
@@ -382,7 +382,7 @@ pub fn performDisown(state: *State) void {
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
         var cwd = state.getReliableCwd(p);
         if (cwd == null) {
-            cwd = std.posix.getcwd(&cwd_buf) catch |err| blk: {
+            cwd = core.compat.getcwd(&cwd_buf) catch |err| blk: {
                 core.logging.logError("terminal", "performDisown: failed to get fallback cwd", err);
                 break :blk null;
             };
@@ -884,7 +884,7 @@ pub fn setNamedFloat(state: *State, float_def: *const core.LayoutFloatDef, want:
     }
     // Fallback to the terminal process CWD if pane CWD is unavailable.
     if (current_dir == null) {
-        current_dir = std.posix.getcwd(&cwd_buf) catch |err| blk: {
+        current_dir = core.compat.getcwd(&cwd_buf) catch |err| blk: {
             core.logging.logError("terminal", "toggleNamedFloat: failed to get fallback cwd", err);
             break :blk null;
         };

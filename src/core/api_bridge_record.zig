@@ -5,14 +5,15 @@
 //! used (`appendBridgeCommandChunk`) had no other callers and moved with it.
 
 const std = @import("std");
+const compat = @import("compat.zig");
 const zlua = @import("zlua");
 
 const Lua = zlua.Lua;
 const LuaState = zlua.LuaState;
 const log = std.log.scoped(.api_bridge);
 
-fn appendBridgeCommandChunk(cmd: *std.array_list.Managed(u8), chunk: []const u8, comptime context: []const u8) bool {
-    cmd.appendSlice(chunk) catch |err| {
+fn appendBridgeCommandChunk(cmd: *std.ArrayList(u8), allocator: std.mem.Allocator, chunk: []const u8, comptime context: []const u8) bool {
+    cmd.appendSlice(allocator, chunk) catch |err| {
         log.warn(context ++ ": {}", .{err});
         return false;
     };
@@ -20,18 +21,18 @@ fn appendBridgeCommandChunk(cmd: *std.array_list.Managed(u8), chunk: []const u8,
 }
 
 fn shellQuote(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
-    var out = std.array_list.Managed(u8).init(allocator);
-    defer out.deinit();
-    try out.append('\'');
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+    try out.append(allocator, '\'');
     for (text) |ch| {
         if (ch == '\'') {
-            try out.appendSlice("'\"'\"'");
+            try out.appendSlice(allocator, "'\"'\"'");
         } else {
-            try out.append(ch);
+            try out.append(allocator, ch);
         }
     }
-    try out.append('\'');
-    return out.toOwnedSlice();
+    try out.append(allocator, '\'');
+    return out.toOwnedSlice(allocator);
 }
 
 fn buildRecordCommand(lua: *Lua, action: enum { start, stop, toggle, status }) ?[]u8 {
@@ -78,8 +79,8 @@ fn buildRecordCommand(lua: *Lua, action: enum { start, stop, toggle, status }) ?
         target_value = socket;
     }
 
-    var cmd = std.array_list.Managed(u8).init(allocator);
-    defer cmd.deinit();
+    var cmd: std.ArrayList(u8) = .empty;
+    defer cmd.deinit(allocator);
 
     const action_name: []const u8 = switch (action) {
         .start => "start",
@@ -88,10 +89,10 @@ fn buildRecordCommand(lua: *Lua, action: enum { start, stop, toggle, status }) ?
         .status => "status",
     };
 
-    if (!appendBridgeCommandChunk(&cmd, "hexe record ", "failed to append record command prefix")) return null;
-    if (!appendBridgeCommandChunk(&cmd, action_name, "failed to append record command action")) return null;
-    if (!appendBridgeCommandChunk(&cmd, " --scope ", "failed to append record command scope flag")) return null;
-    if (!appendBridgeCommandChunk(&cmd, scope, "failed to append record command scope")) return null;
+    if (!appendBridgeCommandChunk(&cmd, allocator, "hexe record ", "failed to append record command prefix")) return null;
+    if (!appendBridgeCommandChunk(&cmd, allocator, action_name, "failed to append record command action")) return null;
+    if (!appendBridgeCommandChunk(&cmd, allocator, " --scope ", "failed to append record command scope flag")) return null;
+    if (!appendBridgeCommandChunk(&cmd, allocator, scope, "failed to append record command scope")) return null;
 
     if ((action == .start or action == .toggle) and out.len > 0) {
         const qout = shellQuote(allocator, out) catch |err| {
@@ -99,29 +100,29 @@ fn buildRecordCommand(lua: *Lua, action: enum { start, stop, toggle, status }) ?
             return null;
         };
         defer allocator.free(qout);
-        if (!appendBridgeCommandChunk(&cmd, " --out ", "failed to append record command output flag")) return null;
-        if (!appendBridgeCommandChunk(&cmd, qout, "failed to append record command output path")) return null;
+        if (!appendBridgeCommandChunk(&cmd, allocator, " --out ", "failed to append record command output flag")) return null;
+        if (!appendBridgeCommandChunk(&cmd, allocator, qout, "failed to append record command output path")) return null;
     }
     if (std.mem.eql(u8, scope, "pod") and target_flag.len > 0 and (action == .start or action == .toggle)) {
-        if (!appendBridgeCommandChunk(&cmd, " ", "failed to append record command target separator")) return null;
-        if (!appendBridgeCommandChunk(&cmd, target_flag, "failed to append record command target flag")) return null;
-        if (!appendBridgeCommandChunk(&cmd, " ", "failed to append record command target value separator")) return null;
+        if (!appendBridgeCommandChunk(&cmd, allocator, " ", "failed to append record command target separator")) return null;
+        if (!appendBridgeCommandChunk(&cmd, allocator, target_flag, "failed to append record command target flag")) return null;
+        if (!appendBridgeCommandChunk(&cmd, allocator, " ", "failed to append record command target value separator")) return null;
         if (std.mem.startsWith(u8, target_value, "$HEXE_") or std.mem.startsWith(u8, target_value, "${HEXE_")) {
             // Allow runtime env expansion for hexe-provided dynamic targets.
-            if (!appendBridgeCommandChunk(&cmd, target_value, "failed to append record command dynamic target")) return null;
+            if (!appendBridgeCommandChunk(&cmd, allocator, target_value, "failed to append record command dynamic target")) return null;
         } else {
             const qtarget = shellQuote(allocator, target_value) catch |err| {
                 log.warn("failed to quote record target value: {}", .{err});
                 return null;
             };
             defer allocator.free(qtarget);
-            if (!appendBridgeCommandChunk(&cmd, qtarget, "failed to append record command target value")) return null;
+            if (!appendBridgeCommandChunk(&cmd, allocator, qtarget, "failed to append record command target value")) return null;
         }
     }
     if ((action == .start or action == .toggle) and capture_input) {
-        if (!appendBridgeCommandChunk(&cmd, " --capture-input", "failed to append record command capture flag")) return null;
+        if (!appendBridgeCommandChunk(&cmd, allocator, " --capture-input", "failed to append record command capture flag")) return null;
     }
-    return cmd.toOwnedSlice() catch |err| {
+    return cmd.toOwnedSlice(allocator) catch |err| {
         log.warn("failed to finalize API bridge record command: {}", .{err});
         return null;
     };
@@ -178,7 +179,7 @@ fn sanitizeInstanceNameLocal(buf: []u8, input: []const u8) []const u8 {
 }
 
 fn recordStatePathAlloc(allocator: std.mem.Allocator, scope: []const u8) ![]u8 {
-    const inst = std.posix.getenv("HEXE_INSTANCE") orelse "default";
+    const inst = compat.getenv("HEXE_INSTANCE") orelse "default";
     var safe_buf: [64]u8 = undefined;
     const safe = sanitizeInstanceNameLocal(safe_buf[0..], inst);
     return std.fmt.allocPrint(allocator, "/tmp/hexe/{s}/record-{s}.state", .{ safe, scope });
@@ -210,7 +211,7 @@ pub export fn hexe_record_status(L: ?*LuaState) callconv(.c) c_int {
     };
     defer allocator.free(state_path);
 
-    const data = std.fs.cwd().readFileAlloc(allocator, state_path, 16 * 1024) catch {
+    const data = compat.readFileAlloc(allocator, state_path, 16 * 1024) catch {
         lua.createTable(0, 2);
         lua.pushBoolean(false);
         lua.setField(-2, "active");
@@ -235,9 +236,9 @@ pub export fn hexe_record_status(L: ?*LuaState) callconv(.c) c_int {
         if (std.mem.eql(u8, k, "uuid")) uuid = v;
     }
 
-    const active = pid > 0 and std.c.kill(pid, 0) == 0;
+    const active = pid > 0 and std.c.kill(pid, @enumFromInt(0)) == 0;
     if (!active) {
-        std.fs.cwd().deleteFile(state_path) catch |err| {
+        compat.deleteFile(state_path) catch |err| {
             if (err != error.FileNotFound) log.warn("record.status: failed to delete stale state file '{s}': {}", .{ state_path, err });
         };
     }

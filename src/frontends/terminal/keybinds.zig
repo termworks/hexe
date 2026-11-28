@@ -30,21 +30,21 @@ threadlocal var last_focused_pane_uuid: ?[32]u8 = null;
 const LuaTraceMode = enum { off, all, slow };
 
 fn parseLuaTraceMode() LuaTraceMode {
-    const v = std.posix.getenv("HEXE_LUA_TRACE") orelse return .off;
+    const v = core.compat.getenv("HEXE_LUA_TRACE") orelse return .off;
     if (std.mem.eql(u8, v, "1") or std.mem.eql(u8, v, "true") or std.mem.eql(u8, v, "all")) return .all;
     if (std.mem.eql(u8, v, "slow")) return .slow;
     return .off;
 }
 
 fn luaTraceSlowMs() i64 {
-    const raw = std.posix.getenv("HEXE_LUA_TRACE_SLOW_MS") orelse return 8;
+    const raw = core.compat.getenv("HEXE_LUA_TRACE_SLOW_MS") orelse return 8;
     return std.fmt.parseInt(i64, raw, 10) catch 8;
 }
 
 fn traceLuaEval(scope: []const u8, code: []const u8, ok: bool, start_ms: i64) void {
     const mode = parseLuaTraceMode();
     if (mode == .off) return;
-    const elapsed = std.time.milliTimestamp() - start_ms;
+    const elapsed = core.compat.milliTimestamp() - start_ms;
     if (mode == .slow and elapsed < luaTraceSlowMs()) return;
     const code_hint = if (callbackIdFromCode(code) != null) code else "<chunk>";
     std.debug.print("[hexe-lua:{s}] ok={s} elapsed_ms={d} code={s}\n", .{ scope, if (ok) "true" else "false", elapsed, code_hint });
@@ -212,7 +212,7 @@ fn currentFocusContext(state: *State) FocusContext {
 /// accessor functions and pays only for what it reads.
 fn matchesWhen(state: *State, when: ?[]const u8) bool {
     const code = when orelse return true; // No condition = always matches.
-    const trace_start_ms = std.time.milliTimestamp();
+    const trace_start_ms = core.compat.milliTimestamp();
 
     const callback_id = callbackIdFromCode(code) orelse {
         traceLuaEval("keybind.when", code, false, trace_start_ms);
@@ -422,7 +422,7 @@ pub fn processKeyTimers(state: *State, now_ms: i64) void {
 pub fn handleKeyEvent(state: *State, mods: u8, key: BindKey, when: BindWhen, allow_only_tabs: bool) bool {
     const cfg = &state.config;
     const focus_ctx = currentFocusContext(state);
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = core.compat.milliTimestamp();
 
     // Modifier latching: repeat/release may arrive with mods=0 if user
     // released the modifier before the primary key. Use stored mods.

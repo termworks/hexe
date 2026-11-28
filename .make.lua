@@ -211,15 +211,15 @@ end
 make.recipe{
   name = "vendor",
   desc = "fetch the pinned dependencies and apply hexe's patches",
-  run = function() sh.bash("scripts/vendor-ghostty.sh"); sh.bash("scripts/vendor-yazap.sh") end,
+  run = function()
+    sh.bash("scripts/vendor-ghostty.sh")
+    sh.bash("scripts/vendor-yazap.sh")
+    sh.bash("scripts/vendor-libvoid.sh")
+    sh.bash("scripts/vendor-libfast.sh")
+    sh.bash("scripts/vendor-liblink.sh")
+  end,
 }
 
--- Fail with an instruction rather than a compile error a reader cannot place.
---
--- The .git check is not cosmetic. ghostty's build derives its version from git, and the vendor
--- directory lives inside this repo — without a repo of its own, git walks up and finds OUR tags.
--- That is fine until this repo is tagged, and then ghostty's build panics with "tagged releases
--- must be in vX.Y.Z format", forty lines deep in a build runner and nowhere near the cause.
 make.recipe{
   name = "vendor-check",
   desc = "fail early if a vendored dependency is missing or has no .git",
@@ -230,10 +230,14 @@ make.recipe{
     assert(oslo.fs.stat(GHOSTTY_DIR .. "/.git"),
            GHOSTTY_DIR .. " has no .git, so ghostty's build will read THIS repo's tags and " ..
            "panic. Run: make vendor")
-    -- yazap is vendored for its examplesStep patch; without the directory there
-    -- is simply no dependency to resolve.
     assert(oslo.fs.stat("vendor/yazap/build.zig"),
            "vendor/yazap is missing. Run: make vendor")
+    assert(oslo.fs.stat("vendor/libvoid/build.zig"),
+           "vendor/libvoid is missing. Run: make vendor")
+    assert(oslo.fs.stat("vendor/libfast/build.zig"),
+           "vendor/libfast is missing. Run: make vendor")
+    assert(oslo.fs.stat("vendor/liblink/build.zig"),
+           "vendor/liblink is missing. Run: make vendor")
   end,
 }
 
@@ -244,7 +248,7 @@ make.recipe{
   desc = "the static release binary",
   deps = { "vendor-check" },
   run = function()
-    sh.zig("build", "-Doptimize=ReleaseFast", "-Dstrip=true", "-Dtarget=" .. TARGET)
+    sh.zig("build", "-Doptimize=fast", "-Dstrip=true", "-Dtarget=" .. TARGET)
     report()
   end,
 }
@@ -268,19 +272,19 @@ make.recipe{
   name = "build-gnu",
   desc = "release binary against the host glibc",
   deps = { "vendor-check" },
-  run = function() sh.zig("build", "-Doptimize=ReleaseFast", "-Dstrip=true") end,
+  run = function() sh.zig("build", "-Doptimize=fast", "-Dstrip=true") end,
 }
 
 make.recipe{
   name = "test",
   desc = "the Zig unit tests",
-  run = function() sh.zig("build", "test", "-Doptimize=ReleaseFast") end,
+  run = function() sh.zig("build", "test", "-Doptimize=fast") end,
 }
 
 make.recipe{
   name = "bench-blend",
   desc = "benchmark one fully mixed 50x200 viewport",
-  run = function() sh.zig("build", "bench-blend", "-Doptimize=ReleaseFast") end,
+  run = function() sh.zig("build", "bench-blend", "-Doptimize=fast") end,
 }
 
 make.alias("t", "test")

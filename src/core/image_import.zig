@@ -219,7 +219,7 @@ pub const Importer = struct {
 
 fn emit(vt: anytype, slice: []const u8) !void {
     if (slice.len == 0) return;
-    try vt.stream.nextSlice(slice);
+    vt.stream.nextSlice(slice);
 }
 
 /// Hand pixels to ghostty's image storage as a transmit-and-display, which is
@@ -249,7 +249,7 @@ fn inject(
         .data = data,
     };
 
-    if (vt.terminal.kittyGraphics(vt.allocator, &cmd)) |resp| {
+    if (vt.terminal.kittyGraphics(vt.terminal.io(), vt.allocator, &cmd)) |resp| {
         if (!resp.ok()) {
             logging.debug("vt", "image storage rejected an imported image: {s}", .{resp.message});
         }

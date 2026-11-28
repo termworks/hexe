@@ -90,8 +90,14 @@ pub const MuxVtReader = vt_events.MuxVtReader;
 pub const readMuxVtFrame = vt_events.readMuxVtFrame;
 
 test {
-    // Force test collection from every re-exported submodule: a plain
-    // `pub const x = @import(...)` does not pull in the imported file's test
-    // blocks, so without this the frontend-core test target runs zero tests.
-    @import("std").testing.refAllDeclsRecursive(@This());
+    _ = actions;
+    _ = capabilities;
+    _ = ctl_events;
+    _ = ctl_payloads;
+    _ = events;
+    _ = host_protocol;
+    _ = host_session;
+    _ = ses_events;
+    _ = vt_events;
+    _ = view_model;
 }

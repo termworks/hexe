@@ -147,7 +147,7 @@ fn stashIncompleteParserTail(state: *State, inp: []const u8) []const u8 {
     var i: usize = 0;
     while (i < inp.len) {
         if (heldEscapeEndsRead(state, inp, i)) {
-            state.held_escape_deadline_ms = std.time.milliTimestamp() + HELD_ESCAPE_MS;
+            state.held_escape_deadline_ms = core.compat.milliTimestamp() + HELD_ESCAPE_MS;
             return stashFromIndex(state, inp, i);
         }
 
@@ -196,7 +196,7 @@ fn handleParsedScrollAction(state: *State, action: input.ScrollAction) bool {
     const p = pane.?;
     if (p.vt.inAltScreen()) return false;
 
-    const now = std.time.milliTimestamp();
+    const now = core.compat.milliTimestamp();
     const acceleration_timeout_ms: i64 = core.constants.Timing.mouse_acceleration_timeout;
 
     switch (action) {
@@ -432,7 +432,7 @@ fn handleHostColorReport(state: *State, report: vaxis.Color.Report, raw: []const
         .cursor => .cursor,
         .index => |index| .{ .palette = index },
     };
-    switch (state.host_colors.handleReport(.{ .key = key, .value = report.value }, std.time.milliTimestamp())) {
+    switch (state.host_colors.handleReport(.{ .key = key, .value = report.value }, core.compat.milliTimestamp())) {
         .unowned => return false,
         .cached => |changed| {
             if (changed) {
@@ -449,10 +449,10 @@ fn handleHostColorReport(state: *State, report: vaxis.Color.Report, raw: []const
 }
 
 fn refreshAllHostColors(state: *State) void {
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     var buffer: [1024]u8 = undefined;
-    var writer = stdout.writer(&buffer);
-    state.host_colors.queryAll(&writer.interface, std.time.milliTimestamp()) catch |err| {
+    var writer = stdout.writerStreaming(core.compat.io(), &buffer);
+    state.host_colors.queryAll(&writer.interface, core.compat.milliTimestamp()) catch |err| {
         core.logging.logError("terminal", "failed to refresh host colours", err);
     };
     writer.interface.flush() catch |err| {
@@ -698,7 +698,7 @@ fn handleMuxLevelPopup(state: *State, parsed_event: ?vaxis.Event) bool {
                                 .exit_intent => {
                                     // Shell will exit itself; we only approve.
                                     // Arm a short window to skip the later "Shell exited" confirm.
-                                    state.exit_intent_deadline_ms = std.time.milliTimestamp() + 5000;
+                                    state.exit_intent_deadline_ms = core.compat.milliTimestamp() + 5000;
                                 },
                                 .detach => actions.performDetach(state),
                                 .disown => actions.performDisown(state),
@@ -1046,6 +1046,8 @@ fn handleParsedNonKeyEvent(state: *State, ev: vaxis.Event) bool {
         .key_press => |k| return isModifierOnlyKey(k.codepoint),
         .key_release => |k| return isModifierOnlyKey(k.codepoint),
         .color_report,
+        .cursor_position,
+        .terminal_version,
         .focus_in,
         .focus_out,
         .cap_kitty_keyboard,
@@ -1055,6 +1057,7 @@ fn handleParsedNonKeyEvent(state: *State, ev: vaxis.Event) bool {
         .cap_sgr_pixels,
         .cap_color_scheme_updates,
         .cap_multi_cursor,
+        .cap_program_status,
         .cap_da1,
         => return true,
     }
@@ -1499,7 +1502,7 @@ fn parseLikelyTerminalCsiReplyLen(inp: []const u8, start: usize) usize {
 /// the pane.
 pub fn flushHeldEscape(state: *State) void {
     if (state.held_escape_deadline_ms == 0) return;
-    if (std.time.milliTimestamp() < state.held_escape_deadline_ms) return;
+    if (core.compat.milliTimestamp() < state.held_escape_deadline_ms) return;
     state.held_escape_deadline_ms = 0;
     if (state.stdin_tail.items.len == 0) return;
 
@@ -1523,7 +1526,7 @@ pub fn handleInput(state: *State, input_bytes: []const u8) void {
     if (available_input.len == 0) return;
     var effective_input = available_input;
 
-    if (state.drop_input_until_ms != 0 and std.time.milliTimestamp() >= state.drop_input_until_ms) {
+    if (state.drop_input_until_ms != 0 and core.compat.milliTimestamp() >= state.drop_input_until_ms) {
         // The float's trigger-key window closed without any input arriving, so
         // this batch is genuine user input — deliver it. Without this expiry the
         // arm sat pending forever and ate whatever was typed next.

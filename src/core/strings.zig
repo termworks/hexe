@@ -96,22 +96,21 @@ pub fn writeJsonEscaped(writer: anytype, s: []const u8) !void {
 }
 
 test "writeJsonEscaped escapes control bytes as \\uXXXX" {
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(std.testing.allocator);
-    const w = buf.writer(std.testing.allocator);
-    try writeJsonEscaped(w, "a\x1bb\x07c\"d\\e\nf\tg");
-    try std.testing.expectEqualSlices(u8, "a\\u001bb\\u0007c\\\"d\\\\e\\nf\\tg", buf.items);
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeJsonEscaped(&aw.writer, "a\x1bb\x07c\"d\\e\nf\tg");
+    try std.testing.expectEqualSlices(u8, "a\\u001bb\\u0007c\\\"d\\\\e\\nf\\tg", aw.written());
 
-    buf.clearRetainingCapacity();
-    try writeJsonEscaped(buf.writer(std.testing.allocator), "\x00\x08\x0c\x1f");
-    try std.testing.expectEqualSlices(u8, "\\u0000\\b\\f\\u001f", buf.items);
+    aw.clearRetainingCapacity();
+    try writeJsonEscaped(&aw.writer, "\x00\x08\x0c\x1f");
+    try std.testing.expectEqualSlices(u8, "\\u0000\\b\\f\\u001f", aw.written());
 
     // The escaped form must actually parse as JSON.
-    buf.clearRetainingCapacity();
-    try buf.appendSlice(std.testing.allocator, "{\"k\":\"");
-    try writeJsonEscaped(buf.writer(std.testing.allocator), "esc\x1b bel\x07 quote\"");
-    try buf.appendSlice(std.testing.allocator, "\"}");
-    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, buf.items, .{});
+    aw.clearRetainingCapacity();
+    try aw.writer.writeAll("{\"k\":\"");
+    try writeJsonEscaped(&aw.writer, "esc\x1b bel\x07 quote\"");
+    try aw.writer.writeAll("\"}");
+    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, aw.written(), .{});
     defer parsed.deinit();
     try std.testing.expectEqualSlices(u8, "esc\x1b bel\x07 quote\"", parsed.value.object.get("k").?.string);
 }

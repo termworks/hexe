@@ -83,7 +83,7 @@ pub fn runStatus(allocator: std.mem.Allocator, args: StatusArgs) !void {
 
         if (args.json) {
             var out_buf: [4096]u8 = undefined;
-            var out = std.fs.File.stdout().writer(&out_buf);
+            var out = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
             const parsed = unwrapFirstResult(allocator, reply) catch std.process.exit(2);
             defer parsed.deinit();
             const val = firstResultValue(&parsed) orelse {
@@ -105,7 +105,10 @@ pub fn runStatus(allocator: std.mem.Allocator, args: StatusArgs) !void {
             else => return,
         };
 
-        var out = std.fs.File.stdout().deprecatedWriter();
+        var out_buf: [4096]u8 = undefined;
+        var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+        const out = &out_w.interface;
+        defer out.flush() catch {};
         const p = cli_ui.Palette.forStdout();
         if (items.len == 0) {
             try out.print("{s}No panes need attention{s}\n", .{ p.muted, p.reset });
@@ -160,9 +163,9 @@ pub fn runStatus(allocator: std.mem.Allocator, args: StatusArgs) !void {
     const endpoint = api_cmd.resolveEndpointForPane(allocator, session_opt, &resolved.uuid) catch std.process.exit(2);
     defer endpoint.deinit(allocator);
 
-    var req_buf: std.ArrayList(u8) = .empty;
-    defer req_buf.deinit(allocator);
-    const w = req_buf.writer(allocator);
+    var req_buf: std.Io.Writer.Allocating = .init(allocator);
+    defer req_buf.deinit();
+    const w = &req_buf.writer;
     try w.writeAll("{\"call\":\"status\",\"args\":[");
     try core.regions.writeJsonString(w, &resolved.uuid);
     if (args.clear) {
@@ -178,7 +181,7 @@ pub fn runStatus(allocator: std.mem.Allocator, args: StatusArgs) !void {
     }
     try w.writeAll("]}");
 
-    const reply = api_cmd.request(allocator, endpoint.label, endpoint.path, req_buf.items, false) catch std.process.exit(2);
+    const reply = api_cmd.request(allocator, endpoint.label, endpoint.path, req_buf.written(), false) catch std.process.exit(2);
     defer allocator.free(reply);
 
     const parsed = unwrapFirstResult(allocator, reply) catch std.process.exit(2);
@@ -194,14 +197,17 @@ pub fn runStatus(allocator: std.mem.Allocator, args: StatusArgs) !void {
 
     if (args.json) {
         var out_buf: [4096]u8 = undefined;
-        var out = std.fs.File.stdout().writer(&out_buf);
+        var out = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
         try std.json.Stringify.value(val, .{}, &out.interface);
         try out.interface.writeAll("\n");
         try out.interface.flush();
         return;
     }
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
 
     const obj = switch (val) {
         .object => |o| o,

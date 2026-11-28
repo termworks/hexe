@@ -20,7 +20,7 @@ pub const Report = struct {
 };
 
 pub const Invalidation = struct {
-    palette: [4]u64 = .{0} ** 4,
+    palette: [4]u64 = @splat(0),
     palette_all: bool = false,
     foreground: bool = false,
     background: bool = false,
@@ -72,7 +72,7 @@ pub const ReportAction = union(enum) {
 };
 
 pub const HostColors = struct {
-    palette: [256]?core.palette.RGB = .{null} ** 256,
+    palette: [256]?core.palette.RGB = @splat(null),
     foreground: ?core.palette.RGB = null,
     background: ?core.palette.RGB = null,
     pending: [MAX_PENDING]Pending = undefined,

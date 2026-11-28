@@ -1,12 +1,24 @@
 const std = @import("std");
 const posix = std.posix;
 const linux = std.os.linux;
-const c = @cImport({
-    @cInclude("pty.h");
-    @cInclude("unistd.h");
-    @cInclude("stdlib.h");
-    @cInclude("sys/ioctl.h");
-});
+const compat = @import("compat.zig");
+
+const Winsize = extern struct {
+    ws_row: u16,
+    ws_col: u16,
+    ws_xpixel: u16,
+    ws_ypixel: u16,
+};
+
+extern "c" fn openpty(
+    amaster: *c_int,
+    aslave: *c_int,
+    name: ?[*:0]u8,
+    termp: ?*const anyopaque,
+    winp: ?*const Winsize,
+) c_int;
+
+extern "c" fn ioctl(fd: c_int, request: c_ulong, ...) c_int;
 
 const isolation_voidbox = @import("isolation_voidbox.zig");
 const voidbox = @import("libvoid");
@@ -74,36 +86,36 @@ pub const Pty = struct {
         // parent/child split below.
         var spawn_committed = false;
 
-        const sync_pipe = if (isolated) try posix.pipe() else .{ @as(posix.fd_t, -1), @as(posix.fd_t, -1) };
+        const sync_pipe = if (isolated) try compat.pipe() else .{ @as(posix.fd_t, -1), @as(posix.fd_t, -1) };
         errdefer if (isolated and !spawn_committed) {
-            posix.close(sync_pipe[0]);
-            posix.close(sync_pipe[1]);
+            compat.closeFd(sync_pipe[0]);
+            compat.closeFd(sync_pipe[1]);
         };
 
-        const done_pipe = if (isolated) try posix.pipe() else .{ @as(posix.fd_t, -1), @as(posix.fd_t, -1) };
+        const done_pipe = if (isolated) try compat.pipe() else .{ @as(posix.fd_t, -1), @as(posix.fd_t, -1) };
         errdefer if (isolated and !spawn_committed) {
-            posix.close(done_pipe[0]);
-            posix.close(done_pipe[1]);
+            compat.closeFd(done_pipe[0]);
+            compat.closeFd(done_pipe[1]);
         };
 
         // Get current terminal size to pass to the new PTY
-        var ws: c.winsize = undefined;
-        if (c.ioctl(posix.STDOUT_FILENO, c.TIOCGWINSZ, &ws) != 0) {
+        var ws: Winsize = undefined;
+        if (ioctl(posix.STDOUT_FILENO, linux.T.IOCGWINSZ, &ws) != 0) {
             ws.ws_col = 80;
             ws.ws_row = 24;
             ws.ws_xpixel = 0;
             ws.ws_ypixel = 0;
         }
 
-        if (c.openpty(&master_fd, &slave_fd, null, null, &ws) != 0) {
+        if (openpty(&master_fd, &slave_fd, null, null, &ws) != 0) {
             return error.OpenPtyFailed;
         }
         errdefer if (!spawn_committed) {
-            posix.close(master_fd);
-            posix.close(slave_fd);
+            compat.closeFd(master_fd);
+            compat.closeFd(slave_fd);
         };
 
-        const pid = try posix.fork();
+        const pid = try compat.forkProcess();
         spawn_committed = true;
         if (pid == 0) {
             // ============================================================
@@ -112,8 +124,8 @@ pub const Pty = struct {
 
             // Close parent ends of sync pipes
             if (isolated) {
-                posix.close(sync_pipe[0]);
-                posix.close(done_pipe[1]);
+                compat.closeFd(sync_pipe[0]);
+                compat.closeFd(done_pipe[1]);
             }
 
             // Restore default signal dispositions before the shell inherits ours.
@@ -133,24 +145,24 @@ pub const Pty = struct {
             _ = std.os.linux.sigaction(posix.SIG.PIPE, &dfl, null);
 
             // Create new session, becoming session leader
-            _ = posix.setsid() catch posix.exit(1);
+            _ = compat.setsid() catch compat.exitNow(1);
 
             // Set the slave PTY as the controlling terminal
-            if (c.ioctl(slave_fd, c.TIOCSCTTY, @as(c_int, 0)) != 0) {}
+            if (ioctl(slave_fd, linux.T.IOCSCTTY, @as(c_int, 0)) != 0) {}
 
-            posix.dup2(@intCast(slave_fd), posix.STDIN_FILENO) catch posix.exit(1);
-            posix.dup2(@intCast(slave_fd), posix.STDOUT_FILENO) catch posix.exit(1);
-            posix.dup2(@intCast(slave_fd), posix.STDERR_FILENO) catch posix.exit(1);
-            _ = posix.close(@intCast(slave_fd));
-            _ = posix.close(@intCast(master_fd));
+            compat.dup2(@intCast(slave_fd), posix.STDIN_FILENO) catch compat.exitNow(1);
+            compat.dup2(@intCast(slave_fd), posix.STDOUT_FILENO) catch compat.exitNow(1);
+            compat.dup2(@intCast(slave_fd), posix.STDERR_FILENO) catch compat.exitNow(1);
+            compat.closeFd(@intCast(slave_fd));
+            compat.closeFd(@intCast(master_fd));
 
             // Change to working directory if specified
             if (cwd) |dir| {
-                posix.chdir(dir) catch {
-                    if (posix.getenv("HOME")) |home| {
-                        posix.chdir(home) catch posix.exit(1);
+                compat.chdir(dir) catch {
+                    if (compat.getenv("HOME")) |home| {
+                        compat.chdir(home) catch compat.exitNow(1);
                     } else {
-                        posix.exit(1);
+                        compat.exitNow(1);
                     }
                 };
             }
@@ -168,13 +180,13 @@ pub const Pty = struct {
                     // child is about to exit; the message surfaces in the pane.
                     var errbuf: [256]u8 = undefined;
                     const msg = std.fmt.bufPrint(&errbuf, "hexe: pane isolation failed: {}\r\n", .{err}) catch "hexe: pane isolation failed\r\n";
-                    _ = posix.write(posix.STDERR_FILENO, msg) catch {};
-                    posix.exit(1);
+                    _ = compat.writeFd(posix.STDERR_FILENO, msg) catch {};
+                    compat.exitNow(1);
                 };
             }
 
             // Build environment: inherit parent env + BOX=1 + TERM override + extra
-            const envp = buildEnv(extra_env) catch posix.exit(1);
+            const envp = buildEnv(extra_env) catch compat.exitNow(1);
 
             // Close all file descriptors >= 3 before exec to prevent FD leaks
             // into the child process (other PTY masters, server sockets, etc.)
@@ -184,17 +196,19 @@ pub const Pty = struct {
             const has_spaces = std.mem.indexOfScalar(u8, shell, ' ') != null;
 
             if (has_spaces) {
-                const cmd_z = std.heap.c_allocator.dupeZ(u8, shell) catch posix.exit(1);
+                const cmd_z = std.heap.c_allocator.dupeSentinel(u8, shell, 0) catch compat.exitNow(1);
                 var argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", cmd_z, null };
-                const err = posix.execvpeZ("/bin/sh", &argv, envp);
-                writeExecFailure(shell, err);
-                posix.exit(execFailureExitCode(err));
+                compat.execvpeZ("/bin/sh", &argv, envp) catch |err| {
+                    writeExecFailure(shell, err);
+                    compat.exitNow(execFailureExitCode(err));
+                };
             } else {
-                const shell_z = std.heap.c_allocator.dupeZ(u8, shell) catch posix.exit(1);
+                const shell_z = std.heap.c_allocator.dupeSentinel(u8, shell, 0) catch compat.exitNow(1);
                 var argv = [_:null]?[*:0]const u8{ shell_z, null };
-                const err = posix.execvpeZ(shell_z, &argv, envp);
-                writeExecFailure(shell, err);
-                posix.exit(execFailureExitCode(err));
+                compat.execvpeZ(shell_z, &argv, envp) catch |err| {
+                    writeExecFailure(shell, err);
+                    compat.exitNow(execFailureExitCode(err));
+                };
             }
             unreachable;
         }
@@ -203,12 +217,12 @@ pub const Pty = struct {
         // PARENT PROCESS
         // ============================================================
 
-        _ = posix.close(@intCast(slave_fd));
+        compat.closeFd(@intCast(slave_fd));
 
         if (isolated) {
             // Close child ends of sync pipes
-            posix.close(sync_pipe[1]);
-            posix.close(done_pipe[0]);
+            compat.closeFd(sync_pipe[1]);
+            compat.closeFd(done_pipe[0]);
 
             // Wait for child to create all namespaces (single unshare call)
             var buf: [1]u8 = undefined;
@@ -216,7 +230,7 @@ pub const Pty = struct {
                 abortIsolatedSpawn(pid, @intCast(master_fd), .{ sync_pipe[0], -1 }, .{ -1, done_pipe[1] });
                 return err;
             };
-            posix.close(sync_pipe[0]);
+            compat.closeFd(sync_pipe[0]);
             if (sync_n != 1) {
                 abortIsolatedSpawn(pid, @intCast(master_fd), .{ -1, -1 }, .{ -1, done_pipe[1] });
                 return error.IsolationSyncFailed;
@@ -230,11 +244,11 @@ pub const Pty = struct {
             };
 
             // Signal child that mapping is done
-            const done_n = posix.write(done_pipe[1], &[_]u8{1}) catch |err| {
+            const done_n = compat.writeFd(done_pipe[1], &[_]u8{1}) catch |err| {
                 abortIsolatedSpawn(pid, @intCast(master_fd), .{ -1, -1 }, .{ -1, done_pipe[1] });
                 return err;
             };
-            posix.close(done_pipe[1]);
+            compat.closeFd(done_pipe[1]);
             if (done_n != 1) {
                 abortIsolatedSpawn(pid, @intCast(master_fd), .{ -1, -1 }, .{ -1, -1 });
                 return error.IsolationSyncFailed;
@@ -252,11 +266,11 @@ pub const Pty = struct {
     }
 
     fn abortIsolatedSpawn(pid: posix.pid_t, master_fd: posix.fd_t, sync_pipe: [2]posix.fd_t, done_pipe: [2]posix.fd_t) void {
-        if (sync_pipe[0] >= 0) posix.close(sync_pipe[0]);
-        if (sync_pipe[1] >= 0) posix.close(sync_pipe[1]);
-        if (done_pipe[0] >= 0) posix.close(done_pipe[0]);
-        if (done_pipe[1] >= 0) posix.close(done_pipe[1]);
-        if (master_fd >= 0) posix.close(master_fd);
+        if (sync_pipe[0] >= 0) compat.closeFd(sync_pipe[0]);
+        if (sync_pipe[1] >= 0) compat.closeFd(sync_pipe[1]);
+        if (done_pipe[0] >= 0) compat.closeFd(done_pipe[0]);
+        if (done_pipe[1] >= 0) compat.closeFd(done_pipe[1]);
+        if (master_fd >= 0) compat.closeFd(master_fd);
         posix.kill(pid, posix.SIG.KILL) catch |err| {
             log.warn("failed to kill child after isolated spawn failure pid={d}: {}", .{ pid, err });
         };
@@ -291,10 +305,10 @@ pub const Pty = struct {
         var buf: [512]u8 = undefined;
         const msg = std.fmt.bufPrint(&buf, "hexe: {s}: {s}\r\n", .{ command, execFailureReason(err) }) catch {
             const fallback = "hexe: failed to exec command\r\n";
-            _ = posix.write(posix.STDERR_FILENO, fallback) catch 0;
+            _ = compat.writeFd(posix.STDERR_FILENO, fallback) catch 0;
             return;
         };
-        _ = posix.write(posix.STDERR_FILENO, msg) catch 0;
+        _ = compat.writeFd(posix.STDERR_FILENO, msg) catch 0;
     }
 
     fn extraEnvHasKey(extra_env: ?[]const [2][]const u8, key: []const u8) bool {
@@ -366,7 +380,7 @@ pub const Pty = struct {
         // Skipped when extra_env sets PWD itself — that is an explicit request.
         if (!extraEnvHasKey(extra_env, "PWD")) {
             var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-            if (posix.getcwd(&cwd_buf)) |real_cwd| {
+            if (compat.getcwd(&cwd_buf)) |real_cwd| {
                 const entry = try allocator.allocSentinel(u8, 4 + real_cwd.len, 0);
                 @memcpy(entry[0..4], "PWD=");
                 @memcpy(entry[4..][0..real_cwd.len], real_cwd);
@@ -397,7 +411,7 @@ pub const Pty = struct {
     /// means no exemption at all, so a malformed value cannot widen the hole to
     /// "keep everything from here up".
     fn keepFdFromEnv() ?posix.fd_t {
-        const text = posix.getenv("HEXE_ENV_FD") orelse return null;
+        const text = compat.getenv("HEXE_ENV_FD") orelse return null;
         const n = std.fmt.parseInt(i32, text, 10) catch return null;
         if (n < 3) return null;
         return n;
@@ -440,7 +454,7 @@ pub const Pty = struct {
             if (keep) |k| {
                 if (fd == @as(usize, @intCast(k))) continue;
             }
-            posix.close(@intCast(fd));
+            compat.closeFd(@intCast(fd));
         }
     }
 
@@ -454,27 +468,27 @@ pub const Pty = struct {
     }
 
     pub fn write(self: Pty, data: []const u8) !usize {
-        return posix.write(self.master_fd, data);
+        return compat.writeFd(self.master_fd, data);
     }
 
     pub fn pollStatus(self: *Pty) ?u32 {
         if (self.child_reaped) return 0;
         if (self.external_process) return null;
-        const result = posix.waitpid(self.child_pid, posix.W.NOHANG);
+        const result = compat.waitpid(self.child_pid, posix.W.NOHANG);
         if (result.pid == 0) return null;
         self.child_reaped = true;
         return result.status;
     }
 
     pub fn close(self: *Pty) void {
-        _ = posix.close(self.master_fd);
+        compat.closeFd(self.master_fd);
 
         if (self.external_process) {
             return;
         }
 
         if (!self.child_reaped) {
-            const result = posix.waitpid(self.child_pid, posix.W.NOHANG);
+            const result = compat.waitpid(self.child_pid, posix.W.NOHANG);
             if (result.pid != 0) {
                 self.child_reaped = true;
                 return;
@@ -482,8 +496,8 @@ pub const Pty = struct {
 
             _ = std.c.kill(self.child_pid, std.c.SIG.HUP);
 
-            std.Thread.sleep(10 * std.time.ns_per_ms);
-            const result2 = posix.waitpid(self.child_pid, posix.W.NOHANG);
+            compat.sleepNs(10 * std.time.ns_per_ms);
+            const result2 = compat.waitpid(self.child_pid, posix.W.NOHANG);
             if (result2.pid != 0) {
                 self.child_reaped = true;
                 return;
@@ -491,17 +505,17 @@ pub const Pty = struct {
 
             _ = std.c.kill(self.child_pid, std.c.SIG.KILL);
 
-            const kill_deadline_ms: i64 = std.time.milliTimestamp() + 250;
+            const kill_deadline_ms: i64 = compat.milliTimestamp() + 250;
             while (true) {
-                const r = posix.waitpid(self.child_pid, posix.W.NOHANG);
+                const r = compat.waitpid(self.child_pid, posix.W.NOHANG);
                 if (r.pid != 0) {
                     self.child_reaped = true;
                     return;
                 }
-                if (std.time.milliTimestamp() >= kill_deadline_ms) {
+                if (compat.milliTimestamp() >= kill_deadline_ms) {
                     return;
                 }
-                std.Thread.sleep(10 * std.time.ns_per_ms);
+                compat.sleepNs(10 * std.time.ns_per_ms);
             }
         }
     }
@@ -518,20 +532,20 @@ pub const Pty = struct {
     /// A zero cell size means "not known", and leaves the pixel fields zero
     /// rather than reporting a made-up geometry.
     pub fn setSize(self: Pty, cols: u16, rows: u16, cell_w: u16, cell_h: u16) !void {
-        var ws: c.winsize = .{
+        var ws: Winsize = .{
             .ws_col = cols,
             .ws_row = rows,
             .ws_xpixel = if (cell_w == 0) 0 else cols *| cell_w,
             .ws_ypixel = if (cell_h == 0) 0 else rows *| cell_h,
         };
-        if (c.ioctl(self.master_fd, c.TIOCSWINSZ, &ws) != 0) {
+        if (ioctl(self.master_fd, linux.T.IOCSWINSZ, &ws) != 0) {
             return error.SetSizeFailed;
         }
     }
 
     pub fn getSize(self: Pty) !struct { cols: u16, rows: u16 } {
-        var ws: c.winsize = undefined;
-        if (c.ioctl(self.master_fd, c.TIOCGWINSZ, &ws) != 0) {
+        var ws: Winsize = undefined;
+        if (ioctl(self.master_fd, linux.T.IOCGWINSZ, &ws) != 0) {
             return error.GetSizeFailed;
         }
         return .{ .cols = ws.ws_col, .rows = ws.ws_row };
@@ -544,8 +558,8 @@ pub const TermSize = struct {
     rows: u16,
 
     pub fn fromStdout() TermSize {
-        var ws: c.winsize = undefined;
-        if (c.ioctl(posix.STDOUT_FILENO, c.TIOCGWINSZ, &ws) == 0) {
+        var ws: Winsize = undefined;
+        if (ioctl(posix.STDOUT_FILENO, linux.T.IOCGWINSZ, &ws) == 0) {
             return .{
                 .cols = if (ws.ws_col > 0) ws.ws_col else 80,
                 .rows = if (ws.ws_row > 0) ws.ws_row else 24,

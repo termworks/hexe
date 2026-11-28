@@ -136,7 +136,7 @@ pub fn drawRenderState(
     vt: *core.VT,
     host_colors: ?*HostColors,
     vx: *vaxis.Vaxis,
-    stdout: std.fs.File,
+    stdout: std.Io.File,
     /// Rectangles that will be drawn OVER this window later in the frame, in
     /// screen cells. Images are trimmed to what they leave visible.
     occluders: []const Rect,
@@ -193,7 +193,7 @@ pub fn drawRenderState(
     }
 
     drawKittyPinPlacements(win, vt, vx.caps.kitty_graphics, occluders);
-    drawKittyVirtualPlacements(win, vt, row_pins, available_rows, vx.caps.kitty_graphics, occluders);
+    drawKittyVirtualPlacements(win, state, vt, vx.caps.kitty_graphics, occluders);
 }
 
 /// One row being drawn, and everything a cell of it needs.
@@ -473,7 +473,7 @@ fn expandGrey(arena: std.mem.Allocator, format: ImageFormat, data: []const u8) ?
     return out;
 }
 
-fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.fs.File, arena: std.mem.Allocator) void {
+fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.Io.File, arena: std.mem.Allocator) void {
     const Storage = @TypeOf(vt.terminal.screens.active.kitty_images);
     if (comptime !@hasField(Storage, "images")) return;
 
@@ -482,7 +482,7 @@ fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.fs.File, arena: s
     const storage = &vt.terminal.screens.active.kitty_images;
 
     var tty_buf: [4096]u8 = undefined;
-    var writer = stdout.writer(&tty_buf);
+    var writer = stdout.writerStreaming(core.compat.io(), &tty_buf);
 
     var stale: std.ArrayList(u32) = .empty;
     defer stale.deinit(arena);
@@ -507,6 +507,7 @@ fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.fs.File, arena: s
     while (it.next()) |entry| {
         const ghost_id = entry.key_ptr.*;
         const img = entry.value_ptr.*;
+        const img_bytes = img.renderData().bytes() orelse continue;
         const fmt = imageFormatToVaxis(img.format) orelse continue;
         // Keyed on ghostty's format, not the vaxis one: two of ghostty's map
         // onto the same wire format, and the cache must still tell them apart.
@@ -522,17 +523,17 @@ fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.fs.File, arena: s
         // conclusive without touching the pixels. A retransmit reallocates and
         // falls through to the hash, which still suppresses a pointless
         // re-upload when the new buffer holds identical bytes.
-        const data_ptr = @intFromPtr(img.data.ptr);
+        const data_ptr = @intFromPtr(img_bytes.ptr);
         var data_hash: u64 = 0;
         var hashed = false;
         if (vt.kitty_image_cache.get(ghost_id)) |cached| {
             const shape_match = cached.width == img.width and
                 cached.height == img.height and
-                cached.data_len == img.data.len and
+                cached.data_len == img_bytes.len and
                 cached.format_tag == fmt_tag;
             if (shape_match and cached.data_ptr == data_ptr) continue;
             if (shape_match) {
-                data_hash = std.hash.Wyhash.hash(0, img.data);
+                data_hash = std.hash.Wyhash.hash(0, img_bytes);
                 hashed = true;
                 if (cached.data_hash == data_hash) continue;
             }
@@ -540,13 +541,13 @@ fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.fs.File, arena: s
             vx.freeImage(&writer.interface, cached.vaxis_id);
             _ = vt.kitty_image_cache.remove(ghost_id);
         }
-        if (!hashed) data_hash = std.hash.Wyhash.hash(0, img.data);
+        if (!hashed) data_hash = std.hash.Wyhash.hash(0, img_bytes);
 
         const w: u16 = @intCast(@min(img.width, std.math.maxInt(u16)));
         const h: u16 = @intCast(@min(img.height, std.math.maxInt(u16)));
         if (w == 0 or h == 0) continue;
 
-        const payload = expandGrey(arena, img.format, img.data) orelse continue;
+        const payload = expandGrey(arena, img.format, img_bytes) orelse continue;
         const enc_size = std.base64.standard.Encoder.calcSize(payload.len);
         const enc_buf = arena.alloc(u8, enc_size) catch |err| {
             core.logging.logError("terminal", "failed to allocate Kitty image transfer buffer", err);
@@ -562,7 +563,7 @@ fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.fs.File, arena: s
             .vaxis_id = vimg.id,
             .width = img.width,
             .height = img.height,
-            .data_len = img.data.len,
+            .data_len = img_bytes.len,
             .data_hash = data_hash,
             .data_ptr = data_ptr,
             .format_tag = fmt_tag,
@@ -574,67 +575,54 @@ fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.fs.File, arena: s
 
 fn drawKittyVirtualPlacements(
     win: vaxis.Window,
+    state: *const RenderState,
     vt: *core.VT,
-    row_pins: []const ghostty.PageList.Pin,
-    available_rows: usize,
     graphics: bool,
     occluders: []const Rect,
 ) void {
-    if (comptime !@hasDecl(ghostty.kitty.graphics, "unicode")) return;
     const Storage = @TypeOf(vt.terminal.screens.active.kitty_images);
     if (comptime !@hasDecl(Storage, "imageById")) return;
 
-    if (available_rows == 0) return;
-
-    const top = row_pins[0];
-    const bottom = row_pins[available_rows - 1];
     const storage = &vt.terminal.screens.active.kitty_images;
-    const cell_w: u32 = if (vt.terminal.cols == 0) 1 else @max(1, vt.terminal.width_px / vt.terminal.cols);
-    const cell_h: u32 = if (vt.terminal.rows == 0) 1 else @max(1, vt.terminal.height_px / vt.terminal.rows);
 
-    var it = ghostty.kitty.graphics.unicode.placementIterator(top, bottom);
+    var it = state.imagePlacementIterator();
     while (it.next()) |placement| {
-        const image = storage.imageById(placement.image_id) orelse continue;
-        const rp = placement.renderPlacement(storage, &image, cell_w, cell_h) catch |err| {
-            core.logging.logError("terminal", "failed to render Kitty image placement", err);
-            continue;
-        };
+        if (placement.protocol.kitty.kind != .virtual) continue;
+        if (placement.x < 0 or placement.y < 0) continue;
 
-        const p = vt.terminal.screens.active.pages.pointFromPin(.viewport, placement.pin) orelse continue;
-        const vp = p.viewport;
-
-        const col: u16 = @intCast(vp.x);
-        const row: u16 = @intCast(vp.y);
+        const col: u16 = @intCast(@min(placement.x, std.math.maxInt(u16)));
+        const row: u16 = @intCast(@min(placement.y, std.math.maxInt(u16)));
         if (col >= win.width or row >= win.height) continue;
 
-        const size_rows: u16 = @intCast(@min(placement.height, std.math.maxInt(u16)));
-        const size_cols: u16 = @intCast(@min(placement.width, std.math.maxInt(u16)));
+        const size_rows: u16 = @intCast(@min(placement.rows, std.math.maxInt(u16)));
+        const size_cols: u16 = @intCast(@min(placement.cols, std.math.maxInt(u16)));
         if (size_rows == 0 or size_cols == 0) continue;
 
         if (!graphics) {
+            const image = storage.imageById(placement.image_id) orelse continue;
             const src = image_fallback.Source.from(image) orelse continue;
             image_fallback.paint(win, src, .{
                 .col = col,
                 .row = row,
                 .cols = size_cols,
                 .rows = size_rows,
-                .src_x = rp.source_x,
-                .src_y = rp.source_y,
-                .src_w = rp.source_width,
-                .src_h = rp.source_height,
+                .src_x = placement.source_x,
+                .src_y = placement.source_y,
+                .src_w = placement.source_width,
+                .src_h = placement.source_height,
             });
             continue;
         }
 
         const cached = vt.kitty_image_cache.get(placement.image_id) orelse continue;
         const vis = visibleFor(win, col, row, size_cols, size_rows, occluders) orelse continue;
-        const clip = clipSource(vis.full, vis.part, rp.source_x, rp.source_y, rp.source_width, rp.source_height);
+        const clip = clipSource(vis.full, vis.part, placement.source_x, placement.source_y, placement.source_width, placement.source_height);
         writeImageCellPreserve(win, vis.col, vis.row, .{
             .img_id = cached.vaxis_id,
             .options = .{
                 .pixel_offset = .{
-                    .x = @intCast(@min(rp.offset_x, std.math.maxInt(u16))),
-                    .y = @intCast(@min(rp.offset_y, std.math.maxInt(u16))),
+                    .x = @intCast(@min(placement.offset_x, std.math.maxInt(u16))),
+                    .y = @intCast(@min(placement.offset_y, std.math.maxInt(u16))),
                 },
                 .size = .{ .rows = vis.part.h, .cols = vis.part.w },
                 .clip_region = .{
@@ -643,7 +631,7 @@ fn drawKittyVirtualPlacements(
                     .width = @intCast(@min(clip.w, std.math.maxInt(u16))),
                     .height = @intCast(@min(clip.h, std.math.maxInt(u16))),
                 },
-                .z_index = -1,
+                .z_index = placement.z,
             },
         });
     }
@@ -660,7 +648,7 @@ fn drawKittyPinPlacements(win: vaxis.Window, vt: *core.VT, graphics: bool, occlu
         const p = kv.value_ptr.*;
         switch (p.location) {
             .pin => {},
-            .virtual => continue,
+            .virtual, .relative => continue,
         }
 
         const image = storage.imageById(kv.key_ptr.image_id) orelse continue;
@@ -785,11 +773,9 @@ fn writeImageCellPreserve(win: vaxis.Window, col: u16, row: u16, placement: vaxi
 /// The OSC 133 zone a row carries a mark for, or null when it carries none.
 fn rowZone(pin: ghostty.PageList.Pin) ?core.palette.Zone {
     return switch (pin.rowAndCell().row.semantic_prompt) {
-        .unknown => null,
+        .none => null,
         .prompt => .prompt,
         .prompt_continuation => .prompt_continuation,
-        .input => .input,
-        .command => .command,
     };
 }
 
@@ -820,7 +806,7 @@ fn convertStyle(
 
     // Foreground. `.none` means the cell named no colour, so it takes the
     // namespace's default when there is one and the terminal's otherwise.
-    switch (gs.fg_color) {
+    switch (gs.fg_color.value()) {
         .none => if (defaults.fg) |c| {
             style.fg = .{ .rgb = .{ c.r, c.g, c.b } };
         },
@@ -829,7 +815,7 @@ fn convertStyle(
     }
 
     // Background
-    switch (gs.bg_color) {
+    switch (gs.bg_color.value()) {
         .none => if (defaults.bg) |c| {
             style.bg = .{ .rgb = .{ c.r, c.g, c.b } };
         },
@@ -843,7 +829,7 @@ fn convertStyle(
     }
 
     // Underline color
-    switch (gs.underline_color) {
+    switch (gs.underline_color.value()) {
         .none => {},
         .palette => {},
         .rgb => |rgb| style.ul = .{ .rgb = .{ rgb.r, rgb.g, rgb.b } },
@@ -866,8 +852,9 @@ fn convertStyle(
         .dashed => .dashed,
     };
 
-    if (gs.fg_mix_percent < core.blend.OPAQUE_PERCENT) {
-        applyForegroundMix(&style, gs.fg_mix_percent, host_colors);
+    const fg_mix = gs.fgMixPercent();
+    if (fg_mix < core.blend.OPAQUE_PERCENT) {
+        applyForegroundMix(&style, fg_mix, host_colors);
     }
 
     return style;
@@ -898,7 +885,7 @@ pub fn benchmarkMixedViewport() !u64 {
     var colors: HostColors = .{};
     colors.palette[1] = .{ .r = 255, .g = 0, .b = 0 };
     colors.background = .{ .r = 0, .g = 0, .b = 0 };
-    var timer = try std.time.Timer.start();
+    var timer = try core.compat.Timer.start();
     for (0..50 * 200) |_| {
         var style: vaxis.Style = .{ .fg = .{ .index = 1 } };
         applyForegroundMix(&style, 30, &colors);
@@ -935,7 +922,7 @@ fn applyDirectColor(style: *vaxis.Style, raw: pagepkg.Cell) void {
         const c = raw.content.color_rgb;
         style.bg = .{ .rgb = .{ c.r, c.g, c.b } };
     } else if (raw.content_tag == .bg_color_palette) {
-        style.bg = .{ .index = raw.content.color_palette };
+        style.bg = .{ .index = raw.content.color_palette.data };
     }
 }
 
@@ -947,12 +934,13 @@ fn resolveCellLink(
 ) vaxis.Cell.Hyperlink {
     if (!raw.hyperlink) return .{};
 
-    const rac = pin.node.data.getRowAndCell(x, pin.y);
+    const page = pin.node.page();
+    const rac = page.getRowAndCell(x, pin.y);
     if (!rac.cell.hyperlink) return .{};
 
-    const id = pin.node.data.lookupHyperlink(rac.cell) orelse return .{};
-    const entry = pin.node.data.hyperlink_set.get(pin.node.data.memory, id);
-    const uri_src = entry.uri.slice(pin.node.data.memory);
+    const id = page.lookupHyperlink(rac.cell) orelse return .{};
+    const entry = page.hyperlink_set.get(page.memory, id);
+    const uri_src = entry.uri.slice(page.memory);
     if (uri_src.len == 0) return .{};
 
     const uri = arena.dupe(u8, uri_src) catch |err| {
@@ -964,7 +952,7 @@ fn resolveCellLink(
     switch (entry.id) {
         .implicit => {},
         .explicit => |id_slice| {
-            const id_src = id_slice.slice(pin.node.data.memory);
+            const id_src = id_slice.slice(page.memory);
             if (id_src.len > 0) {
                 const out = arena.alloc(u8, 3 + id_src.len) catch |err| {
                     core.logging.logError("terminal", "failed to allocate hyperlink id params", err);

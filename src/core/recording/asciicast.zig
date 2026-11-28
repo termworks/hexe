@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("../compat.zig");
 
 pub const AsciicastOptions = struct {
     width: u16,
@@ -8,7 +9,7 @@ pub const AsciicastOptions = struct {
 };
 
 pub const AsciicastWriter = struct {
-    file: std.fs.File,
+    file: std.Io.File,
     start_ms: i64,
     /// stdout is not ours to close, and closing it would take the rest of the
     /// program's output with it.
@@ -23,29 +24,29 @@ pub const AsciicastWriter = struct {
     /// reads asciicast. That is the whole reason this exists: a consumer should
     /// need to know the format, not the producer.
     pub fn init(path: []const u8, opts: AsciicastOptions) !AsciicastWriter {
-        if (std.mem.eql(u8, path, "-")) return initFile(std.fs.File.stdout(), false, opts);
+        if (std.mem.eql(u8, path, "-")) return initFile(std.Io.File.stdout(), false, opts);
 
         if (std.fs.path.dirname(path)) |dir| {
             if (dir.len > 0) {
-                try std.fs.cwd().makePath(dir);
+                try compat.makePath(dir);
             }
         }
 
-        const file = try std.fs.cwd().createFile(path, .{ .truncate = true, .mode = 0o600 });
-        errdefer file.close();
+        const file = try compat.createFile(path, .{ .truncate = true, .permissions = .fromMode(0o600) });
+        errdefer file.close(compat.io());
         return initFile(file, true, opts);
     }
 
-    pub fn initFile(file: std.fs.File, owns: bool, opts: AsciicastOptions) !AsciicastWriter {
+    pub fn initFile(file: std.Io.File, owns: bool, opts: AsciicastOptions) !AsciicastWriter {
         // One fstat at open time rather than a guess per write. A caller can
         // hand us a file, a pipe or a socket, and only the first can be synced.
         const syncable = blk: {
-            const st = std.posix.fstat(file.handle) catch break :blk false;
+            const st = compat.fstat(file.handle) catch break :blk false;
             break :blk std.posix.S.ISREG(st.mode);
         };
         var writer = AsciicastWriter{
             .file = file,
-            .start_ms = std.time.milliTimestamp(),
+            .start_ms = compat.milliTimestamp(),
             .owns_file = owns,
             .syncable = syncable,
         };
@@ -54,7 +55,7 @@ pub const AsciicastWriter = struct {
     }
 
     pub fn deinit(self: *AsciicastWriter) void {
-        if (self.owns_file) self.file.close();
+        if (self.owns_file) self.file.close(compat.io());
         self.* = undefined;
     }
 
@@ -82,90 +83,90 @@ pub const AsciicastWriter = struct {
         // Events are written straight to the fd, so there is nothing buffered
         // here to push; this only asks the kernel to commit a real file.
         if (!self.syncable) return;
-        try self.file.sync();
+        try self.file.sync(compat.io());
     }
 
     fn writeHeader(self: *AsciicastWriter, opts: AsciicastOptions) !void {
-        try self.file.writeAll("{\"version\":2,\"width\":");
+        try compat.fileWriteAll(self.file, "{\"version\":2,\"width\":");
         try writeInt(&self.file, opts.width);
-        try self.file.writeAll(",\"height\":");
+        try compat.fileWriteAll(self.file, ",\"height\":");
         try writeInt(&self.file, opts.height);
-        try self.file.writeAll(",\"timestamp\":");
-        try writeInt(&self.file, std.time.timestamp());
+        try compat.fileWriteAll(self.file, ",\"timestamp\":");
+        try writeInt(&self.file, compat.timestamp());
 
         if (opts.title) |title| {
-            try self.file.writeAll(",\"title\":");
+            try compat.fileWriteAll(self.file, ",\"title\":");
             try writeJsonStringEscaped(&self.file, title);
         }
 
         if (opts.command) |command| {
-            try self.file.writeAll(",\"command\":");
+            try compat.fileWriteAll(self.file, ",\"command\":");
             try writeJsonStringEscaped(&self.file, command);
         }
 
-        try self.file.writeAll("}\n");
+        try compat.fileWriteAll(self.file, "}\n");
     }
 
     fn writeEvent(self: *AsciicastWriter, kind: u8, bytes: []const u8) !void {
-        const elapsed_ms = std.time.milliTimestamp() - self.start_ms;
+        const elapsed_ms = compat.milliTimestamp() - self.start_ms;
         const elapsed_s: f64 = @as(f64, @floatFromInt(elapsed_ms)) / 1000.0;
 
-        try self.file.writeAll("[");
+        try compat.fileWriteAll(self.file, "[");
         try writeFloat3(&self.file, elapsed_s);
-        try self.file.writeAll(",\"");
-        _ = try self.file.write(&[_]u8{kind});
-        try self.file.writeAll("\",");
+        try compat.fileWriteAll(self.file, ",\"");
+        try compat.fileWriteAll(self.file, &[_]u8{kind});
+        try compat.fileWriteAll(self.file, "\",");
         try writeJsonStringEscaped(&self.file, bytes);
-        try self.file.writeAll("]\n");
+        try compat.fileWriteAll(self.file, "]\n");
     }
 };
 
-fn writeJsonStringEscaped(file: *std.fs.File, input: []const u8) !void {
-    _ = try file.write(&[_]u8{'"'});
+fn writeJsonStringEscaped(file: *std.Io.File, input: []const u8) !void {
+    try compat.fileWriteAll(file.*, &[_]u8{'"'});
     for (input) |ch| {
         switch (ch) {
-            '"' => try file.writeAll("\\\""),
-            '\\' => try file.writeAll("\\\\"),
-            '\n' => try file.writeAll("\\n"),
-            '\r' => try file.writeAll("\\r"),
-            '\t' => try file.writeAll("\\t"),
-            0x08 => try file.writeAll("\\b"),
-            0x0c => try file.writeAll("\\f"),
+            '"' => try compat.fileWriteAll(file.*, "\\\""),
+            '\\' => try compat.fileWriteAll(file.*, "\\\\"),
+            '\n' => try compat.fileWriteAll(file.*, "\\n"),
+            '\r' => try compat.fileWriteAll(file.*, "\\r"),
+            '\t' => try compat.fileWriteAll(file.*, "\\t"),
+            0x08 => try compat.fileWriteAll(file.*, "\\b"),
+            0x0c => try compat.fileWriteAll(file.*, "\\f"),
             else => {
                 if (ch < 0x20) {
                     var esc_buf: [6]u8 = undefined;
                     const esc = try std.fmt.bufPrint(&esc_buf, "\\u00{x:0>2}", .{ch});
-                    try file.writeAll(esc);
+                    try compat.fileWriteAll(file.*, esc);
                 } else {
-                    _ = try file.write(&[_]u8{ch});
+                    try compat.fileWriteAll(file.*, &[_]u8{ch});
                 }
             },
         }
     }
-    _ = try file.write(&[_]u8{'"'});
+    try compat.fileWriteAll(file.*, &[_]u8{'"'});
 }
 
-fn writeInt(file: *std.fs.File, value: anytype) !void {
+fn writeInt(file: *std.Io.File, value: anytype) !void {
     var buf: [32]u8 = undefined;
     const s = try std.fmt.bufPrint(&buf, "{d}", .{value});
-    try file.writeAll(s);
+    try compat.fileWriteAll(file.*, s);
 }
 
-fn writeFloat3(file: *std.fs.File, value: f64) !void {
+fn writeFloat3(file: *std.Io.File, value: f64) !void {
     var buf: [32]u8 = undefined;
     const s = try std.fmt.bufPrint(&buf, "{d:.3}", .{value});
-    try file.writeAll(s);
+    try compat.fileWriteAll(file.*, s);
 }
 
 fn tempCastPath(allocator: std.mem.Allocator, suffix: []const u8) ![]u8 {
-    return std.fmt.allocPrint(allocator, "/tmp/hexe-asciicast-test-{d}-{s}.cast", .{ std.time.nanoTimestamp(), suffix });
+    return std.fmt.allocPrint(allocator, "/tmp/hexe-asciicast-test-{d}-{s}.cast", .{ compat.nanoTimestamp(), suffix });
 }
 
 test "asciicast writes header and both event kinds" {
     const allocator = std.testing.allocator;
     const path = try tempCastPath(allocator, "events");
     defer allocator.free(path);
-    defer std.fs.cwd().deleteFile(path) catch {};
+    defer compat.deleteFile(path) catch {};
 
     var writer = try AsciicastWriter.init(path, .{
         .width = 120,
@@ -179,7 +180,7 @@ test "asciicast writes header and both event kinds" {
     try writer.writeInput("ls\t-a\r\n");
     try writer.flush();
 
-    const content = try std.fs.cwd().readFileAlloc(allocator, path, 64 * 1024);
+    const content = try compat.readFileAlloc(allocator, path, 64 * 1024);
     defer allocator.free(content);
 
     try std.testing.expect(std.mem.indexOf(u8, content, "\"version\":2") != null);
@@ -195,7 +196,7 @@ test "asciicast escapes quotes backslashes and control chars" {
     const allocator = std.testing.allocator;
     const path = try tempCastPath(allocator, "escape");
     defer allocator.free(path);
-    defer std.fs.cwd().deleteFile(path) catch {};
+    defer compat.deleteFile(path) catch {};
 
     var writer = try AsciicastWriter.init(path, .{ .width = 80, .height = 24 });
     defer writer.deinit();
@@ -204,7 +205,7 @@ test "asciicast escapes quotes backslashes and control chars" {
     try writer.writeOutput(payload);
     try writer.flush();
 
-    const content = try std.fs.cwd().readFileAlloc(allocator, path, 64 * 1024);
+    const content = try compat.readFileAlloc(allocator, path, 64 * 1024);
     defer allocator.free(content);
 
     try std.testing.expect(std.mem.indexOf(u8, content, "\\\"\\\\\\u0001\\n") != null);
@@ -214,7 +215,7 @@ test "asciicast skips empty input and output events" {
     const allocator = std.testing.allocator;
     const path = try tempCastPath(allocator, "empty");
     defer allocator.free(path);
-    defer std.fs.cwd().deleteFile(path) catch {};
+    defer compat.deleteFile(path) catch {};
 
     var writer = try AsciicastWriter.init(path, .{ .width = 80, .height = 24 });
     defer writer.deinit();
@@ -223,7 +224,7 @@ test "asciicast skips empty input and output events" {
     try writer.writeInput("");
     try writer.flush();
 
-    const content = try std.fs.cwd().readFileAlloc(allocator, path, 64 * 1024);
+    const content = try compat.readFileAlloc(allocator, path, 64 * 1024);
     defer allocator.free(content);
 
     var lines = std.mem.tokenizeScalar(u8, content, '\n');

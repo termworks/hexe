@@ -75,7 +75,7 @@ fn rollShiny(state: *State) bool {
     const chance = state.pop_config.widgets.pokemon.shiny_chance;
     if (chance <= 0) return false;
     if (chance >= 1) return true;
-    return std.crypto.random.float(f32) < chance;
+    return core.compat.random().float(f32) < chance;
 }
 
 pub fn dispatchAction(state: *State, action: BindAction) bool {
@@ -150,7 +150,7 @@ pub fn dispatchAction(state: *State, action: BindAction) bool {
             // Fallback to the terminal process CWD if pane CWD is unavailable.
             var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
             if (cwd == null) {
-                cwd = std.posix.getcwd(&cwd_buf) catch |err| blk: {
+                cwd = core.compat.getcwd(&cwd_buf) catch |err| blk: {
                     core.logging.logError("terminal", "split_h: failed to get fallback cwd", err);
                     break :blk null;
                 };
@@ -189,7 +189,7 @@ pub fn dispatchAction(state: *State, action: BindAction) bool {
             // Fallback to the terminal process CWD if pane CWD is unavailable.
             var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
             if (cwd == null) {
-                cwd = std.posix.getcwd(&cwd_buf) catch |err| blk: {
+                cwd = core.compat.getcwd(&cwd_buf) catch |err| blk: {
                     core.logging.logError("terminal", "split_v: failed to get fallback cwd", err);
                     break :blk null;
                 };
@@ -495,9 +495,9 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
                 return true;
             }
 
-            const stdout = std.fs.File.stdout();
+            const stdout = std.Io.File.stdout();
             var io_buf: [256]u8 = undefined;
-            var writer = stdout.writer(&io_buf);
+            var writer = stdout.writerStreaming(core.compat.io(), &io_buf);
             state.renderer.vx.copyToSystemClipboard(&writer.interface, bytes, state.allocator) catch {
                 state.notifications.showFor("Clipboard copy failed", 1200);
                 state.needs_render = true;
@@ -509,9 +509,9 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
             return true;
         },
         .clipboard_request => {
-            const stdout = std.fs.File.stdout();
+            const stdout = std.Io.File.stdout();
             var buf: [256]u8 = undefined;
-            var writer = stdout.writer(&buf);
+            var writer = stdout.writerStreaming(core.compat.io(), &buf);
             state.renderer.vx.requestSystemClipboard(&writer.interface) catch {
                 state.notifications.showFor("Clipboard request failed", 1200);
                 state.needs_render = true;
@@ -522,9 +522,9 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
             return true;
         },
         .system_notify => {
-            const stdout = std.fs.File.stdout();
+            const stdout = std.Io.File.stdout();
             var io_buf: [512]u8 = undefined;
-            var writer = stdout.writer(&io_buf);
+            var writer = stdout.writerStreaming(core.compat.io(), &io_buf);
 
             const body = if (state.view.tab_views.items.len > 0 and state.activeTabIndex() < state.view.tab_views.items.len)
                 (state.runtime.tabName(state.activeTabIndex()) orelse "tab")
@@ -603,9 +603,9 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
             } orelse return true;
             defer state.allocator.free(output);
 
-            const stdout = std.fs.File.stdout();
+            const stdout = std.Io.File.stdout();
             var writer_buf: [256]u8 = undefined;
-            var writer = stdout.writer(&writer_buf);
+            var writer = stdout.writerStreaming(core.compat.io(), &writer_buf);
             state.renderer.vx.copyToSystemClipboard(&writer.interface, output, state.allocator) catch {
                 state.notifications.showFor("Clipboard copy failed", 1200);
                 state.needs_render = true;

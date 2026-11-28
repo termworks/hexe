@@ -25,11 +25,17 @@ fn initAsciiLut() [128]u8 {
 
 pub const Renderer = struct {
     allocator: std.mem.Allocator,
+    env_map: *std.process.Environ.Map,
     vx: vaxis.Vaxis,
     frame_arena: std.heap.ArenaAllocator,
 
     pub fn init(allocator: std.mem.Allocator, width: u16, height: u16) !Renderer {
-        var vx = try vaxis.Vaxis.init(allocator, .{
+        const env_map = try allocator.create(std.process.Environ.Map);
+        errdefer allocator.destroy(env_map);
+        env_map.* = core.compat.getEnvMap(allocator) catch std.process.Environ.Map.init(allocator);
+        errdefer env_map.deinit();
+
+        var vx = try vaxis.Vaxis.init(core.compat.io(), allocator, env_map, .{
             .kitty_keyboard_flags = .{
                 .disambiguate = true,
                 .report_events = true,
@@ -39,10 +45,15 @@ pub const Renderer = struct {
             },
             .system_clipboard_allocator = allocator,
         });
+        errdefer {
+            vx.screen.deinit(allocator);
+            vx.screen_last.deinit(allocator);
+        }
         try render_vx.initVaxisForSize(allocator, &vx, width, height);
 
         return .{
             .allocator = allocator,
+            .env_map = env_map,
             .vx = vx,
             .frame_arena = .init(allocator),
         };
@@ -52,6 +63,8 @@ pub const Renderer = struct {
         self.frame_arena.deinit();
         self.vx.screen.deinit(self.allocator);
         self.vx.screen_last.deinit(self.allocator);
+        self.env_map.deinit();
+        self.allocator.destroy(self.env_map);
     }
 
     pub fn resize(self: *Renderer, width: u16, height: u16) !void {

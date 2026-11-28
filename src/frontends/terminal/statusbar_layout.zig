@@ -18,7 +18,7 @@ pub const Slot = struct {
 };
 
 pub const Placement = struct {
-    slots: [3]Slot = .{Slot{}} ** 3,
+    slots: [3]Slot = @splat(Slot{}),
 
     pub fn get(self: Placement, zone: Zone) Slot {
         return self.slots[@intFromEnum(zone)];

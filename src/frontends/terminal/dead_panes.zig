@@ -287,7 +287,7 @@ pub fn cleanupDeadSplits(state: *State, dead_splits: *std.ArrayList([32]u8)) voi
         } else {
             // If the shell asked permission to exit and we confirmed,
             // don't ask again when it actually dies.
-            const now_ms = std.time.milliTimestamp();
+            const now_ms = core.compat.milliTimestamp();
             if (state.exit_intent_deadline_ms > now_ms) {
                 state.exit_intent_deadline_ms = 0;
                 state.running = false;

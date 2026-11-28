@@ -109,7 +109,7 @@ fn liveState(lua: *Lua) ?*State {
     _ = lua.getField(zlua.registry_index, LIVE_STATE_KEY);
     defer lua.pop(1);
     if (lua.typeOf(-1) != .light_userdata) return null;
-    const ptr = lua.toPointer(-1) catch return null;
+    const ptr = lua.toPointer(-1) orelse return null;
     return @ptrFromInt(@intFromPtr(ptr));
 }
 
@@ -226,7 +226,7 @@ pub fn pushPaneTable(lua: *Lua, state: *State, pane: *Pane, pane_index: usize) v
         });
         setOptInt(lua, "created_at", if (proc.created_at != 0) proc.created_at else null);
         setOptInt(lua, "age_ms", if (proc.created_at != 0)
-            @max(std.time.milliTimestamp() - proc.created_at * 1000, 0)
+            @max(core.compat.milliTimestamp() - proc.created_at * 1000, 0)
         else
             null);
         setOptStr(lua, "process", proc.name);
@@ -274,7 +274,7 @@ pub fn pushPaneTable(lua: *Lua, state: *State, pane: *Pane, pane_index: usize) v
     setBool(lua, "attention", pane.status_state.needsAttentionNow(focused));
     setOptInt(lua, "last_output_ms", if (pane.last_output_ms != 0) pane.last_output_ms else null);
     setOptInt(lua, "idle_ms", if (pane.last_output_ms != 0)
-        @max(std.time.milliTimestamp() - pane.last_output_ms, 0)
+        @max(core.compat.milliTimestamp() - pane.last_output_ms, 0)
     else
         null);
 
@@ -296,7 +296,7 @@ pub fn pushPaneTable(lua: *Lua, state: *State, pane: *Pane, pane_index: usize) v
                 if (fs.visible and pt < state.view.tab_views.items.len) {
                     n += 1;
                     lua.pushInteger(@as(i64, @intCast(pt)) + 1);
-                    lua.rawSetIndex(-2, n);
+                    lua.setIndexRaw(-2, n);
                 }
             } else {
                 var t: usize = 0;
@@ -304,7 +304,7 @@ pub fn pushPaneTable(lua: *Lua, state: *State, pane: *Pane, pane_index: usize) v
                     if ((fs.tab_visible & (@as(u64, 1) << @intCast(t))) != 0) {
                         n += 1;
                         lua.pushInteger(@as(i64, @intCast(t)) + 1);
-                        lua.rawSetIndex(-2, n);
+                        lua.setIndexRaw(-2, n);
                     }
                 }
             }
@@ -611,7 +611,7 @@ const Collector = struct {
         }
         self.out += 1;
         pushPaneTable(self.lua, self.state, pane, index);
-        self.lua.rawSetIndex(-2, self.out);
+        self.lua.setIndexRaw(-2, self.out);
     }
 };
 
@@ -694,7 +694,7 @@ fn hexe_tabs(lstate: ?*LuaState) callconv(.c) c_int {
         } else {
             setOptStr(lua, "focused_uuid", null);
         }
-        lua.rawSetIndex(-2, @intCast(i + 1));
+        lua.setIndexRaw(-2, @intCast(i + 1));
     }
     return 1;
 }
@@ -854,14 +854,7 @@ fn hexe_env(lstate: ?*LuaState) callconv(.c) c_int {
         lua.pushNil();
         return 1;
     };
-    var buf: [256]u8 = undefined;
-    if (name.len >= buf.len) {
-        lua.pushNil();
-        return 1;
-    }
-    @memcpy(buf[0..name.len], name);
-    buf[name.len] = 0;
-    const value = std.posix.getenv(buf[0..name.len :0]) orelse {
+    const value = core.compat.getenv(name) orelse {
         lua.pushNil();
         return 1;
     };
@@ -980,7 +973,7 @@ fn hexe_draw(lstate: ?*LuaState) callconv(.c) c_int {
     }
 
     const ttl = optU16(lua, 2, "ttl_ms", 0);
-    const expires_at: i64 = if (ttl == 0) 0 else std.time.milliTimestamp() + @as(i64, ttl);
+    const expires_at: i64 = if (ttl == 0) 0 else core.compat.milliTimestamp() + @as(i64, ttl);
 
     // The caller's bytes. A drawing renders nothing itself and asks nothing to
     // render for it: whoever wants a painter runs one and sends what it draws.
@@ -1262,7 +1255,7 @@ fn hexe_attention(lstate: ?*LuaState) callconv(.c) c_int {
         setBool(lua, "is_float", item.is_float);
         setOptInt(lua, "tab", if (item.tab_idx) |t| @intCast(t + 1) else null);
         setOptInt(lua, "updated_at_ms", if (item.updated_at_ms != 0) item.updated_at_ms else null);
-        lua.rawSetIndex(-2, @intCast(i + 1));
+        lua.setIndexRaw(-2, @intCast(i + 1));
     }
     return 1;
 }
@@ -1717,7 +1710,7 @@ fn hexe_capture(lstate: ?*LuaState) callconv(.c) c_int {
     }
 
     const c = &state.capture;
-    const live = c.active(std.time.milliTimestamp());
+    const live = c.active(core.compat.milliTimestamp());
     lua.createTable(0, 3);
     setBool(lua, "capturing", live);
     if (live and c.pane != null) {
@@ -1994,7 +1987,7 @@ fn hexe_config(lstate: ?*LuaState) callconv(.c) c_int {
         setBool(lua, "exclusive", f.attributes.exclusive);
         setBool(lua, "isolated", f.attributes.isolated);
         setBool(lua, "destroy", f.attributes.destroy);
-        lua.rawSetIndex(-2, @intCast(i + 1));
+        lua.setIndexRaw(-2, @intCast(i + 1));
     }
     lua.setField(-2, "floats");
 
@@ -2271,7 +2264,7 @@ fn hexe_verbs(lstate: ?*LuaState) callconv(.c) c_int {
             setStr(lua, "name", std.mem.span(e.name.ptr));
             setStr(lua, "about", e.about);
             setStr(lua, "access", needs.name());
-            lua.rawSetIndex(-2, n);
+            lua.setIndexRaw(-2, n);
         }
     }
     return 1;
@@ -2393,10 +2386,7 @@ const API_TABLE_KEY = "_hexe_live_api";
 /// building — with no error, because the call still succeeded and just returned
 /// something else.
 pub fn install(rt: *LuaRuntime) void {
-    _ = rt.lua.getGlobal("hexe") catch {
-        log.warn("hexe global missing; live query API not installed", .{});
-        return;
-    };
+    _ = rt.lua.getGlobal("hexe");
     if (rt.lua.typeOf(-1) != .table) {
         rt.lua.pop(1);
         log.warn("hexe global is not a table; live query API not installed", .{});

@@ -81,7 +81,7 @@ fn sendImageResponses(self: *Pane) void {
 /// UTF-8 stream, which is why the VT parser does not honour them either.
 pub fn feedOutput(self: *Pane, data: []const u8) void {
     if (data.len > 0 and !self.backlog_replaying) {
-        self.last_output_ms = std.time.milliTimestamp();
+        self.last_output_ms = core.compat.milliTimestamp();
     }
     const ESC: u8 = 0x1b;
 
@@ -238,8 +238,7 @@ fn handleCsiQueryFinal(self: *Pane, final: u8, params: []const u8) void {
     n += 1;
 
     self.csi_expected_responses +|= 1;
-    const stdout = std.fs.File.stdout();
-    stdout.writeAll(seq_buf[0..n]) catch |err| {
+    core.compat.stdoutWriteAll(seq_buf[0..n]) catch |err| {
         core.logging.logError("terminal", "forward CSI query to terminal stdout", err);
     };
 }
@@ -448,8 +447,7 @@ fn finishOsc(self: *Pane) void {
         self.osc_expected_responses +|= 1;
     }
     if (hostColorInvalidation(self.osc_buf.items, code)) |invalidation| self.host_color_invalidation.merge(invalidation);
-    const stdout = std.fs.File.stdout();
-    stdout.writeAll(self.osc_buf.items) catch |err| {
+    core.compat.stdoutWriteAll(self.osc_buf.items) catch |err| {
         core.logging.logError("terminal", "forward OSC sequence to terminal stdout", err);
     };
 }
@@ -509,7 +507,7 @@ fn consumeStretchOsc(self: *Pane, seq: []const u8) void {
 /// OSC 1333 — per-pane lifecycle status (`idle`, `working`, `blocked`, `done`).
 fn consumeStatusOsc(self: *Pane, seq: []const u8) void {
     const params = oscParams(seq) orelse return;
-    switch (self.status_state.applyOsc(params, self.focused, std.time.milliTimestamp())) {
+    switch (self.status_state.applyOsc(params, self.focused, core.compat.milliTimestamp())) {
         .ignore => {},
         .have => writeResponse(self, "\x1b]1333;have;1\x1b\\", "OSC 1333 capability response write failed"),
         .changed => {
@@ -541,7 +539,7 @@ fn oscParams(seq: []const u8) ?[]const u8 {
 }
 
 fn consumeOsc(self: *Pane, seq: []const u8) void {
-    switch (self.osc_consumer.consume(seq, std.time.milliTimestamp())) {
+    switch (self.osc_consumer.consume(seq, core.compat.milliTimestamp())) {
         .ignore => {},
         .notification => |notification| {
             if (self.osc_notifications.items.len >= 16) return;
@@ -778,11 +776,9 @@ fn readTestExact(fd: std.posix.fd_t, buffer: []u8) !void {
 }
 
 test "Kitty replies return to the pane across every query split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -809,11 +805,9 @@ test "Kitty replies return to the pane across every query split" {
 }
 
 test "DECRQM replies return to the pane across every query split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -837,11 +831,9 @@ test "DECRQM replies return to the pane across every query split" {
 }
 
 test "DSR replies use pane-local coordinates across every query split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 31, 12, 80, 24, 7, fds[0], @splat('0'));
@@ -867,11 +859,9 @@ test "DSR replies use pane-local coordinates across every query split" {
 }
 
 test "local replies preserve byte ordering within one output frame" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -898,11 +888,9 @@ test "local replies preserve byte ordering within one output frame" {
 }
 
 test "XTVERSION replies return to the pane across every query split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -925,11 +913,9 @@ test "XTVERSION replies return to the pane across every query split" {
 }
 
 test "consumed OSC notifications and progress survive every split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -957,11 +943,9 @@ test "consumed OSC notifications and progress survive every split" {
 }
 
 test "OSC 99 capability replies return to the pane across every split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -980,11 +964,9 @@ test "OSC 99 capability replies return to the pane across every split" {
 }
 
 test "OSC 1331 scopes survive every split and both terminators" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -998,18 +980,16 @@ test "OSC 1331 scopes survive every split and both terminators" {
         pane.feedPodOutput(sequence[0..split]);
         pane.feedPodOutput(sequence[split..]);
         try std.testing.expectEqual(@as(u8, 30), pane.vt.cursorBlendPercent());
-        try std.testing.expectEqual(@as(u8, 30), pane.vt.terminal.screens.active.cursor.style.fg_mix_percent);
+        try std.testing.expectEqual(@as(u8, 30), pane.vt.terminal.screens.active.cursor.style.fgMixPercent());
         pane.feedPodOutput("\x1b]1331;end\x07");
         try std.testing.expectEqual(@as(u8, 100), pane.vt.cursorBlendPercent());
     }
 }
 
 test "OSC 1331 ask replies exactly once" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -1030,11 +1010,9 @@ test "OSC 1331 ask replies exactly once" {
 }
 
 test "OSC 1331 refresh is queued across every split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -1053,11 +1031,9 @@ test "OSC 1331 refresh is queued across every split" {
 }
 
 test "OSC 1333 pane status updates and capability replies survive every split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));

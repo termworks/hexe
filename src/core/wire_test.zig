@@ -7,6 +7,7 @@ const std = @import("std");
 const posix = std.posix;
 const testing = std.testing;
 const core = @import("core");
+const compat = core.compat;
 const wire = core.wire;
 
 /// Create a connected blocking SOCK_STREAM pair. Caller closes both fds.
@@ -21,8 +22,8 @@ const setNonBlocking = core.ipc.setNonBlocking;
 
 test "wire round-trip: empty payload (ping)" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     try wire.writeControl(pair.a, .ping, &.{});
 
@@ -34,8 +35,8 @@ test "wire round-trip: empty payload (ping)" {
 
 test "wire round-trip: explicit request id" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     try wire.writeControlWithRequestId(pair.a, .ping, 42, &.{});
 
@@ -47,8 +48,8 @@ test "wire round-trip: explicit request id" {
 
 test "wire: server hello validates runtime epoch" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     try wire.sendServerHello(pair.a);
     try wire.readAndValidateServerHello(pair.b);
@@ -56,8 +57,8 @@ test "wire: server hello validates runtime epoch" {
 
 test "wire round-trip: fixed-size struct (PaneUuid)" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var sent: wire.PaneUuid = .{ .uuid = undefined };
     // Deterministic pattern so we can catch endianness or alignment drift.
@@ -75,8 +76,8 @@ test "wire round-trip: fixed-size struct (PaneUuid)" {
 
 test "wire round-trip: structured Disconnect reason" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var sent: wire.Disconnect = .{
         .mode = @intFromEnum(wire.DisconnectMode.shutdown),
@@ -92,19 +93,19 @@ test "wire round-trip: structured Disconnect reason" {
 
     const got = try wire.readStruct(wire.Disconnect, pair.b);
     try testing.expectEqualSlices(u8, std.mem.asBytes(&sent), std.mem.asBytes(&got));
-    try testing.expectEqual(wire.DisconnectReason.user_exit, try std.meta.intToEnum(wire.DisconnectReason, got.reason));
+    try testing.expectEqual(wire.DisconnectReason.user_exit, std.enums.fromInt(wire.DisconnectReason, got.reason).?);
 }
 
 test "wire round-trip: Register carries frontend capability flags" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     const name = "web";
     const root = "/tmp/hexe";
     const trail = "web/tmp/hexe";
     var sent: wire.FrontendRegister = .{
-        .session_id = [_]u8{'s'} ** 32,
+        .session_id = @splat('s'),
         .keepalive = 1,
         .frontend_kind = @intFromEnum(wire.FrontendKind.web),
         .transport_kind = @intFromEnum(wire.FrontendTransportKind.local_ipc),
@@ -133,8 +134,8 @@ test "wire round-trip: Register carries frontend capability flags" {
 
 test "wire round-trip: struct + trailing bytes (notify)" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     const message = "hello from ses";
     var sent: wire.Notify = .{ .msg_len = @intCast(message.len) };
@@ -158,11 +159,11 @@ test "wire round-trip: struct + trailing bytes (notify)" {
 
 test "wire round-trip: struct with interior fields (SessionSyncFloat)" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var sent: wire.SessionSyncFloat = .{
-        .pane_uuid = [_]u8{'a'} ** 32,
+        .pane_uuid = @splat('a'),
         .active_tab = 3,
         .parent_tab = 1,
         .tab_visible = 0xdeadbeefcafebabe,
@@ -196,8 +197,8 @@ test "wire: oversize payload header trips MAX_PAYLOAD_LEN check" {
     // just confirms the constant is wired up and a handler could observe the
     // overflow without integer tricks.
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var forged: wire.ControlHeader = .{
         .msg_type = @intFromEnum(wire.MsgType.ping),
@@ -212,8 +213,8 @@ test "wire: oversize payload header trips MAX_PAYLOAD_LEN check" {
 
 test "wire: timeout-bounded header read rejects partial nonblocking frame" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
     try setNonBlocking(pair.b);
 
     try wire.writeAll(pair.a, &[_]u8{0x01});
@@ -232,8 +233,8 @@ test "wire: protocol version 4 is minimum supported" {
 
 test "wire round-trip: Error payload + trail" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     const msg = "something went wrong";
     var err_payload: wire.Error = .{ .msg_len = @intCast(msg.len) };
@@ -253,8 +254,8 @@ test "wire round-trip: Error payload + trail" {
 
 test "wire round-trip: Detach carries the session id" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var sent: wire.Detach = .{ .session_id = undefined };
     for (&sent.session_id, 0..) |*b, i| b.* = @intCast(i);
@@ -270,8 +271,8 @@ test "wire round-trip: Detach carries the session id" {
 
 test "wire round-trip: Reattach prefix (id_len + trailing session id)" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     const sid = "pikachu-3";
     var sent: wire.Reattach = .{ .id_len = @intCast(sid.len) };
@@ -290,8 +291,8 @@ test "wire round-trip: Reattach prefix (id_len + trailing session id)" {
 
 test "wire round-trip: SessionReattached (snapshot + pane uuids trail)" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     const snapshot = "{\"uuid\":\"snap\"}";
     const pane_count: u16 = 2;
@@ -329,11 +330,11 @@ test "wire round-trip: SessionReattached (snapshot + pane uuids trail)" {
 
 test "wire round-trip: SessionEntry carries the attached flag" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var sent: wire.SessionEntry = .{
-        .session_id = [_]u8{'e'} ** 32,
+        .session_id = @splat('e'),
         .pane_count = 3,
         .name_len = 5,
         .base_root_len = 4,
@@ -350,8 +351,8 @@ test "wire round-trip: SessionEntry carries the attached flag" {
 
 test "wire round-trip: DetachSession and DetachSessionResult" {
     const pair = try socketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     const target = "work";
     const req: wire.DetachSession = .{ .id_len = @intCast(target.len) };
@@ -367,7 +368,7 @@ test "wire round-trip: DetachSession and DetachSessionResult" {
 
     const res: wire.DetachSessionResult = .{
         .success = 1,
-        .session_id = [_]u8{'a'} ** 32,
+        .session_id = @splat('a'),
         .pane_count = 4,
         .name_len = @intCast(target.len),
         .error_len = 0,

@@ -1,5 +1,6 @@
 const std = @import("std");
 const core = @import("core");
+const compat = core.compat;
 const layout_template = @import("layout_template.zig");
 const client_session_snapshot = @import("client_session_snapshot.zig");
 const pane_spawn = @import("pane_spawn.zig");
@@ -73,7 +74,7 @@ pub fn applyClientSessionLayoutTemplate(
         session_env = pane_spawn.parseSessionEnv(self.allocator, blob) catch null;
     }
     const shell = pane_spawn.lookupSessionEnv(session_env, "SHELL") orelse
-        std.posix.getenv("SHELL") orelse "/bin/sh";
+        compat.getenv("SHELL") orelse "/bin/sh";
 
     var leaf_idx: usize = 1;
     while (leaf_idx < leaf_count) : (leaf_idx += 1) {

@@ -29,7 +29,7 @@ const LoopTimerContext = struct {
 /// could never beat ~10fps. Never sleeps below 16ms.
 fn tickDelayMs(state: *const State) u64 {
     const base: u64 = 100;
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = core.compat.milliTimestamp();
     var delay = base;
     if (core.regions.active) |registry| {
         // Painter answers are read on loop wakes.
@@ -113,7 +113,7 @@ fn loopTimerCallback(
         return .disarm;
     };
 
-    const now = std.time.milliTimestamp();
+    const now = core.compat.milliTimestamp();
     loop_input.flushHeldEscape(timer_ctx.state);
     if (now - timer_ctx.last_pane_sync >= timer_ctx.pane_sync_interval) {
         timer_ctx.last_pane_sync = now;
@@ -135,7 +135,7 @@ fn loopTimerCallback(
     // ignore it, which is worse than not having one.
     @import("capture.zig").tick(timer_ctx.state);
 
-    timer_ctx.last_fire = std.time.milliTimestamp();
+    timer_ctx.last_fire = core.compat.milliTimestamp();
     // Re-arm with fresh absolute timestamp (workaround for xev io_uring timer re-arm bug)
     timer_ctx.ticker.run(loop, completion, tickDelayMs(timer_ctx.state), LoopTimerContext, timer_ctx, loopTimerCallback);
     return .disarm;
@@ -202,7 +202,7 @@ fn maybeReconnectSes(state: *State, rc: *ReconnectState) void {
         rc.recordSuccess();
         return;
     }
-    const now = std.time.milliTimestamp();
+    const now = core.compat.milliTimestamp();
     if (now - rc.last_attempt_ms < rc.retry_ms) return;
     rc.last_attempt_ms = now;
 
@@ -294,7 +294,7 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
     const allocator = state.allocator;
 
     // Frame timing.
-    var last_render: i64 = std.time.milliTimestamp();
+    var last_render: i64 = core.compat.milliTimestamp();
     const pane_sync_interval: i64 = core.constants.Timing.pane_sync_interval;
     const heartbeat_interval: i64 = core.constants.Timing.heartbeat_interval;
 
@@ -307,7 +307,7 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         .heartbeat_interval = heartbeat_interval,
     };
     var timer_completion: xev.Completion = .{};
-    timer_ctx.last_fire = std.time.milliTimestamp();
+    timer_ctx.last_fire = core.compat.milliTimestamp();
     loop_timer.run(loop, &timer_completion, tickDelayMs(state), LoopTimerContext, &timer_ctx, loopTimerCallback);
 
     // Reusable lists for dead pane tracking (avoid per-iteration allocations).
@@ -338,7 +338,7 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         loop_watchers.ensureSesCtlWatcherArmed(state, &resources.ses_ctl_watcher, &resources.ses_ctl_buffer);
         loop_watchers.ensureStdinWatcherArmed(state, &resources.stdin_watcher, &resources.stdin_buffer, &hooks);
 
-        const dbg_t0 = std.time.milliTimestamp();
+        const dbg_t0 = core.compat.milliTimestamp();
         // A loop error must not tear the frontend down (it used to propagate
         // straight out of the main loop = the window just vanished) and must
         // not spin: back off if a completion keeps getting rejected.
@@ -351,9 +351,9 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         if (loop_ok) {
             loop_err_burst = 0;
         } else if (loop_err_burst > 8) {
-            std.Thread.sleep(20 * std.time.ns_per_ms);
+            core.compat.sleepNs(20 * std.time.ns_per_ms);
         }
-        const dbg_t1 = std.time.milliTimestamp();
+        const dbg_t1 = core.compat.milliTimestamp();
         if (dbg_t1 - dbg_t0 > 300) terminal_main.debugLog("SLOW loop.run: {d}ms", .{dbg_t1 - dbg_t0});
 
         // Belt-and-braces keyboard input: drain stdin directly every iteration,
@@ -402,7 +402,7 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         // Clear skip flag from previous iteration.
         state.skip_dead_check = false;
 
-        hooks.finalizeCapabilities(state, std.time.milliTimestamp());
+        hooks.finalizeCapabilities(state, core.compat.milliTimestamp());
 
         hooks.pollResize(state);
 
@@ -417,7 +417,7 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
 
         if (!skip_dead_sweep) dead_panes.cleanupDeadFloats(state);
 
-        const now2 = std.time.milliTimestamp();
+        const now2 = core.compat.milliTimestamp();
         loop_updates.updateSelectionAndStatus(state, now2);
 
         // Handle a cancelled shell-death exit confirmation before dead-pane
@@ -440,11 +440,11 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         state.syncPaneServers();
         serviceApiServers(state);
 
-        const dbg_t2 = std.time.milliTimestamp();
+        const dbg_t2 = core.compat.milliTimestamp();
         hooks.renderIfDue(state, &last_render);
         // Start the painter fetches this frame queued.
         pollRegions(state);
-        const dbg_t3 = std.time.milliTimestamp();
+        const dbg_t3 = core.compat.milliTimestamp();
         if (dbg_t3 - dbg_t2 > 300) terminal_main.debugLog("SLOW renderIfDue: {d}ms", .{dbg_t3 - dbg_t2});
         if (dbg_t2 - dbg_t1 > 300) terminal_main.debugLog("SLOW mid-steps: {d}ms", .{dbg_t2 - dbg_t1});
     }

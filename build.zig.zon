@@ -11,33 +11,29 @@
     },
     .dependencies = .{
         .libxev = .{
-            .url = "git+https://github.com/mitchellh/libxev#42d4ead52667e03619dcd5b1a3ca8ef7d5dd24ed",
-            .hash = "libxev-0.0.0-86vtc0IbEwBzMSXa-ZPZ8JpcV4Mw1SrsTuvtJmFAQ7Uu",
+            .url = "git+https://github.com/mitchellh/libxev#451a2bc03644c2b70fb28a808313d12989bfa8e3",
+            .hash = "libxev-0.0.0-86vtc8QQFACz0sVc7U-VDiDIgH-XfBuEY5JpABLjHNpn",
         },
         // Patched by `scripts/vendor-ghostty.sh` from the upstream revision
         // pinned there plus patches/ghostty-vt-ns.patch. Run that script after a
         // fresh clone, or to follow a newer upstream.
         .ghostty = .{ .path = "vendor/ghostty" },
         .ziglua = .{
-            .url = "git+https://github.com/natecraddock/ziglua#0.6.0",
-            .hash = "zlua-0.1.0-hGRpCww-BQCx3cX6zbKWfTgOx6B7Peo4P17RK2hm7-xV",
+            .url = "git+https://github.com/natecraddock/ziglua#89b445c92113170c4ca2ff16b256cd24f300c743",
+            .hash = "zlua-0.1.0-hGRpC1yrBQD9E43yOh9oeuNDrmg2hQwCD_3GmJdI1bCn",
         },
-        .libvoid = .{
-            .url = "git+https://github.com/libzig/libvoid?ref=0.0.13#8fc034c27194089852920cd2213218150b29f23c",
-            .hash = "libvoid-0.0.13-gWw8Rc-IBQAaqCGIifSHeh46mLUXoRrti-M6oAFNOqvE",
-        },
+        // Patched by `scripts/vendor-libvoid.sh` for Zig 0.17 compatibility.
+        .libvoid = .{ .path = "vendor/libvoid" },
         .libvaxis = .{
-            .url = "git+https://github.com/rockorager/libvaxis#67bbc1ee072aa390838c66caf4ed47edee282dc4",
-            .hash = "vaxis-0.5.1-BWNV_IxJCQC5OGNaXQfNnqgn9_Vku0PMgey-dplubcQK",
+            .url = "git+https://github.com/rockorager/libvaxis#25b4bd7371cc3c32049e103ab292a525a1ecb7a7",
+            .hash = "vaxis-0.6.0-BWNV_G8gDgCNWI48cFKWal2NROjTRQXumw3ssMDeD6jt",
         },
         // Patched by `scripts/vendor-yazap.sh` from the upstream revision
-        // pinned there plus patches/yazap-examples-cwd.patch. Run that script
-        // after a fresh clone, or to follow a newer upstream.
+        // pinned there plus patches/yazap-*.patch. Run that script after a
+        // fresh clone, or to follow a newer upstream.
         .yazap = .{ .path = "vendor/yazap" },
-        .liblink = .{
-            .url = "git+https://github.com/libzig/liblink#0.0.13",
-            .hash = "liblink-0.0.13-gQe8cxyDCwCS346uD6q8CCpd6RHyMNhVT0od7Z1jQzsg",
-        },
+        // Patched by `scripts/vendor-liblink.sh` for Zig 0.17 compatibility.
+        .liblink = .{ .path = "vendor/liblink" },
     },
     .fingerprint = 0x4c99ab0b473f252d,
 }

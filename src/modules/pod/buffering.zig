@@ -669,7 +669,8 @@ test "alignReplayToLine never starts inside an escape sequence" {
     try testing.expectEqual(@as(usize, 4), alignReplayToLine(no_nl, 4, 1024));
 
     // Bounded scan: a newline beyond max_scan must not be chased.
-    const far = "ab" ++ ("x" ** 100) ++ "\n";
+    const xs: [100]u8 = @splat('x');
+    const far = "ab" ++ xs ++ "\n";
     try testing.expectEqual(@as(usize, 2), alignReplayToLine(far, 2, 10));
 }
 

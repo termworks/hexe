@@ -79,10 +79,10 @@ test "shared CTL payload application updates SessionView" {
     const allocator = std.testing.allocator;
     const session_model = core.session_model;
 
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
-    try snapshot.panes.put([_]u8{'p'} ** 32, .{
-        .uuid = [_]u8{'p'} ** 32,
+    try snapshot.panes.put(@splat('p'), .{
+        .uuid = @splat('p'),
         .kind = .split,
     });
 
@@ -90,14 +90,14 @@ test "shared CTL payload application updates SessionView" {
     defer view.deinit();
 
     var cwd_payload = ctl_payloads.PaneCwdPayload{
-        .uuid = [_]u8{'p'} ** 32,
+        .uuid = @splat('p'),
         .cwd = try allocator.dupe(u8, "/tmp/hexe"),
     };
     defer cwd_payload.deinit(allocator);
     try applyPaneCwdPayload(&view, cwd_payload);
 
     var info_payload = ctl_payloads.PaneInfoPayload{
-        .uuid = [_]u8{'p'} ** 32,
+        .uuid = @splat('p'),
         .name = try allocator.dupe(u8, "editor"),
         .fg_name = try allocator.dupe(u8, "nvim"),
         .fg_pid = 44,
@@ -106,7 +106,7 @@ test "shared CTL payload application updates SessionView" {
     try applyPaneInfoPayload(&view, info_payload);
 
     var shell_payload = ctl_payloads.ShellEventPayload{
-        .uuid = [_]u8{'p'} ** 32,
+        .uuid = @splat('p'),
         .phase_start = false,
         .status = 0,
         .duration_ms = 12,
@@ -118,9 +118,9 @@ test "shared CTL payload application updates SessionView" {
     defer shell_payload.deinit(allocator);
     try applyShellEventPayload(&view, shell_payload);
 
-    try applyPaneExitedPayload(&view, .{ .uuid = [_]u8{'p'} ** 32 });
+    try applyPaneExitedPayload(&view, .{ .uuid = @splat('p') });
 
-    const pane = view.findPane([_]u8{'p'} ** 32).?;
+    const pane = view.findPane(@splat('p')).?;
     try std.testing.expectEqualStrings("/tmp/hexe", pane.shell_cwd.?);
     try std.testing.expectEqualStrings("editor", pane.name.?);
     try std.testing.expectEqualStrings("nvim", pane.proc_name.?);

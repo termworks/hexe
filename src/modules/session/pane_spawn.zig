@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
+const compat = core.compat;
 const ipc = core.ipc;
 const wire = core.wire;
 const ses = @import("main.zig");
@@ -173,16 +174,10 @@ pub fn readFrontendEnv(allocator: std.mem.Allocator, pid: i32) ?[]u8 {
 
     var path_buf: [64]u8 = undefined;
     const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/environ", .{pid}) catch return null;
-    const file = std.fs.openFileAbsolute(path, .{}) catch |err| {
+    const data = compat.readFileAlloc(allocator, path, 1024 * 1024) catch |err| {
         if (err != error.FileNotFound) {
-            core.logging.logError("ses", "failed to open frontend environ", err);
+            core.logging.logError("ses", "failed to read frontend environ", err);
         }
-        return null;
-    };
-    defer file.close();
-
-    const data = file.readToEndAlloc(allocator, 1024 * 1024) catch |err| {
-        core.logging.logError("ses", "failed to read frontend environ", err);
         return null;
     };
     defer allocator.free(data);
@@ -246,7 +241,7 @@ pub fn lookupSessionEnv(entries: ?[]const []const u8, key: []const u8) ?[]const 
     return null;
 }
 
-fn putEnvEntries(env_map: *std.process.EnvMap, entries: []const []const u8) !void {
+fn putEnvEntries(env_map: *std.process.Environ.Map, entries: []const []const u8) !void {
     for (entries) |entry| {
         const sep = std.mem.indexOfScalar(u8, entry, '=') orelse continue;
         if (sep == 0) continue;
@@ -270,7 +265,7 @@ pub fn startPodSpawn(
     var args_list: std.ArrayList([]const u8) = .empty;
     defer args_list.deinit(allocator);
 
-    const exe_path = try std.fs.selfExePathAlloc(allocator);
+    const exe_path = try compat.selfExePathAlloc(allocator);
     defer allocator.free(exe_path);
 
     try args_list.append(allocator, exe_path);
@@ -279,13 +274,13 @@ pub fn startPodSpawn(
 
     // Propagate instance/test-only flags for debugging/clarity.
     // Runtime behavior is primarily controlled by environment (HEXE_INSTANCE).
-    if (posix.getenv("HEXE_INSTANCE")) |inst| {
+    if (compat.getenv("HEXE_INSTANCE")) |inst| {
         if (inst.len > 0) {
             try args_list.append(allocator, "--instance");
             try args_list.append(allocator, inst);
         }
     }
-    if (posix.getenv("HEXE_TEST_ONLY")) |v| {
+    if (compat.getenv("HEXE_TEST_ONLY")) |v| {
         if (v.len > 0 and !std.mem.eql(u8, v, "0")) {
             try args_list.append(allocator, "--test-only");
         }
@@ -325,16 +320,11 @@ pub fn startPodSpawn(
         },
     );
 
-    var child = std.process.Child.init(args_list.items, allocator);
-    child.stdin_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    child.stdout_behavior = .Pipe;
-
-    var env_map_storage: ?std.process.EnvMap = null;
+    var env_map_storage: ?std.process.Environ.Map = null;
     defer if (env_map_storage) |*map| map.deinit();
 
-    const instance_env = posix.getenv("HEXE_INSTANCE");
-    const test_only_env = posix.getenv("HEXE_TEST_ONLY");
+    const instance_env = compat.getenv("HEXE_INSTANCE");
+    const test_only_env = compat.getenv("HEXE_TEST_ONLY");
 
     // The pane's environment file. Anonymous, so there is no path for anyone
     // else to open; it dies with the last descriptor.
@@ -347,17 +337,19 @@ pub fn startPodSpawn(
         core.logging.logError("ses", "failed to create pane env descriptor", err);
         break :blk null;
     };
-    errdefer if (env_fd) |fd| posix.close(fd);
+    errdefer if (env_fd) |fd| compat.closeFd(fd);
 
     var inherit_fd: ?posix.fd_t = null;
     if (env_fd) |fd| {
-        inherit_fd = posix.dup(fd) catch |err| blk: {
-            core.logging.logError("ses", "failed to dup pane env descriptor", err);
-            break :blk null;
-        };
+        const dup_rc = std.c.dup(fd);
+        if (dup_rc >= 0) {
+            inherit_fd = dup_rc;
+        } else {
+            core.logging.logError("ses", "failed to dup pane env descriptor", error.Unexpected);
+        }
     }
     // The parent's copy is only needed until the fork; the pod keeps its own.
-    defer if (inherit_fd) |fd| posix.close(fd);
+    defer if (inherit_fd) |fd| compat.closeFd(fd);
 
     {
         // `base_env` is the session's own environment, captured from the
@@ -365,11 +357,11 @@ pub fn startPodSpawn(
         // path: the daemon outlives every session, so its environment is
         // whichever shell first started it and belongs to no session at all.
         var env_map = if (base_env) |base| blk: {
-            var map = std.process.EnvMap.init(allocator);
+            var map = std.process.Environ.Map.init(allocator);
             errdefer map.deinit();
             try putEnvEntries(&map, base);
             break :blk map;
-        } else try std.process.getEnvMap(allocator);
+        } else try compat.getEnvMap(allocator);
         errdefer env_map.deinit();
 
         // Ad-hoc float env overlays the base, so it can override as well as add.
@@ -398,7 +390,7 @@ pub fn startPodSpawn(
         // spawned it. When that build predates a subcommand the integration
         // uses, the hook fails silently and the feature simply does not happen.
         var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-        if (std.fs.readLinkAbsolute("/proc/self/exe", &exe_buf)) |exe| {
+        if (compat.readlinkPath("/proc/self/exe", &exe_buf)) |exe| {
             try env_map.put("HEXE_BIN", exe);
         } else |err| {
             core.logging.logError("ses", "could not resolve own path for HEXE_BIN", err);
@@ -414,11 +406,16 @@ pub fn startPodSpawn(
         }
 
         env_map_storage = env_map;
-        child.env_map = &env_map_storage.?;
         ses.traceLog("spawnPod: custom env map entries={d}", .{env_map_storage.?.count()});
     }
 
-    try child.spawn();
+    const child = try std.process.spawn(compat.io(), .{
+        .argv = args_list.items,
+        .stdin = .ignore,
+        .stderr = .ignore,
+        .stdout = .pipe,
+        .environ_map = &env_map_storage.?,
+    });
 
     const stdout_file = child.stdout orelse return error.PodNoStdout;
     // Non-blocking, so `pollHandshake` can be called from the event loop
@@ -426,9 +423,9 @@ pub fn startPodSpawn(
     core.ipc.setNonBlocking(stdout_file.handle) catch {};
 
     return .{
-        .pod_pid = @intCast(child.id),
+        .pod_pid = @intCast(child.id.?),
         .stdout_file = stdout_file,
-        .deadline_ms = std.time.milliTimestamp() + core.constants.Timing.ses_spawn_timeout,
+        .deadline_ms = compat.milliTimestamp() + core.constants.Timing.ses_spawn_timeout,
         .env_fd = env_fd,
     };
 }
@@ -443,7 +440,7 @@ pub fn startPodSpawn(
 /// Owns `stdout_file`; whoever drops the spawn must call `deinit`.
 pub const PendingPodSpawn = struct {
     pod_pid: posix.pid_t,
-    stdout_file: std.fs.File,
+    stdout_file: std.Io.File,
     deadline_ms: i64,
     buf: [512]u8 = undefined,
     pos: usize = 0,
@@ -460,8 +457,8 @@ pub const PendingPodSpawn = struct {
     }
 
     pub fn deinit(self: *PendingPodSpawn) void {
-        self.stdout_file.close();
-        if (self.env_fd) |fd| posix.close(fd);
+        self.stdout_file.close(compat.io());
+        if (self.env_fd) |fd| compat.closeFd(fd);
         self.env_fd = null;
     }
 
@@ -482,7 +479,7 @@ pub const HandshakeProgress = union(enum) {
 /// Read whatever of the handshake line is available right now. Never blocks.
 pub fn pollPodHandshake(sp: *PendingPodSpawn) HandshakeProgress {
     while (sp.pos < sp.buf.len) {
-        const n = sp.stdout_file.read(sp.buf[sp.pos..]) catch |err| switch (err) {
+        const n = posix.read(sp.stdout_file.handle, sp.buf[sp.pos..]) catch |err| switch (err) {
             error.WouldBlock => return .pending,
             else => return .failed,
         };
@@ -543,7 +540,7 @@ pub fn spawnPod(
             .failed => return error.PodBadHandshake,
             .pending => {},
         }
-        const remaining_ms = sp.deadline_ms - std.time.milliTimestamp();
+        const remaining_ms = sp.deadline_ms - compat.milliTimestamp();
         if (remaining_ms <= 0) return error.PodSpawnTimeout;
         wire.waitReadableTimeout(sp.stdout_file.handle, @intCast(remaining_ms)) catch |err| switch (err) {
             error.Timeout => return error.PodSpawnTimeout,

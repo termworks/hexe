@@ -268,7 +268,7 @@ pub fn syncPaneFocus(self: anytype, pane: *Pane, focused_from: ?[32]u8) void {
     if (focused_from) |prev| self.prev_focused_pane_uuid = prev;
 
     // Focusing a pane acknowledges any pending `done` / notification attention.
-    if (pane.status_state.acknowledgeOnFocus(std.time.milliTimestamp())) {
+    if (pane.status_state.acknowledgeOnFocus(core.compat.milliTimestamp())) {
         @import("attention.zig").emitStatusChanged(self, pane);
         self.needs_render = true;
     }
@@ -287,7 +287,7 @@ pub fn syncPaneFocus(self: anytype, pane: *Pane, focused_from: ?[32]u8) void {
         rt.lua.setField(-2, "pane_type");
         rt.lua.pushInteger(@intCast(self.activeTabIndex() + 1));
         rt.lua.setField(-2, "active_tab");
-        rt.lua.pushInteger(@intCast(std.time.milliTimestamp()));
+        rt.lua.pushInteger(@intCast(core.compat.milliTimestamp()));
         rt.lua.setField(-2, "now_ms");
         lua_events.emitWithState(self, rt, "pane_focus_changed");
     }
@@ -448,7 +448,7 @@ pub fn syncFocusedPaneInfo(self: anytype) void {
     h.update("\x00");
     h.update(layout_path orelse "");
     const key = h.final();
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = core.compat.milliTimestamp();
     if (key == self.aux_sent_key and now_ms - self.aux_sent_ms < AUX_RESEND_MS) return;
 
     self.runtime.updatePaneAux(

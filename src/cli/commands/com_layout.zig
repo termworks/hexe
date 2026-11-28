@@ -17,7 +17,6 @@ const parseUuid32Hex = com.parseUuid32Hex;
 
 pub fn runLayoutSave(allocator: std.mem.Allocator, name: []const u8) !void {
     const wire = core.wire;
-    const posix = std.posix;
 
     if (name.len == 0) {
         cli_ui.printErr("layout name required", .{});
@@ -26,7 +25,7 @@ pub fn runLayoutSave(allocator: std.mem.Allocator, name: []const u8) !void {
     }
 
     // Get current pane UUID.
-    const uuid_str = posix.getenv("HEXE_PANE_UUID") orelse {
+    const uuid_str = core.compat.getenv("HEXE_PANE_UUID") orelse {
         cli_ui.printErr("not inside a hexe terminal session (HEXE_PANE_UUID not set)", .{});
         std.process.exit(1);
     };
@@ -37,7 +36,7 @@ pub fn runLayoutSave(allocator: std.mem.Allocator, name: []const u8) !void {
 
     // Connect to SES and request the current layout export.
     const fd = connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     var pu: wire.PaneUuid = .{ .uuid = undefined };
     pu.uuid = uuid_arr;
@@ -193,9 +192,9 @@ pub fn runLayoutSave(allocator: std.mem.Allocator, name: []const u8) !void {
     }
 
     // Build layout template from tree, adding CWDs from map.
-    var out_buf: std.ArrayList(u8) = .empty;
-    defer out_buf.deinit(allocator);
-    const writer = out_buf.writer(allocator);
+    var out_buf: std.Io.Writer.Allocating = .init(allocator);
+    defer out_buf.deinit();
+    const writer = &out_buf.writer;
 
     writer.writeAll("{\n  \"version\": 1,\n  \"tree\": ") catch {
         cli_ui.printErr("failed to build layout", .{});
@@ -218,7 +217,7 @@ pub fn runLayoutSave(allocator: std.mem.Allocator, name: []const u8) !void {
     defer allocator.free(layout_dir);
 
     // Create directory if needed.
-    std.fs.cwd().makePath(layout_dir) catch {
+    core.compat.makePath(layout_dir) catch {
         cli_ui.printErr("cannot create layout directory: {s}", .{layout_dir});
         std.process.exit(1);
     };
@@ -229,17 +228,21 @@ pub fn runLayoutSave(allocator: std.mem.Allocator, name: []const u8) !void {
     };
     defer allocator.free(file_path);
 
-    const file = std.fs.cwd().createFile(file_path, .{ .mode = 0o600 }) catch {
+    const io = core.compat.io();
+    const file = core.compat.createFile(file_path, .{ .permissions = .fromMode(0o600) }) catch {
         cli_ui.printErr("cannot create file: {s}", .{file_path});
         std.process.exit(1);
     };
-    defer file.close();
-    file.writeAll(out_buf.items) catch {
+    defer file.close(io);
+    core.compat.fileWriteAll(file, out_buf.written()) catch {
         cli_ui.printErr("failed to write file", .{});
         std.process.exit(1);
     };
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var stdout_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(io, &stdout_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = cli_ui.Palette.forStdout();
     var path_buf: [512]u8 = undefined;
     const disp_path = cli_ui.compactHome(file_path, &path_buf);
@@ -384,7 +387,7 @@ pub fn runLayoutLoad(allocator: std.mem.Allocator, name_arg: []const u8) !void {
     var name: []const u8 = name_arg;
 
     if (name.len == 0) {
-        if (posix.isatty(posix.STDIN_FILENO) and posix.isatty(posix.STDOUT_FILENO)) {
+        if (core.compat.isatty(posix.STDIN_FILENO) and core.compat.isatty(posix.STDOUT_FILENO)) {
             owned_name = try pickLayoutName(allocator, layout_dir);
             if (owned_name) |picked| {
                 name = picked;
@@ -399,7 +402,7 @@ pub fn runLayoutLoad(allocator: std.mem.Allocator, name_arg: []const u8) !void {
     }
 
     // Get current pane UUID.
-    const uuid_str = posix.getenv("HEXE_PANE_UUID") orelse {
+    const uuid_str = core.compat.getenv("HEXE_PANE_UUID") orelse {
         cli_ui.printErr("not inside a hexe terminal session (HEXE_PANE_UUID not set)", .{});
         std.process.exit(1);
     };
@@ -414,15 +417,13 @@ pub fn runLayoutLoad(allocator: std.mem.Allocator, name_arg: []const u8) !void {
     };
     defer allocator.free(file_path);
 
-    const file = std.fs.cwd().openFile(file_path, .{}) catch {
-        cli_ui.printErr("layout not found: {s}", .{file_path});
-        cli_ui.printErrHint("List saved layouts with: hexe terminal layout list", .{});
-        std.process.exit(1);
-    };
-    defer file.close();
-
-    const file_contents = file.readToEndAlloc(allocator, 1024 * 1024) catch {
-        cli_ui.printErr("failed to read layout file", .{});
+    const file_contents = core.compat.readFileAlloc(allocator, file_path, 1024 * 1024) catch |err| {
+        if (err == error.FileNotFound) {
+            cli_ui.printErr("layout not found: {s}", .{file_path});
+            cli_ui.printErrHint("List saved layouts with: hexe terminal layout list", .{});
+        } else {
+            cli_ui.printErr("failed to read layout file", .{});
+        }
         std.process.exit(1);
     };
     defer allocator.free(file_contents);
@@ -448,51 +449,56 @@ pub fn runLayoutLoad(allocator: std.mem.Allocator, name_arg: []const u8) !void {
     };
 
     // Re-serialize just the tree portion to send to MUX.
-    var tree_buf: std.ArrayList(u8) = .empty;
-    defer tree_buf.deinit(allocator);
-    serializeJsonValue(tree_val, tree_buf.writer(allocator)) catch {
+    var tree_buf: std.Io.Writer.Allocating = .init(allocator);
+    defer tree_buf.deinit();
+    serializeJsonValue(tree_val, &tree_buf.writer) catch {
         cli_ui.printErr("failed to serialize tree", .{});
         std.process.exit(1);
     };
 
     // Connect to SES and send apply_layout.
     const fd = connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
+    const tree_bytes = tree_buf.written();
     var al: wire.ApplyLayout = .{
         .uuid = undefined,
-        .tree_json_len = @intCast(tree_buf.items.len),
+        .tree_json_len = @intCast(tree_bytes.len),
     };
     al.uuid = uuid_arr;
 
-    wire.writeControlWithTrail(fd, .apply_layout, std.mem.asBytes(&al), tree_buf.items) catch {
+    wire.writeControlWithTrail(fd, .apply_layout, std.mem.asBytes(&al), tree_bytes) catch {
         cli_ui.printErr("failed to send layout", .{});
         std.process.exit(1);
     };
 
     if (!shared.readOkOrError(allocator, fd)) std.process.exit(1);
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var stdout_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &stdout_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = cli_ui.Palette.forStdout();
     try out.print("{s}✓{s} Layout applied: {s}{s}{s}\n", .{ p.success, p.reset, p.bold, name, p.reset });
 }
 
 fn pickLayoutName(allocator: std.mem.Allocator, layout_dir: []const u8) !?[]u8 {
+    const io = core.compat.io();
     var names: std.ArrayList([]const u8) = .empty;
     defer {
         for (names.items) |n| allocator.free(n);
         names.deinit(allocator);
     }
 
-    var dir = std.fs.cwd().openDir(layout_dir, .{ .iterate = true }) catch {
+    var dir = core.compat.openDir(layout_dir, .{ .iterate = true }) catch {
         const p = cli_ui.Palette.forStderr();
         std.debug.print("{s}○{s} No saved layouts found\n", .{ p.warn, p.reset });
         return null;
     };
-    defer dir.close();
+    defer dir.close(io);
 
     var iter = dir.iterate();
-    while (iter.next() catch null) |entry| {
+    while (iter.next(io) catch null) |entry| {
         if (entry.kind != .file) continue;
         if (std.mem.endsWith(u8, entry.name, ".json")) {
             const base = entry.name[0 .. entry.name.len - 5];
@@ -522,21 +528,25 @@ fn pickLayoutName(allocator: std.mem.Allocator, layout_dir: []const u8) !?[]u8 {
 }
 
 pub fn runLayoutList(allocator: std.mem.Allocator) !void {
+    const io = core.compat.io();
     const layout_dir = ipc.getLayoutDir(allocator) catch {
         cli_ui.printErr("cannot determine layout directory", .{});
         std.process.exit(1);
     };
     defer allocator.free(layout_dir);
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var stdout_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(io, &stdout_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = cli_ui.Palette.forStdout();
-    const is_tty = std.posix.isatty(std.posix.STDOUT_FILENO);
+    const is_tty = core.compat.isatty(std.posix.STDOUT_FILENO);
 
-    var dir = std.fs.cwd().openDir(layout_dir, .{ .iterate = true }) catch {
+    var dir = core.compat.openDir(layout_dir, .{ .iterate = true }) catch {
         try out.print("{s}No saved layouts{s}\n", .{ p.dim, p.reset });
         return;
     };
-    defer dir.close();
+    defer dir.close(io);
 
     var names: std.ArrayList([]const u8) = .empty;
     defer {
@@ -545,7 +555,7 @@ pub fn runLayoutList(allocator: std.mem.Allocator) !void {
     }
 
     var iter = dir.iterate();
-    while (iter.next() catch null) |entry| {
+    while (iter.next(io) catch null) |entry| {
         if (entry.kind != .file) continue;
         if (std.mem.endsWith(u8, entry.name, ".json")) {
             const base = entry.name[0 .. entry.name.len - 5];

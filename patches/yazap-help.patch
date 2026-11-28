@@ -1,0 +1,30 @@
+diff --git a/src/HelpMessageWriter.zig b/src/HelpMessageWriter.zig
+index a12493b..d9c8825 100644
+--- a/src/HelpMessageWriter.zig
++++ b/src/HelpMessageWriter.zig
+@@ -11,14 +11,14 @@ const ParsedCommand = @import("parser/ParseResult.zig").ParsedCommand;
+ /// **NOTE**: The argument refers to any argument not just the `Arg`.
+ const SIGNATURE_LEFT_PADDING = 4;
+ 
+-/// Used to store the help content before writing into the `stderr`.
++/// Used to store the help content before writing into the `stdout`.
+ writer: BufferedWriter = undefined,
+ /// Command whose help to write.
+ command: *const ParsedCommand = undefined,
+ 
+ pub fn init(command: *const ParsedCommand, io: std.Io, buffer: []u8) HelpMessageWriter {
+     return HelpMessageWriter{
+-        .writer = .init(std.Io.File.stderr(), io, buffer),
++        .writer = .init(std.Io.File.stdout(), io, buffer),
+         .command = command,
+     };
+ }
+@@ -230,7 +230,7 @@ fn writeFooter(self: *HelpMessageWriter) !void {
+     const writer = &self.writer.interface;
+     if (self.command.deref().countSubcommands() >= 1) {
+         try writer.print(
+-            "\nRun '{s} <command>` with `-h/--h' flag to get help of any command.\n",
++            "\nRun '{s} <command> --help' for help on a command.\n",
+             .{self.command.name()},
+         );
+     }

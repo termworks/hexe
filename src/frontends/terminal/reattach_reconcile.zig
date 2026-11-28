@@ -51,8 +51,8 @@ pub fn countSessionLayoutPanes(node: ?*const SessionLayoutNode) usize {
 }
 
 const testing = std.testing;
-const ua = [_]u8{'a'} ** 32;
-const ub = [_]u8{'b'} ** 32;
+const ua: [32]u8 = @splat('a');
+const ub: [32]u8 = @splat('b');
 
 fn tsPane(allocator: std.mem.Allocator, uuid: [32]u8) !*SessionLayoutNode {
     const n = try allocator.create(SessionLayoutNode);
@@ -75,7 +75,7 @@ test "countSessionLayoutPanes: counts leaves at any depth" {
 
     // h[ a, h[ b, c ] ] → 3 panes.
     const inner = try tsSplit(allocator, try tsPane(allocator, ua), try tsPane(allocator, ub));
-    const root = try tsSplit(allocator, try tsPane(allocator, [_]u8{'c'} ** 32), inner);
+    const root = try tsSplit(allocator, try tsPane(allocator, @splat('c')), inner);
     defer {
         root.deinit(allocator);
         allocator.destroy(root);

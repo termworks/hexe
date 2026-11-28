@@ -209,18 +209,19 @@ fn findNewestPodMetaByName(allocator: std.mem.Allocator, name: []const u8) !?Pod
     var best: ?PodMetaMatch = null;
     var matches: usize = 0;
 
-    var d = try std.fs.cwd().openDir(dir, .{ .iterate = true });
-    defer d.close();
+    const io = core.compat.io();
+    var d = try core.compat.openDir(dir, .{ .iterate = true });
+    defer d.close(io);
     var it = d.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(io)) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.startsWith(u8, entry.name, "pod-")) continue;
         if (!std.mem.endsWith(u8, entry.name, ".meta")) continue;
 
-        var f = d.openFile(entry.name, .{}) catch continue;
-        defer f.close();
+        var f = d.openFile(io, entry.name, .{}) catch continue;
+        defer f.close(io);
         var buf: [4096]u8 = undefined;
-        const n = f.readAll(&buf) catch continue;
+        const n = f.readPositionalAll(io, &buf, 0) catch continue;
         if (n == 0) continue;
         const line = std.mem.trim(u8, buf[0..n], " \t\n\r");
         if (!std.mem.startsWith(u8, line, pod_meta.POD_META_PREFIX)) continue;

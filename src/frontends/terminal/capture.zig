@@ -56,7 +56,7 @@ pub const Capture = struct {
 /// Claim (or renew) the indicator for `pane`.
 pub fn claim(state: *State, pane: *Pane, by: []const u8) void {
     state.capture.pane = pane.uuid;
-    state.capture.claimed_ms = std.time.milliTimestamp();
+    state.capture.claimed_ms = core.compat.milliTimestamp();
     const n = @min(by.len, state.capture.by.len);
     @memcpy(state.capture.by[0..n], by[0..n]);
     state.capture.by_len = n;
@@ -72,7 +72,7 @@ pub fn release(state: *State) void {
 /// Keep the bars moving, and drop a claim nobody renewed.
 pub fn tick(state: *State) void {
     if (state.capture.pane == null) return;
-    if (!state.capture.active(std.time.milliTimestamp())) {
+    if (!state.capture.active(core.compat.milliTimestamp())) {
         release(state);
         return;
     }
@@ -104,12 +104,12 @@ fn level(now_ms: i64, col: u16) usize {
 pub fn draw(state: *State, renderer: *Renderer, pane: *const Pane) void {
     const c = &state.capture;
     if (c.pane == null or !std.mem.eql(u8, &c.pane.?, &pane.uuid)) return;
-    if (!c.active(std.time.milliTimestamp())) return;
+    if (!c.active(core.compat.milliTimestamp())) return;
     if (pane.width < METER_COLS or pane.height == 0) return;
 
     const y = pane.y + pane.height - 1;
     const x0 = pane.x + (pane.width - METER_COLS) / 2;
-    const now = std.time.milliTimestamp();
+    const now = core.compat.milliTimestamp();
 
     var col: u16 = 0;
     while (col < METER_COLS) : (col += 1) {

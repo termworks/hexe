@@ -27,6 +27,7 @@
 
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 const logging = @import("logging.zig");
 
 /// How long an in-flight command may run before it is killed. Generous: it
@@ -48,7 +49,7 @@ const Entry = struct {
     started_ms: i64 = 0,
     /// Owned environment for the command (statusbar `when` conditions pass
     /// context through HEXE_STATUS_* vars). Refreshed before each spawn.
-    env: ?std.process.EnvMap = null,
+    env: ?std.process.Environ.Map = null,
 
     /// Last completed stdout (trimmed), owned. Null until the first run lands.
     last_value: ?[]u8 = null,
@@ -117,22 +118,26 @@ pub const ENTRY_IDLE_TTL_MS: i64 = 5 * std.time.ms_per_min;
 /// waits: an uncollected corpse is picked up by a later poll(), or by init once
 /// we are gone.
 pub fn killNoWait(child: *std.process.Child) bool {
-    posix.kill(child.id, posix.SIG.KILL) catch {};
+    const pid = child.id orelse return true;
+    posix.kill(pid, posix.SIG.KILL) catch {};
     if (child.stdout) |out| {
-        out.close();
+        out.close(compat.io());
         child.stdout = null;
     }
     if (child.stderr) |err| {
-        err.close();
+        err.close(compat.io());
         child.stderr = null;
     }
     if (child.stdin) |in| {
-        in.close();
+        in.close(compat.io());
         child.stdin = null;
     }
-    // NOHANG: waitpid must never be called again on a pid reaped here — std's
-    // waitpid treats ECHILD as unreachable and would panic.
-    return posix.waitpid(child.id, posix.W.NOHANG).pid != 0;
+    // NOHANG: waitpid must never be called again on a pid reaped here.
+    if (compat.waitpid(pid, posix.W.NOHANG).pid != 0) {
+        child.id = null;
+        return true;
+    }
+    return false;
 }
 
 /// Kill and reap within a small budget. For SHORT-LIVED processes (the shp
@@ -141,10 +146,14 @@ pub fn killNoWait(child: *std.process.Child) bool {
 /// ms; if it somehow does not, we give up rather than block.
 pub fn killAndReapBounded(child: *std.process.Child, budget_ms: i64) void {
     if (killNoWait(child)) return;
-    const deadline = std.time.milliTimestamp() + budget_ms;
-    while (std.time.milliTimestamp() < deadline) {
-        if (posix.waitpid(child.id, posix.W.NOHANG).pid != 0) return;
-        std.Thread.sleep(2 * std.time.ns_per_ms);
+    const pid = child.id orelse return;
+    const deadline = compat.milliTimestamp() + budget_ms;
+    while (compat.milliTimestamp() < deadline) {
+        if (compat.waitpid(pid, posix.W.NOHANG).pid != 0) {
+            child.id = null;
+            return;
+        }
+        compat.sleepNs(2 * std.time.ns_per_ms);
     }
 }
 
@@ -190,7 +199,7 @@ pub const AsyncCmdCache = struct {
         // Reap what we can; anything still running is reparented to init on
         // exit, so it will never become a lasting zombie.
         for (self.detached.items) |*c| {
-            _ = posix.waitpid(c.id, posix.W.NOHANG);
+            if (c.id) |pid| _ = compat.waitpid(pid, posix.W.NOHANG);
         }
         self.detached.deinit(self.allocator);
     }
@@ -205,19 +214,20 @@ pub const AsyncCmdCache = struct {
     pub fn spawnDetached(
         self: *AsyncCmdCache,
         argv: []const []const u8,
-        env: ?*const std.process.EnvMap,
+        env: ?*const std.process.Environ.Map,
     ) bool {
         if (self.detached.items.len >= MAX_DETACHED) {
             // Nothing is reaping fast enough; drop rather than grow forever.
             logging.warn("async-cmd", "too many detached children ({d}); dropping spawn", .{self.detached.items.len});
             return false;
         }
-        var child = std.process.Child.init(argv, self.allocator);
-        child.stdin_behavior = .Ignore;
-        child.stdout_behavior = .Ignore;
-        child.stderr_behavior = .Ignore;
-        if (env) |e| child.env_map = @constCast(e);
-        child.spawn() catch |err| {
+        const child = std.process.spawn(compat.io(), .{
+            .argv = argv,
+            .stdin = .ignore,
+            .stdout = .ignore,
+            .stderr = .ignore,
+            .environ_map = env,
+        }) catch |err| {
             logging.logError("async-cmd", "failed to spawn detached command", err);
             return false;
         };
@@ -225,7 +235,7 @@ pub const AsyncCmdCache = struct {
             // Can't track it (OOM). Try to collect it without blocking; if it is
             // not done yet, leave it — init reaps it after we exit. Blocking in
             // wait() here would put the event loop at the mercy of the command.
-            _ = posix.waitpid(child.id, posix.W.NOHANG);
+            if (child.id) |pid| _ = compat.waitpid(pid, posix.W.NOHANG);
             return true;
         };
         return true;
@@ -244,7 +254,11 @@ pub const AsyncCmdCache = struct {
         var i: usize = 0;
         while (i < self.detached.items.len) {
             const c = self.detached.items[i];
-            const res = posix.waitpid(c.id, posix.W.NOHANG);
+            const pid = c.id orelse {
+                _ = self.detached.swapRemove(i);
+                continue;
+            };
+            const res = compat.waitpid(pid, posix.W.NOHANG);
             if (res.pid != 0) {
                 _ = self.detached.swapRemove(i);
                 continue; // don't advance: swapRemove moved a new item here
@@ -320,7 +334,7 @@ pub const AsyncCmdCache = struct {
     }
 
     fn getOrCreate(self: *AsyncCmdCache, key: []const u8, refresh_ms: i64) ?*Entry {
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         if (self.entries.get(key)) |e| {
             e.last_used_ms = now;
             e.use_seq = self.nextUseSeq();
@@ -353,29 +367,31 @@ pub const AsyncCmdCache = struct {
     }
 
     fn spawn(self: *AsyncCmdCache, e: *Entry) void {
+        _ = self;
         const argv: []const []const u8 = if (e.argv_owned) |owned| blk: {
             // Reinterpret [][]u8 as []const []const u8.
             break :blk @ptrCast(owned);
         } else &.{ "/bin/sh", "-c", e.key };
 
-        var child = std.process.Child.init(argv, self.allocator);
-        child.stdin_behavior = .Ignore;
-        child.stdout_behavior = .Pipe;
-        child.stderr_behavior = .Ignore;
-        if (e.env) |*env| child.env_map = env;
-        child.spawn() catch |err| {
+        const child = std.process.spawn(compat.io(), .{
+            .argv = argv,
+            .stdin = .ignore,
+            .stdout = .pipe,
+            .stderr = .ignore,
+            .environ_map = if (e.env) |*env| env else null,
+        }) catch |err| {
             logging.logError("async-cmd", "failed to spawn background command", err);
-            e.last_done_ms = std.time.milliTimestamp(); // don't hot-loop on spawn failure
+            e.last_done_ms = compat.milliTimestamp(); // don't hot-loop on spawn failure
             return;
         };
         // The pipe must be non-blocking: poll() reads whatever is there and
         // returns — it must never wait on a child that is still thinking.
         if (child.stdout) |out| {
-            const flags = posix.fcntl(out.handle, posix.F.GETFL, 0) catch 0;
-            _ = posix.fcntl(out.handle, posix.F.SETFL, flags | 0o4000) catch {};
+            const flags = compat.fcntl(out.handle, posix.F.GETFL, 0) catch 0;
+            _ = compat.fcntl(out.handle, posix.F.SETFL, flags | 0o4000) catch {};
         }
         e.out_buf.clearRetainingCapacity();
-        e.started_ms = std.time.milliTimestamp();
+        e.started_ms = compat.milliTimestamp();
         e.child = child;
     }
 
@@ -385,7 +401,7 @@ pub const AsyncCmdCache = struct {
         e.last_value = if (trimmed.len > 0) (self.allocator.dupe(u8, trimmed) catch null) else null;
         e.last_ok = ok;
         e.last_code = code;
-        e.last_done_ms = std.time.milliTimestamp();
+        e.last_done_ms = compat.milliTimestamp();
         e.child = null;
         e.out_buf.clearRetainingCapacity();
     }
@@ -394,7 +410,7 @@ pub const AsyncCmdCache = struct {
     /// blocks, no matter what the children are doing.
     pub fn poll(self: *AsyncCmdCache) void {
         self.reapDetached();
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         var it = self.entries.valueIterator();
         while (it.next()) |entry_ptr| {
             const e = entry_ptr.*;
@@ -431,7 +447,11 @@ pub const AsyncCmdCache = struct {
             }
 
             // Reap without blocking.
-            const res = posix.waitpid(child.id, posix.W.NOHANG);
+            const pid = child.id orelse {
+                self.finish(e, false, 127);
+                continue;
+            };
+            const res = compat.waitpid(pid, posix.W.NOHANG);
             if (res.pid != 0) {
                 const exited = posix.W.IFEXITED(res.status);
                 const code: i32 = if (exited) @intCast(posix.W.EXITSTATUS(res.status)) else 127;
@@ -446,9 +466,9 @@ pub const AsyncCmdCache = struct {
                             e.out_buf.appendSlice(self.allocator, buf[0..n]) catch {};
                         }
                     }
-                    out.close();
+                    out.close(compat.io());
                 }
-                child.id = undefined; // reaped here; keep Child from double-reaping
+                child.id = null; // reaped here; keep Child from double-reaping
                 self.finish(e, ok, code);
             }
         }
@@ -459,7 +479,7 @@ pub const AsyncCmdCache = struct {
     pub fn value(self: *AsyncCmdCache, cmd: []const u8, refresh_ms: i64) ?[]const u8 {
         const e = self.getOrCreate(cmd, refresh_ms) orelse return null;
         e.refresh_ms = refresh_ms;
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         if (!e.inFlight() and (e.last_done_ms == 0 or now - e.last_done_ms >= e.refresh_ms)) {
             self.spawn(e);
         }
@@ -474,7 +494,7 @@ pub const AsyncCmdCache = struct {
     pub fn result(self: *AsyncCmdCache, cmd: []const u8, refresh_ms: i64) Result {
         const e = self.getOrCreate(cmd, refresh_ms) orelse return .{};
         e.refresh_ms = refresh_ms;
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         if (!e.inFlight() and (e.last_done_ms == 0 or now - e.last_done_ms >= e.refresh_ms)) {
             self.spawn(e);
         }
@@ -493,7 +513,7 @@ pub const AsyncCmdCache = struct {
     pub fn succeeded(self: *AsyncCmdCache, cmd: []const u8, refresh_ms: i64) bool {
         const e = self.getOrCreate(cmd, refresh_ms) orelse return false;
         e.refresh_ms = refresh_ms;
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         if (!e.inFlight() and (e.last_done_ms == 0 or now - e.last_done_ms >= e.refresh_ms)) {
             self.spawn(e);
         }
@@ -507,17 +527,17 @@ pub const AsyncCmdCache = struct {
     pub fn succeededWithEnv(
         self: *AsyncCmdCache,
         cmd: []const u8,
-        env: *const std.process.EnvMap,
+        env: *const std.process.Environ.Map,
         refresh_ms: i64,
     ) bool {
         const e = self.getOrCreate(cmd, refresh_ms) orelse return false;
         e.refresh_ms = refresh_ms;
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         const due = !e.inFlight() and (e.last_done_ms == 0 or now - e.last_done_ms >= e.refresh_ms);
         if (due) {
             // Refresh the stored env from the caller's current context.
             if (e.env) |*old| old.deinit();
-            var copy = std.process.EnvMap.init(self.allocator);
+            var copy = std.process.Environ.Map.init(self.allocator);
             var it = env.iterator();
             while (it.next()) |kv| {
                 copy.put(kv.key_ptr.*, kv.value_ptr.*) catch {};
@@ -547,7 +567,7 @@ pub const AsyncCmdCache = struct {
             }
             e.argv_owned = owned;
         }
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         if (!e.inFlight() and (e.last_done_ms == 0 or now - e.last_done_ms >= e.refresh_ms)) {
             self.spawn(e);
         }
@@ -583,11 +603,11 @@ const testing = std.testing;
 /// Drive the cache until `pred` holds or the wall-clock budget runs out. This
 /// stands in for the event loop calling poll() every iteration.
 fn pumpUntil(cache: *AsyncCmdCache, budget_ms: i64, pred: *const fn (*AsyncCmdCache) bool) bool {
-    const deadline = std.time.milliTimestamp() + budget_ms;
-    while (std.time.milliTimestamp() < deadline) {
+    const deadline = compat.milliTimestamp() + budget_ms;
+    while (compat.milliTimestamp() < deadline) {
         cache.poll();
         if (pred(cache)) return true;
-        std.Thread.sleep(5 * std.time.ns_per_ms);
+        compat.sleepNs(5 * std.time.ns_per_ms);
     }
     return false;
 }
@@ -598,9 +618,9 @@ test "AsyncCmdCache: value() never blocks and lands the result on a later poll" 
 
     // First call returns null immediately (nothing has completed yet) and must
     // return FAST — the whole point is that the render path does not wait.
-    const t0 = std.time.milliTimestamp();
+    const t0 = compat.milliTimestamp();
     try testing.expect(cache.value("printf hello", 1000) == null);
-    try testing.expect(std.time.milliTimestamp() - t0 < 100);
+    try testing.expect(compat.milliTimestamp() - t0 < 100);
 
     const has_value = struct {
         fn f(c: *AsyncCmdCache) bool {
@@ -616,13 +636,13 @@ test "AsyncCmdCache: a hanging command never blocks value() and is killed at the
     defer cache.deinit();
 
     // 100 calls to a command that never exits: every one must return promptly.
-    const t0 = std.time.milliTimestamp();
+    const t0 = compat.milliTimestamp();
     var i: usize = 0;
     while (i < 100) : (i += 1) {
         try testing.expect(cache.value("sleep 300", 50) == null);
         cache.poll();
     }
-    const elapsed = std.time.milliTimestamp() - t0;
+    const elapsed = compat.milliTimestamp() - t0;
     try testing.expect(elapsed < 1000); // the OLD code would have hung forever here
 }
 
@@ -660,7 +680,7 @@ test "AsyncCmdCache: succeeded() reflects exit status without blocking" {
     var n: usize = 0;
     while (n < 100) : (n += 1) {
         cache2.poll();
-        std.Thread.sleep(5 * std.time.ns_per_ms);
+        compat.sleepNs(5 * std.time.ns_per_ms);
     }
     try testing.expect(!cache2.succeeded("false", 10_000));
 }
@@ -710,13 +730,13 @@ test "AsyncCmdCache: resultArgv keeps timeout(1) semantics without blocking" {
     const argv = [_][]const u8{ "timeout", "0.100s", "/bin/bash", "-lc", "sleep 30" };
 
     // The call itself must return instantly even though the command sleeps 30s.
-    const t0 = std.time.milliTimestamp();
+    const t0 = compat.milliTimestamp();
     var i: usize = 0;
     while (i < 50) : (i += 1) {
         const r = cache.resultArgv("exec-timeout", &argv, 10_000);
         try testing.expect(!r.done); // still running; never a fabricated value
     }
-    try testing.expect(std.time.milliTimestamp() - t0 < 500);
+    try testing.expect(compat.milliTimestamp() - t0 < 500);
 
     const landed = struct {
         fn f(c: *AsyncCmdCache) bool {
@@ -801,12 +821,12 @@ test "AsyncCmdCache: spawnDetached never blocks and leaves no zombies" {
     // would have frozen the UI for 30 seconds.
     const argv = [_][]const u8{ "/bin/bash", "-c", "sleep 3" };
 
-    const t0 = std.time.milliTimestamp();
+    const t0 = compat.milliTimestamp();
     var i: usize = 0;
     while (i < 10) : (i += 1) {
         try testing.expect(cache.spawnDetached(&argv, null));
     }
-    const spawn_ms = std.time.milliTimestamp() - t0;
+    const spawn_ms = compat.milliTimestamp() - t0;
     try testing.expect(spawn_ms < 1500); // the old wait() path: ~30_000
 
     // And they must be reaped in the background, not left as zombies.
@@ -832,23 +852,23 @@ test "AsyncCmdCache: a command that IGNORES SIGTERM is still killed, without blo
     var i: usize = 0;
     while (i < 40) : (i += 1) {
         cache.poll();
-        std.Thread.sleep(10 * std.time.ns_per_ms);
+        compat.sleepNs(10 * std.time.ns_per_ms);
     }
     const e = cache.entries.get("sigterm-proof").?;
     try testing.expect(e.child != null); // in flight, ignoring SIGTERM
-    const pid = e.child.?.id;
+    const pid = e.child.?.id.?;
 
     // Shutdown must not block, even though SIGTERM is useless against it.
-    const t0 = std.time.milliTimestamp();
+    const t0 = compat.milliTimestamp();
     cache.deinit();
-    const elapsed = std.time.milliTimestamp() - t0;
+    const elapsed = compat.milliTimestamp() - t0;
     try testing.expect(elapsed < 1000); // Child.kill() here would never return
 
     // And it must really be dead — killed, not merely abandoned.
     var waited: usize = 0;
     var gone = false;
     while (waited < 200) : (waited += 1) {
-        if (posix.kill(pid, 0)) |_| {} else |err| {
+        if (posix.kill(pid, @enumFromInt(0))) |_| {} else |err| {
             if (err == error.ProcessNotFound) {
                 gone = true;
                 break;
@@ -856,11 +876,11 @@ test "AsyncCmdCache: a command that IGNORES SIGTERM is still killed, without blo
         }
         // A reaped-but-unwaited child is a zombie: signal 0 still "succeeds".
         // Reap it here (we are its parent) to settle the question.
-        if (posix.waitpid(pid, posix.W.NOHANG).pid != 0) {
+        if (compat.waitpid(pid, posix.W.NOHANG).pid != 0) {
             gone = true;
             break;
         }
-        std.Thread.sleep(10 * std.time.ns_per_ms);
+        compat.sleepNs(10 * std.time.ns_per_ms);
     }
     try testing.expect(gone);
 }
@@ -882,7 +902,7 @@ test "AsyncCmdCache: spawnDetached refuses to grow without bound" {
 
     // Don't leave 256 sleeps behind for the rest of the suite.
     for (cache.detached.items) |*c| {
-        _ = posix.kill(c.id, posix.SIG.KILL) catch {};
+        if (c.id) |pid| _ = posix.kill(pid, posix.SIG.KILL) catch {};
     }
     const all_reaped = struct {
         fn f(c: *AsyncCmdCache) bool {

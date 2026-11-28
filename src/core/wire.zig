@@ -1,5 +1,6 @@
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 const build_options = @import("build_options");
 const log = std.log.scoped(.wire);
 
@@ -448,7 +449,7 @@ pub const SessionSyncFloat = extern struct {
     /// The family this float belongs to: its parent's uuid, and which chip it
     /// is. `has_parent_float` is 0 for a top-level float, whose
     /// `parent_float` bytes are then meaningless rather than a uuid of zeros.
-    parent_float: [32]u8 align(1) = .{0} ** 32,
+    parent_float: [32]u8 align(1) = @splat(0),
     has_parent_float: u8 align(1) = 0,
     family_index: u8 align(1) = 0,
 };
@@ -756,7 +757,7 @@ pub const FloatRequest = extern struct {
     /// the parent is. SES forwards this request to the owning frontend
     /// unchanged, and the frontend owns float state, so the parent only has to
     /// be named here — no daemon-side handling at all.
-    parent_pane: [32]u8 align(1) = .{0} ** 32,
+    parent_pane: [32]u8 align(1) = @splat(0),
 };
 
 /// FloatCreated: response when float is created (no wait).
@@ -787,7 +788,7 @@ pub const DetachSession = extern struct {
 /// Followed by: session name bytes (name_len), then error message bytes (error_len).
 pub const DetachSessionResult = extern struct {
     success: u8 align(1),
-    session_id: [32]u8 align(1) = .{0} ** 32,
+    session_id: [32]u8 align(1) = @splat(0),
     pane_count: u16 align(1) = 0,
     name_len: u16 align(1) = 0,
     error_len: u16 align(1) = 0,
@@ -1341,12 +1342,12 @@ pub fn writeAll(fd: posix.fd_t, data: []const u8) !void {
 }
 
 pub fn writeAllTimeout(fd: posix.fd_t, data: []const u8, timeout_ms: i32) !void {
-    const deadline_ms = std.time.milliTimestamp() + timeout_ms;
+    const deadline_ms = compat.milliTimestamp() + timeout_ms;
     var off: usize = 0;
     while (off < data.len) {
-        const n = posix.write(fd, data[off..]) catch |err| switch (err) {
+        const n = compat.writeFd(fd, data[off..]) catch |err| switch (err) {
             error.WouldBlock => {
-                const remaining_ms = deadline_ms - std.time.milliTimestamp();
+                const remaining_ms = deadline_ms - compat.milliTimestamp();
                 if (remaining_ms <= 0) return error.Timeout;
                 waitWritableTimeout(fd, @intCast(@min(remaining_ms, @as(i64, std.math.maxInt(i32))))) catch |wait_err| return wait_err;
                 continue;
@@ -1364,12 +1365,12 @@ pub fn readExact(fd: posix.fd_t, buf: []u8) !void {
 
 pub fn readExactTimeout(fd: posix.fd_t, buf: []u8, timeout_ms: i32) !void {
     var off: usize = 0;
-    const deadline_ms = std.time.milliTimestamp() + @as(i64, timeout_ms);
+    const deadline_ms = compat.milliTimestamp() + @as(i64, timeout_ms);
 
     while (off < buf.len) {
         const n = posix.read(fd, buf[off..]) catch |err| switch (err) {
             error.WouldBlock => {
-                const remaining_ms = deadline_ms - std.time.milliTimestamp();
+                const remaining_ms = deadline_ms - compat.milliTimestamp();
                 if (remaining_ms <= 0) return error.Timeout;
                 waitReadableTimeout(fd, @intCast(@min(remaining_ms, @as(i64, std.math.maxInt(i32))))) catch |wait_err| return wait_err;
                 continue;

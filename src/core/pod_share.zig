@@ -6,7 +6,7 @@
 //! another process that can be wedged while a user is trying to cut a stream.
 
 const std = @import("std");
-const posix = std.posix;
+const compat = @import("compat.zig");
 
 const ipc = @import("ipc.zig");
 const wire = @import("wire.zig");
@@ -35,7 +35,7 @@ pub fn request(allocator: std.mem.Allocator, uuid: []const u8, cmd: wire.PodShar
 /// name or an explicit path, neither of which is a uuid.
 pub fn requestPath(socket_path: []const u8, cmd: wire.PodShareCmd) !Status {
     const client = try ipc.Client.connect(socket_path);
-    defer posix.close(client.fd);
+    defer compat.closeFd(client.fd);
 
     // Handshake and command in one write: the pod reads the two-byte preamble
     // and then does a bounded read for the command, so splitting them across

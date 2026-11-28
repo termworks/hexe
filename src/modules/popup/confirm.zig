@@ -1,4 +1,5 @@
 const std = @import("std");
+const core = @import("core");
 const style = @import("style.zig");
 pub const Style = style.Style;
 pub const Color = style.Color;
@@ -58,7 +59,7 @@ pub const Confirm = struct {
             .result = null,
             .cancelled = false,
             .timeout_ms = opts.timeout_ms,
-            .created_at = std.time.milliTimestamp(),
+            .created_at = core.compat.milliTimestamp(),
         };
     }
 
@@ -181,7 +182,7 @@ pub const Confirm = struct {
     /// Check if the popup has timed out
     pub fn isTimedOut(self: *Confirm) bool {
         if (self.timeout_ms) |timeout| {
-            const now = std.time.milliTimestamp();
+            const now = core.compat.milliTimestamp();
             return (now - self.created_at) >= timeout;
         }
         return false;

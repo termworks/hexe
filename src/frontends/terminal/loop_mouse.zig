@@ -27,7 +27,7 @@ fn runStatusbarAction(state: *State, command: []const u8) void {
     };
     defer state.allocator.free(wrapped);
 
-    var env_map_opt = std.process.getEnvMap(state.allocator) catch |err| blk: {
+    var env_map_opt = core.compat.getEnvMap(state.allocator) catch |err| blk: {
         core.logging.logError("terminal", "failed to copy environment for status action", err);
         break :blk null;
     };
@@ -61,7 +61,7 @@ fn runStatusbarAction(state: *State, command: []const u8) void {
     // forever if it hangs. Use `/bin/sh -c` (not `/bin/bash`, which does not
     // exist on minimal/NixOS systems).
     const argv = [_][]const u8{ "/bin/sh", "-c", wrapped };
-    const env: ?*const std.process.EnvMap = if (env_map_opt) |*m| m else null;
+    const env: ?*const std.process.Environ.Map = if (env_map_opt) |*m| m else null;
     if (!state.async_cmds.spawnDetached(&argv, env)) {
         state.notifications.showFor("status action spawn failed", 1400);
     }
@@ -560,9 +560,9 @@ fn copySelectionRange(state: *State, pane: *Pane, range: anytype) bool {
 }
 
 fn copyTextToSystemClipboard(state: *State, bytes: []const u8) bool {
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     var buf: [256]u8 = undefined;
-    var writer = stdout.writer(&buf);
+    var writer = stdout.writerStreaming(core.compat.io(), &buf);
     state.renderer.vx.copyToSystemClipboard(&writer.interface, bytes, state.allocator) catch |err| {
         core.logging.logError("terminal", "failed to copy mouse selection to system clipboard", err);
         state.notifications.showFor("Clipboard copy failed", 1400);
@@ -905,7 +905,7 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
                 // Title move/rename (only if title exists and click is on it).
                 if (float_title.hitTestTitle(state, fp, ev.x, ev.y)) {
                     // Double-click title: begin rename in-place.
-                    const now_ms = std.time.milliTimestamp();
+                    const now_ms = core.compat.milliTimestamp();
                     const same = state.mouse_title_last_uuid != null and std.mem.eql(u8, &state.mouse_title_last_uuid.?, &fp.uuid);
                     const within_time = now_ms - state.mouse_title_last_ms <= 400;
                     const within_dist = absDiffU16(ev.x, state.mouse_title_last_x) <= 1 and absDiffU16(ev.y, state.mouse_title_last_y) <= 1;
@@ -955,7 +955,7 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
             if (use_mux_selection) {
                 const local = toLocalClamped(t.pane, ev.x, ev.y);
 
-                const now_ms = std.time.milliTimestamp();
+                const now_ms = core.compat.milliTimestamp();
                 const same_pane = state.mouse_click_last_pane_uuid != null and std.mem.eql(u8, &state.mouse_click_last_pane_uuid.?, &t.pane.uuid);
                 const within_time = now_ms - state.mouse_click_last_ms <= 400;
                 const within_dist = absDiffU16(local.x, state.mouse_click_last_x) <= 1 and absDiffU16(local.y, state.mouse_click_last_y) <= 1;

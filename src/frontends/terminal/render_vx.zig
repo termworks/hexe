@@ -1,5 +1,6 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
+const core = @import("core");
 const CursorInfo = @import("render_core.zig").CursorInfo;
 
 fn mapCursorShape(style: u8) vaxis.Cell.CursorShape {
@@ -52,7 +53,7 @@ pub fn resizeVaxisForSize(allocator: std.mem.Allocator, vx: *vaxis.Vaxis, width:
     vx.screen_last = try vaxis.AllocatingScreen.init(allocator, width, height);
 }
 
-pub fn renderFrame(vx: *vaxis.Vaxis, stdout: std.fs.File, cursor: CursorInfo, force_full: bool) !void {
+pub fn renderFrame(vx: *vaxis.Vaxis, stdout: std.Io.File, cursor: CursorInfo, force_full: bool) !void {
     vx.screen.cursor_vis = cursor.visible;
     if (cursor.visible) {
         vx.screen.cursor = .{ .col = cursor.x, .row = cursor.y };
@@ -64,7 +65,7 @@ pub fn renderFrame(vx: *vaxis.Vaxis, stdout: std.fs.File, cursor: CursorInfo, fo
     }
 
     var write_buf: [8192]u8 = undefined;
-    var writer = stdout.writer(&write_buf);
+    var writer = stdout.writerStreaming(core.compat.io(), &write_buf);
     try vx.render(&writer.interface);
     try writer.interface.flush();
 

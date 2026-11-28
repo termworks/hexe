@@ -218,7 +218,7 @@ pub const Pane = struct {
 
     pub fn beginBacklogReplay(self: *Pane) void {
         self.backlog_replaying = true;
-        self.backlog_replay_started_ms = std.time.milliTimestamp();
+        self.backlog_replay_started_ms = core.compat.milliTimestamp();
     }
 
     /// Initialize a pane backed by a per-pane pod process.
@@ -396,33 +396,25 @@ pub const Pane = struct {
 
     /// Scroll up by given number of lines
     pub fn scrollUp(self: *Pane, lines: u32) void {
-        self.vt.terminal.scrollViewport(.{ .delta = -@as(isize, @intCast(lines)) }) catch |err| {
-            core.logging.logError("terminal", "scroll up failed", err);
-        };
+        self.vt.terminal.scrollViewport(.{ .delta = -@as(isize, @intCast(lines)) });
         self.vt.invalidateRenderState();
     }
 
     /// Scroll down by given number of lines
     pub fn scrollDown(self: *Pane, lines: u32) void {
-        self.vt.terminal.scrollViewport(.{ .delta = @as(isize, @intCast(lines)) }) catch |err| {
-            core.logging.logError("terminal", "scroll down failed", err);
-        };
+        self.vt.terminal.scrollViewport(.{ .delta = @as(isize, @intCast(lines)) });
         self.vt.invalidateRenderState();
     }
 
     /// Scroll to top of history
     pub fn scrollToTop(self: *Pane) void {
-        self.vt.terminal.scrollViewport(.top) catch |err| {
-            core.logging.logError("terminal", "scroll to top failed", err);
-        };
+        self.vt.terminal.scrollViewport(.top);
         self.vt.invalidateRenderState();
     }
 
     /// Scroll to bottom (current output)
     pub fn scrollToBottom(self: *Pane) void {
-        self.vt.terminal.scrollViewport(.bottom) catch |err| {
-            core.logging.logError("terminal", "scroll to bottom failed", err);
-        };
+        self.vt.terminal.scrollViewport(.bottom);
         self.vt.invalidateRenderState();
     }
 

@@ -761,26 +761,26 @@ pub const FloatView = session_model.SessionFloat;
 
 test "SessionView.fromSnapshot keeps frontend-neutral tab pane and float state" {
     const allocator = std.testing.allocator;
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
     snapshot.base_root = try allocator.dupe(u8, "/tmp/hexe");
     snapshot.active_tab = 0;
-    snapshot.focused_pane_uuid = [_]u8{'p'} ** 32;
-    snapshot.active_float_uuid = [_]u8{'f'} ** 32;
+    snapshot.focused_pane_uuid = @splat('p');
+    snapshot.active_float_uuid = @splat('f');
 
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @splat('t'),
         .name = try allocator.dupe(u8, "main"),
-        .focused_pane_uuid = [_]u8{'p'} ** 32,
+        .focused_pane_uuid = @splat('p'),
         .allocator = allocator,
     });
-    try snapshot.panes.put([_]u8{'p'} ** 32, .{
-        .uuid = [_]u8{'p'} ** 32,
+    try snapshot.panes.put(@splat('p'), .{
+        .uuid = @splat('p'),
         .kind = .split,
         .parent_tab = 0,
     });
-    try snapshot.panes.put([_]u8{'f'} ** 32, .{
-        .uuid = [_]u8{'f'} ** 32,
+    try snapshot.panes.put(@splat('f'), .{
+        .uuid = @splat('f'),
         .kind = .float,
         .parent_tab = 0,
         .sticky = true,
@@ -788,7 +788,7 @@ test "SessionView.fromSnapshot keeps frontend-neutral tab pane and float state" 
         .float_key = '3',
     });
     try snapshot.floats.append(allocator, .{
-        .pane_uuid = [_]u8{'f'} ** 32,
+        .pane_uuid = @splat('f'),
         .parent_tab = 0,
         .sticky = true,
         .is_pwd = true,
@@ -804,17 +804,17 @@ test "SessionView.fromSnapshot keeps frontend-neutral tab pane and float state" 
     try std.testing.expectEqual(@as(usize, 1), view.tabs.items.len);
     try std.testing.expectEqual(@as(usize, 2), view.panes.items.len);
     try std.testing.expectEqual(@as(usize, 1), view.floats.items.len);
-    try std.testing.expectEqualSlices(u8, "main", view.findTab([_]u8{'t'} ** 32).?.name);
-    try std.testing.expect(view.findPane([_]u8{'f'} ** 32).?.sticky);
-    try std.testing.expectEqual(@as(u8, '3'), view.findFloat([_]u8{'f'} ** 32).?.float_key);
+    try std.testing.expectEqualSlices(u8, "main", view.findTab(@splat('t')).?.name);
+    try std.testing.expect(view.findPane(@splat('f')).?.sticky);
+    try std.testing.expectEqual(@as(u8, '3'), view.findFloat(@splat('f')).?.float_key);
 }
 
 test "SessionView stores frontend-neutral pane runtime metadata" {
     const allocator = std.testing.allocator;
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
-    try snapshot.panes.put([_]u8{'p'} ** 32, .{
-        .uuid = [_]u8{'p'} ** 32,
+    try snapshot.panes.put(@splat('p'), .{
+        .uuid = @splat('p'),
         .kind = .split,
         .parent_tab = 0,
     });
@@ -822,8 +822,8 @@ test "SessionView stores frontend-neutral pane runtime metadata" {
     var view = try SessionView.fromSnapshot(allocator, &snapshot);
     defer view.deinit();
 
-    try view.applyPaneName([_]u8{'p'} ** 32, "editor");
-    try view.applyPaneShell([_]u8{'p'} ** 32, .{
+    try view.applyPaneName(@splat('p'), "editor");
+    try view.applyPaneShell(@splat('p'), .{
         .cmd = @constCast("nvim"),
         .cwd = @constCast("/tmp/project"),
         .status = 0,
@@ -832,12 +832,12 @@ test "SessionView stores frontend-neutral pane runtime metadata" {
         .running = true,
         .started_at_ms = 99,
     });
-    try view.applyPaneProc([_]u8{'p'} ** 32, .{
+    try view.applyPaneProc(@splat('p'), .{
         .name = @constCast("nvim"),
         .pid = 1234,
     });
 
-    const pane = view.findPane([_]u8{'p'} ** 32).?;
+    const pane = view.findPane(@splat('p')).?;
     try std.testing.expectEqualStrings("editor", pane.name.?);
     try std.testing.expectEqualStrings("nvim", pane.shell_cmd.?);
     try std.testing.expectEqualStrings("/tmp/project", pane.shell_cwd.?);
@@ -850,46 +850,46 @@ test "SessionView stores frontend-neutral pane runtime metadata" {
 
 test "SessionView can mark pane exits in shared state" {
     const allocator = std.testing.allocator;
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
-    try snapshot.panes.put([_]u8{'p'} ** 32, .{
-        .uuid = [_]u8{'p'} ** 32,
+    try snapshot.panes.put(@splat('p'), .{
+        .uuid = @splat('p'),
         .kind = .split,
     });
 
     var view = try SessionView.fromSnapshot(allocator, &snapshot);
     defer view.deinit();
 
-    try view.applyPaneExited([_]u8{'p'} ** 32);
-    try std.testing.expect(view.findPane([_]u8{'p'} ** 32).?.exited);
+    try view.applyPaneExited(@splat('p'));
+    try std.testing.expect(view.findPane(@splat('p')).?.exited);
 }
 
 test "SessionView applies frontend-neutral focus and active tab mutations" {
     const allocator = std.testing.allocator;
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @splat('t'),
         .name = try allocator.dupe(u8, "main"),
         .allocator = allocator,
     });
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'u'} ** 32,
+        .uuid = @splat('u'),
         .name = try allocator.dupe(u8, "two"),
         .allocator = allocator,
     });
-    try snapshot.panes.put([_]u8{'p'} ** 32, .{
-        .uuid = [_]u8{'p'} ** 32,
+    try snapshot.panes.put(@splat('p'), .{
+        .uuid = @splat('p'),
         .kind = .split,
         .parent_tab = 0,
     });
-    try snapshot.panes.put([_]u8{'f'} ** 32, .{
-        .uuid = [_]u8{'f'} ** 32,
+    try snapshot.panes.put(@splat('f'), .{
+        .uuid = @splat('f'),
         .kind = .float,
         .parent_tab = 0,
     });
     try snapshot.floats.append(allocator, .{
-        .pane_uuid = [_]u8{'f'} ** 32,
+        .pane_uuid = @splat('f'),
         .parent_tab = 0,
     });
 
@@ -897,31 +897,31 @@ test "SessionView applies frontend-neutral focus and active tab mutations" {
     defer view.deinit();
 
     try view.applyActiveTab(1);
-    try view.applyActiveFloat([_]u8{'f'} ** 32);
-    try view.applyFocusedPane([_]u8{'p'} ** 32);
+    try view.applyActiveFloat(@splat('f'));
+    try view.applyFocusedPane(@splat('p'));
 
     try std.testing.expectEqual(@as(usize, 1), view.active_tab);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'f'} ** 32), &view.active_float_uuid.?);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'p'} ** 32), &view.focused_pane_uuid.?);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'p'} ** 32), &view.tabs.items[0].focused_pane_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('f')), &view.active_float_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('p')), &view.focused_pane_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('p')), &view.tabs.items[0].focused_pane_uuid.?);
 }
 
 test "SessionView validates per-tab split focus mutations" {
     const allocator = std.testing.allocator;
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @splat('t'),
         .name = try allocator.dupe(u8, "main"),
         .allocator = allocator,
     });
-    try snapshot.panes.put([_]u8{'p'} ** 32, .{
-        .uuid = [_]u8{'p'} ** 32,
+    try snapshot.panes.put(@splat('p'), .{
+        .uuid = @splat('p'),
         .kind = .split,
         .parent_tab = 0,
     });
-    try snapshot.panes.put([_]u8{'f'} ** 32, .{
-        .uuid = [_]u8{'f'} ** 32,
+    try snapshot.panes.put(@splat('f'), .{
+        .uuid = @splat('f'),
         .kind = .float,
         .parent_tab = 0,
     });
@@ -929,109 +929,109 @@ test "SessionView validates per-tab split focus mutations" {
     var view = try SessionView.fromSnapshot(allocator, &snapshot);
     defer view.deinit();
 
-    try view.applyTabFocusedPane(0, [_]u8{'p'} ** 32);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'p'} ** 32), &view.tabs.items[0].focused_pane_uuid.?);
-    try std.testing.expectError(error.InvalidFocusedPane, view.applyTabFocusedPane(0, [_]u8{'f'} ** 32));
+    try view.applyTabFocusedPane(0, @splat('p'));
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('p')), &view.tabs.items[0].focused_pane_uuid.?);
+    try std.testing.expectError(error.InvalidFocusedPane, view.applyTabFocusedPane(0, @splat('f')));
 }
 
 test "SessionView removes tabs and reindexes frontend-neutral parents" {
     const allocator = std.testing.allocator;
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
     snapshot.active_tab = 1;
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @splat('t'),
         .name = try allocator.dupe(u8, "one"),
         .allocator = allocator,
     });
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'u'} ** 32,
+        .uuid = @splat('u'),
         .name = try allocator.dupe(u8, "two"),
         .allocator = allocator,
     });
-    try snapshot.panes.put([_]u8{'p'} ** 32, .{
-        .uuid = [_]u8{'p'} ** 32,
+    try snapshot.panes.put(@splat('p'), .{
+        .uuid = @splat('p'),
         .kind = .split,
         .parent_tab = 0,
     });
-    try snapshot.panes.put([_]u8{'q'} ** 32, .{
-        .uuid = [_]u8{'q'} ** 32,
+    try snapshot.panes.put(@splat('q'), .{
+        .uuid = @splat('q'),
         .kind = .split,
         .parent_tab = 1,
     });
-    try snapshot.panes.put([_]u8{'f'} ** 32, .{
-        .uuid = [_]u8{'f'} ** 32,
+    try snapshot.panes.put(@splat('f'), .{
+        .uuid = @splat('f'),
         .kind = .float,
         .parent_tab = 1,
     });
-    try snapshot.panes.put([_]u8{'g'} ** 32, .{
-        .uuid = [_]u8{'g'} ** 32,
+    try snapshot.panes.put(@splat('g'), .{
+        .uuid = @splat('g'),
         .kind = .float,
         .parent_tab = 0,
     });
     try snapshot.floats.append(allocator, .{
-        .pane_uuid = [_]u8{'f'} ** 32,
+        .pane_uuid = @splat('f'),
         .parent_tab = 1,
     });
     try snapshot.floats.append(allocator, .{
-        .pane_uuid = [_]u8{'g'} ** 32,
+        .pane_uuid = @splat('g'),
         .parent_tab = 0,
     });
 
     var view = try SessionView.fromSnapshot(allocator, &snapshot);
     defer view.deinit();
 
-    try view.applyActiveFloat([_]u8{'g'} ** 32);
+    try view.applyActiveFloat(@splat('g'));
     try view.applyRemoveTab(0, 0);
 
     try std.testing.expectEqual(@as(usize, 1), view.tabs.items.len);
-    try std.testing.expect(view.findPane([_]u8{'p'} ** 32) == null);
-    try std.testing.expect(view.findPane([_]u8{'g'} ** 32) == null);
-    try std.testing.expect(view.findFloat([_]u8{'g'} ** 32) == null);
-    try std.testing.expectEqual(@as(?usize, 0), view.findPane([_]u8{'q'} ** 32).?.parent_tab);
-    try std.testing.expectEqual(@as(?usize, 0), view.findFloat([_]u8{'f'} ** 32).?.parent_tab);
+    try std.testing.expect(view.findPane(@splat('p')) == null);
+    try std.testing.expect(view.findPane(@splat('g')) == null);
+    try std.testing.expect(view.findFloat(@splat('g')) == null);
+    try std.testing.expectEqual(@as(?usize, 0), view.findPane(@splat('q')).?.parent_tab);
+    try std.testing.expectEqual(@as(?usize, 0), view.findFloat(@splat('f')).?.parent_tab);
     try std.testing.expect(view.active_float_uuid == null);
     try std.testing.expectEqual(@as(usize, 0), view.active_tab);
 }
 
 test "SessionView adds tabs and reindexes frontend-neutral parents" {
     const allocator = std.testing.allocator;
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @splat('t'),
         .name = try allocator.dupe(u8, "one"),
         .allocator = allocator,
     });
-    try snapshot.panes.put([_]u8{'p'} ** 32, .{
-        .uuid = [_]u8{'p'} ** 32,
+    try snapshot.panes.put(@splat('p'), .{
+        .uuid = @splat('p'),
         .kind = .split,
         .parent_tab = 0,
     });
-    try snapshot.panes.put([_]u8{'f'} ** 32, .{
-        .uuid = [_]u8{'f'} ** 32,
+    try snapshot.panes.put(@splat('f'), .{
+        .uuid = @splat('f'),
         .kind = .float,
         .parent_tab = 0,
     });
     try snapshot.floats.append(allocator, .{
-        .pane_uuid = [_]u8{'f'} ** 32,
+        .pane_uuid = @splat('f'),
         .parent_tab = 0,
     });
 
     var view = try SessionView.fromSnapshot(allocator, &snapshot);
     defer view.deinit();
 
-    try view.applyActiveFloat([_]u8{'f'} ** 32);
-    try view.applyAddTab(0, [_]u8{'u'} ** 32, "inserted", [_]u8{'q'} ** 32);
+    try view.applyActiveFloat(@splat('f'));
+    try view.applyAddTab(0, @splat('u'), "inserted", @splat('q'));
 
     try std.testing.expectEqual(@as(usize, 2), view.tabs.items.len);
     try std.testing.expectEqualSlices(u8, "inserted", view.tabs.items[0].name);
-    try std.testing.expectEqual(@as(?usize, 1), view.findPane([_]u8{'p'} ** 32).?.parent_tab);
-    try std.testing.expectEqual(@as(?usize, 1), view.findFloat([_]u8{'f'} ** 32).?.parent_tab);
-    try std.testing.expectEqual(@as(?usize, 0), view.findPane([_]u8{'q'} ** 32).?.parent_tab);
+    try std.testing.expectEqual(@as(?usize, 1), view.findPane(@splat('p')).?.parent_tab);
+    try std.testing.expectEqual(@as(?usize, 1), view.findFloat(@splat('f')).?.parent_tab);
+    try std.testing.expectEqual(@as(?usize, 0), view.findPane(@splat('q')).?.parent_tab);
     try std.testing.expectEqual(@as(usize, 0), view.active_tab);
     try std.testing.expect(view.active_float_uuid == null);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'q'} ** 32), &view.focused_pane_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('q')), &view.focused_pane_uuid.?);
 }
 
 test "SessionView applies split-pane additions in shared state" {
@@ -1041,18 +1041,18 @@ test "SessionView applies split-pane additions in shared state" {
     // Needs the resize-model semantics pinned down. See PLAN.md 2.2.
     try dormantSkip();
     const allocator = std.testing.allocator;
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
     const root_p = try allocator.create(session_model.SessionLayoutNode);
-    root_p.* = .{ .pane = [_]u8{'p'} ** 32 };
+    root_p.* = .{ .pane = @splat('p') };
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @splat('t'),
         .name = try allocator.dupe(u8, "one"),
         .root = root_p,
         .allocator = allocator,
     });
-    try snapshot.panes.put([_]u8{'p'} ** 32, .{
-        .uuid = [_]u8{'p'} ** 32,
+    try snapshot.panes.put(@splat('p'), .{
+        .uuid = @splat('p'),
         .kind = .split,
         .parent_tab = 0,
     });
@@ -1060,22 +1060,22 @@ test "SessionView applies split-pane additions in shared state" {
     var view = try SessionView.fromSnapshot(allocator, &snapshot);
     defer view.deinit();
 
-    try view.applySplitPane(0, [_]u8{'p'} ** 32, [_]u8{'q'} ** 32, [_]u8{'q'} ** 32, .vertical);
+    try view.applySplitPane(0, @splat('p'), @splat('q'), @splat('q'), .vertical);
 
     try std.testing.expectEqual(@as(usize, 2), view.panes.items.len);
-    try std.testing.expectEqual(@as(?usize, 0), view.findPane([_]u8{'q'} ** 32).?.parent_tab);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'q'} ** 32), &view.focused_pane_uuid.?);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'q'} ** 32), &view.tabs.items[0].focused_pane_uuid.?);
+    try std.testing.expectEqual(@as(?usize, 0), view.findPane(@splat('q')).?.parent_tab);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('q')), &view.focused_pane_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('q')), &view.tabs.items[0].focused_pane_uuid.?);
 
     const root = view.tabs.items[0].root.?;
     switch (root.*) {
         .split => |*split| {
             try std.testing.expectEqual(session_model.SessionSplitDir.vertical, split.dir);
-            try std.testing.expect(try view.applySplitRatio(0, [_]u8{'p'} ** 32, [_]u8{'q'} ** 32, 0.7));
+            try std.testing.expect(try view.applySplitRatio(0, @splat('p'), @splat('q'), 0.7));
             try std.testing.expectEqual(@as(f32, 0.7), split.ratio);
             const resize = (try view.applyResizeFocusedSplit(0, .down, 10, 1)).?;
-            try std.testing.expectEqualSlices(u8, &([_]u8{'p'} ** 32), &resize.first_anchor_uuid);
-            try std.testing.expectEqualSlices(u8, &([_]u8{'q'} ** 32), &resize.second_anchor_uuid);
+            try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('p')), &resize.first_anchor_uuid);
+            try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('q')), &resize.second_anchor_uuid);
             try std.testing.expect(std.math.approxEqAbs(f32, 0.8, resize.ratio, 0.0001));
             try std.testing.expect(std.math.approxEqAbs(f32, 0.8, split.ratio, 0.0001));
         },
@@ -1085,54 +1085,54 @@ test "SessionView applies split-pane additions in shared state" {
 
 test "SessionView removes panes and clears matching float state" {
     const allocator = std.testing.allocator;
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
     const root_p = try allocator.create(session_model.SessionLayoutNode);
-    root_p.* = .{ .pane = [_]u8{'p'} ** 32 };
+    root_p.* = .{ .pane = @splat('p') };
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @splat('t'),
         .name = try allocator.dupe(u8, "one"),
         .root = root_p,
         .allocator = allocator,
     });
-    try snapshot.panes.put([_]u8{'p'} ** 32, .{
-        .uuid = [_]u8{'p'} ** 32,
+    try snapshot.panes.put(@splat('p'), .{
+        .uuid = @splat('p'),
         .kind = .split,
         .parent_tab = 0,
     });
-    try snapshot.panes.put([_]u8{'f'} ** 32, .{
-        .uuid = [_]u8{'f'} ** 32,
+    try snapshot.panes.put(@splat('f'), .{
+        .uuid = @splat('f'),
         .kind = .float,
         .parent_tab = 0,
     });
     try snapshot.floats.append(allocator, .{
-        .pane_uuid = [_]u8{'f'} ** 32,
+        .pane_uuid = @splat('f'),
         .parent_tab = 0,
     });
 
     var view = try SessionView.fromSnapshot(allocator, &snapshot);
     defer view.deinit();
 
-    try view.applyActiveFloat([_]u8{'f'} ** 32);
-    try view.applyFocusedPane([_]u8{'f'} ** 32);
-    try view.applyRemovePane([_]u8{'f'} ** 32, [_]u8{'p'} ** 32);
+    try view.applyActiveFloat(@splat('f'));
+    try view.applyFocusedPane(@splat('f'));
+    try view.applyRemovePane(@splat('f'), @splat('p'));
 
-    try std.testing.expect(view.findPane([_]u8{'f'} ** 32) == null);
-    try std.testing.expect(view.findFloat([_]u8{'f'} ** 32) == null);
+    try std.testing.expect(view.findPane(@splat('f')) == null);
+    try std.testing.expect(view.findFloat(@splat('f')) == null);
     switch (view.tabs.items[0].root.?.*) {
-        .pane => |uuid| try std.testing.expectEqualSlices(u8, &([_]u8{'p'} ** 32), &uuid),
+        .pane => |uuid| try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('p')), &uuid),
         .split => return error.ExpectedPaneLayout,
     }
     try std.testing.expect(view.active_float_uuid == null);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'p'} ** 32), &view.focused_pane_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('p')), &view.focused_pane_uuid.?);
 }
 
 test "SessionView syncs float metadata and active focus" {
     const allocator = std.testing.allocator;
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @splat('t'),
         .name = try allocator.dupe(u8, "one"),
         .allocator = allocator,
     });
@@ -1141,7 +1141,7 @@ test "SessionView syncs float metadata and active focus" {
     defer view.deinit();
 
     try view.applySyncFloat(.{
-        .pane_uuid = [_]u8{'f'} ** 32,
+        .pane_uuid = @splat('f'),
         .parent_tab = 0,
         .visible = true,
         .sticky = true,
@@ -1152,15 +1152,15 @@ test "SessionView syncs float metadata and active focus" {
 
     try std.testing.expectEqual(@as(usize, 1), view.panes.items.len);
     try std.testing.expectEqual(@as(usize, 1), view.floats.items.len);
-    try std.testing.expect(view.findPane([_]u8{'f'} ** 32).?.sticky);
-    try std.testing.expect(view.findPane([_]u8{'f'} ** 32).?.is_pwd);
-    try std.testing.expectEqual(@as(u8, '3'), view.findFloat([_]u8{'f'} ** 32).?.float_key);
-    try std.testing.expectEqual(@as(u8, 80), view.findFloat([_]u8{'f'} ** 32).?.width_pct);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'f'} ** 32), &view.active_float_uuid.?);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'f'} ** 32), &view.focused_pane_uuid.?);
+    try std.testing.expect(view.findPane(@splat('f')).?.sticky);
+    try std.testing.expect(view.findPane(@splat('f')).?.is_pwd);
+    try std.testing.expectEqual(@as(u8, '3'), view.findFloat(@splat('f')).?.float_key);
+    try std.testing.expectEqual(@as(u8, 80), view.findFloat(@splat('f')).?.width_pct);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('f')), &view.active_float_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('f')), &view.focused_pane_uuid.?);
 
     try view.applySyncFloat(.{
-        .pane_uuid = [_]u8{'f'} ** 32,
+        .pane_uuid = @splat('f'),
         .parent_tab = 0,
         .visible = false,
         .sticky = true,
@@ -1169,11 +1169,11 @@ test "SessionView syncs float metadata and active focus" {
         .width_pct = 70,
     }, false);
     try std.testing.expectEqual(@as(usize, 1), view.floats.items.len);
-    try std.testing.expectEqual(@as(u8, 70), view.findFloat([_]u8{'f'} ** 32).?.width_pct);
+    try std.testing.expectEqual(@as(u8, 70), view.findFloat(@splat('f')).?.width_pct);
     try std.testing.expect(view.active_float_uuid == null);
 
-    try view.applyFloatGeometry([_]u8{'f'} ** 32, 55, 56, 57, 58, 2, 3);
-    const float = view.findFloat([_]u8{'f'} ** 32).?;
+    try view.applyFloatGeometry(@splat('f'), 55, 56, 57, 58, 2, 3);
+    const float = view.findFloat(@splat('f')).?;
     try std.testing.expectEqual(@as(u8, 55), float.width_pct);
     try std.testing.expectEqual(@as(u8, 56), float.height_pct);
     try std.testing.expectEqual(@as(u8, 57), float.pos_x_pct);
@@ -1184,38 +1184,38 @@ test "SessionView syncs float metadata and active focus" {
 
 test "SessionView replaces pane UUIDs and repairs references" {
     const allocator = std.testing.allocator;
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
-    snapshot.focused_pane_uuid = [_]u8{'o'} ** 32;
-    snapshot.active_float_uuid = [_]u8{'o'} ** 32;
+    snapshot.focused_pane_uuid = @splat('o');
+    snapshot.active_float_uuid = @splat('o');
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @splat('t'),
         .name = try allocator.dupe(u8, "one"),
-        .focused_pane_uuid = [_]u8{'o'} ** 32,
+        .focused_pane_uuid = @splat('o'),
         .allocator = allocator,
     });
-    try snapshot.panes.put([_]u8{'o'} ** 32, .{
-        .uuid = [_]u8{'o'} ** 32,
+    try snapshot.panes.put(@splat('o'), .{
+        .uuid = @splat('o'),
         .kind = .float,
         .parent_tab = 0,
     });
     try snapshot.floats.append(allocator, .{
-        .pane_uuid = [_]u8{'o'} ** 32,
+        .pane_uuid = @splat('o'),
         .parent_tab = 0,
     });
 
     var view = try SessionView.fromSnapshot(allocator, &snapshot);
     defer view.deinit();
 
-    try view.applyReplacePane([_]u8{'o'} ** 32, [_]u8{'n'} ** 32);
+    try view.applyReplacePane(@splat('o'), @splat('n'));
 
-    try std.testing.expect(view.findPane([_]u8{'o'} ** 32) == null);
-    try std.testing.expect(view.findFloat([_]u8{'o'} ** 32) == null);
-    try std.testing.expect(view.findPane([_]u8{'n'} ** 32) != null);
-    try std.testing.expect(view.findFloat([_]u8{'n'} ** 32) != null);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'n'} ** 32), &view.focused_pane_uuid.?);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'n'} ** 32), &view.active_float_uuid.?);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'n'} ** 32), &view.tabs.items[0].focused_pane_uuid.?);
+    try std.testing.expect(view.findPane(@splat('o')) == null);
+    try std.testing.expect(view.findFloat(@splat('o')) == null);
+    try std.testing.expect(view.findPane(@splat('n')) != null);
+    try std.testing.expect(view.findFloat(@splat('n')) != null);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('n')), &view.focused_pane_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('n')), &view.active_float_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('n')), &view.tabs.items[0].focused_pane_uuid.?);
 }
 
 /// Runtime-opaque skip for dormant tests that bit-rotted while the test

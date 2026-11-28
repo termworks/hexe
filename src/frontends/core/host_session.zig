@@ -108,7 +108,7 @@ test "FrontendHostSession maps generic host close/loss to stop requests" {
     const allocator = std.testing.allocator;
     var session = try FrontendHostSession.create(
         allocator,
-        [_]u8{'h'} ** 32,
+        @splat('h'),
         "host",
         .web,
         .{ .local_ipc = .{ .autostart_ses = false } },
@@ -132,7 +132,7 @@ test "FrontendHostSession refreshes shared view from runtime projection" {
     const allocator = std.testing.allocator;
     var session = try FrontendHostSession.create(
         allocator,
-        [_]u8{'v'} ** 32,
+        @splat('v'),
         "view",
         .web,
         .{ .local_ipc = .{ .autostart_ses = false } },

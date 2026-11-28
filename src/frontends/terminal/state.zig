@@ -1,8 +1,12 @@
 const std = @import("std");
 const posix = std.posix;
-const cregex = @cImport({
-    @cInclude("regex_shim.h");
-});
+const cregex = struct {
+    pub const hexe_regex_holder = opaque {};
+    pub extern "c" fn hexe_regex_create() ?*hexe_regex_holder;
+    pub extern "c" fn hexe_regex_destroy(holder: ?*hexe_regex_holder) void;
+    pub extern "c" fn hexe_regex_compile(holder: ?*hexe_regex_holder, pattern: [*:0]const u8) c_int;
+    pub extern "c" fn hexe_regex_match(holder: ?*const hexe_regex_holder, text: [*:0]const u8) c_int;
+};
 
 const core = @import("core");
 const lua_events = @import("lua_events.zig");
@@ -192,12 +196,12 @@ pub const State = struct {
     fn titleMatchesPattern(self: *const State, pattern: []const u8, title: ?[]const u8) bool {
         const title_text = title orelse return false;
         if (pattern.len == 0 or title_text.len == 0) return false;
-        const pattern_z = self.allocator.dupeZ(u8, pattern) catch |err| {
+        const pattern_z = self.allocator.dupeSentinel(u8, pattern, 0) catch |err| {
             core.logging.logError("terminal", "failed to allocate float match pattern", err);
             return false;
         };
         defer self.allocator.free(pattern_z);
-        const title_z = self.allocator.dupeZ(u8, title_text) catch |err| {
+        const title_z = self.allocator.dupeSentinel(u8, title_text, 0) catch |err| {
             core.logging.logError("terminal", "failed to allocate float title match text", err);
             return false;
         };
@@ -627,14 +631,14 @@ pub const State = struct {
             .startup_choice_pending = false,
             .startup_chooser_mode = .none,
             .startup_show_all = false,
-            .startup_initial_filter = .{0} ** 64,
+            .startup_initial_filter = @splat(0),
             .startup_initial_filter_len = 0,
-            .startup_kill_target = .{0} ** 8,
-            .startup_kill_name = .{0} ** 64,
+            .startup_kill_target = @splat(0),
+            .startup_kill_name = @splat(0),
             .startup_kill_name_len = 0,
-            .startup_attach_ids = .{.{0} ** 8} ** 64,
-            .startup_attach_names = .{.{0} ** 64} ** 64,
-            .startup_attach_name_lens = .{0} ** 64,
+            .startup_attach_ids = @splat(@splat(0)),
+            .startup_attach_names = @splat(@splat(0)),
+            .startup_attach_name_lens = @splat(0),
             .startup_attach_count = 0,
             .exit_summary = .{},
             .exit_from_shell_death = false,
@@ -941,9 +945,9 @@ pub const State = struct {
         const bytes = mouse_selection.extractText(self.allocator, pane, range) catch return;
         defer self.allocator.free(bytes);
         if (bytes.len == 0) return;
-        const stdout = std.fs.File.stdout();
+        const stdout = std.Io.File.stdout();
         var io_buf: [256]u8 = undefined;
-        var writer = stdout.writer(&io_buf);
+        var writer = stdout.writerStreaming(core.compat.io(), &io_buf);
         self.renderer.vx.copyToSystemClipboard(&writer.interface, bytes, self.allocator) catch return;
         self.notifications.showFor("Copied selection", 1200);
     }
@@ -1353,7 +1357,7 @@ pub const State = struct {
     pub fn publishSelfSocket(self: *State) void {
         const srv = if (self.api_server) |*s| s else return;
         const rt = self.config._lua_runtime orelse return;
-        _ = rt.lua.getGlobal("hexe") catch return;
+        _ = rt.lua.getGlobal("hexe");
         if (rt.lua.typeOf(-1) == .table) {
             _ = rt.lua.pushString(srv.path);
             rt.lua.setField(-2, "__self_socket");
@@ -1399,12 +1403,7 @@ pub const State = struct {
             // also holds `typing`. Everything else is spawned and forgotten.
             const wants_stream = plugin.access.has(.stream);
 
-            var child = std.process.Child.init(&.{ "/bin/sh", "-c", plugin.command }, self.allocator);
-            child.stdin_behavior = if (wants_stream) .Pipe else .Ignore;
-            child.stdout_behavior = if (wants_stream) .Pipe else .Ignore;
-            child.stderr_behavior = .Ignore;
-
-            var env_map = std.process.getEnvMap(self.allocator) catch |err| {
+            var env_map = core.compat.getEnvMap(self.allocator) catch |err| {
                 core.logging.logError("terminal", "plugin env copy failed", err);
                 continue;
             };
@@ -1414,20 +1413,24 @@ pub const State = struct {
             // Told what it holds, so it can fail loudly at startup instead of
             // discovering a missing grant halfway through doing something.
             var acc_buf: [96]u8 = undefined;
-            var acc_stream = std.io.fixedBufferStream(&acc_buf);
-            plugin.access.format(acc_stream.writer()) catch {};
-            env_map.put("HEXE_ACCESS", acc_stream.getWritten()) catch {};
-            child.env_map = &env_map;
-            // A package's command runs from the package, so a manifest can say
-            // `./backend.sh` without knowing where it was installed.
-            if (plugin.dir.len > 0) child.cwd = plugin.dir;
+            var acc_w = std.Io.Writer.fixed(&acc_buf);
+            plugin.access.format(&acc_w) catch {};
+            const acc_str = acc_w.buffered();
+            env_map.put("HEXE_ACCESS", acc_str) catch {};
 
-            child.spawn() catch |err| {
+            const child = std.process.spawn(core.compat.io(), .{
+                .argv = &.{ "/bin/sh", "-c", plugin.command },
+                .stdin = if (wants_stream) .pipe else .ignore,
+                .stdout = if (wants_stream) .pipe else .ignore,
+                .stderr = .ignore,
+                .environ_map = &env_map,
+                .cwd = if (plugin.dir.len > 0) .{ .path = plugin.dir } else .inherit,
+            }) catch |err| {
                 core.logging.logError("terminal", "failed to start plugin", err);
                 core.logging.warn("terminal", "plugin '{s}' did not start: {s}", .{ plugin.name, plugin.command });
                 continue;
             };
-            core.logging.warn("terminal", "started plugin '{s}' ({s}): {s}", .{ plugin.name, acc_stream.getWritten(), plugin.command });
+            core.logging.warn("terminal", "started plugin '{s}' ({s}): {s}", .{ plugin.name, acc_str, plugin.command });
 
             if (wants_stream) {
                 // Non-blocking: this is read from the render loop, and a plugin
@@ -1557,7 +1560,7 @@ pub const State = struct {
             core.logging.logError("terminal", "failed to enqueue OSC reply target", err);
             return;
         };
-        self.osc_reply_target_enqueued_ms.append(self.allocator, std.time.milliTimestamp()) catch |err| {
+        self.osc_reply_target_enqueued_ms.append(self.allocator, core.compat.milliTimestamp()) catch |err| {
             core.logging.logError("terminal", "failed to timestamp OSC reply target", err);
             if (self.osc_reply_targets.items.len > 0) {
                 _ = self.osc_reply_targets.pop();
@@ -1566,7 +1569,7 @@ pub const State = struct {
     }
 
     pub fn dequeueOscReplyTarget(self: *State) ?[32]u8 {
-        const now_ms = std.time.milliTimestamp();
+        const now_ms = core.compat.milliTimestamp();
         while (self.osc_reply_targets.items.len > 0) {
             const queued_at = if (self.osc_reply_target_enqueued_ms.items.len > 0)
                 self.osc_reply_target_enqueued_ms.items[0]
@@ -1590,7 +1593,7 @@ pub const State = struct {
             core.logging.logError("terminal", "failed to enqueue CSI reply target", err);
             return;
         };
-        self.csi_reply_target_enqueued_ms.append(self.allocator, std.time.milliTimestamp()) catch |err| {
+        self.csi_reply_target_enqueued_ms.append(self.allocator, core.compat.milliTimestamp()) catch |err| {
             core.logging.logError("terminal", "failed to timestamp CSI reply target", err);
             if (self.csi_reply_targets.items.len > 0) {
                 _ = self.csi_reply_targets.pop();
@@ -1599,7 +1602,7 @@ pub const State = struct {
     }
 
     pub fn dequeueCsiReplyTarget(self: *State) ?[32]u8 {
-        const now_ms = std.time.milliTimestamp();
+        const now_ms = core.compat.milliTimestamp();
         while (self.csi_reply_targets.items.len > 0) {
             const queued_at = if (self.csi_reply_target_enqueued_ms.items.len > 0)
                 self.csi_reply_target_enqueued_ms.items[0]
@@ -1660,7 +1663,7 @@ pub const State = struct {
         // but unique vs a fresh reattaching frontend. The pod uses it to tell a
         // reconnect (dedup by seq) from a reattach (reset the input stream).
         if (self.mux_vt_write_queue.epoch == 0) {
-            self.mux_vt_write_queue.epoch = std.crypto.random.int(u64) | 1; // never 0
+            self.mux_vt_write_queue.epoch = core.compat.random().int(u64) | 1; // never 0
         }
         @import("pane.zig").setSharedVtWriteQueue(&self.mux_vt_write_queue, self.allocator);
         // Register the async command runner too: from here on, every segment
@@ -2577,7 +2580,7 @@ pub const State = struct {
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
         var cwd = self.getReliableCwd(pane);
         if (cwd == null) {
-            cwd = std.posix.getcwd(&cwd_buf) catch |err| blk: {
+            cwd = core.compat.getcwd(&cwd_buf) catch |err| blk: {
                 core.logging.logError("terminal", "respawn dead pane: failed to get fallback cwd", err);
                 break :blk null;
             };

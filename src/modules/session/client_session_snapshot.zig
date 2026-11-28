@@ -10,7 +10,7 @@ pub fn ensureClientSessionSnapshot(
     client: *store_mod.Client,
 ) !*session_model.SessionSnapshot {
     if (client.session_snapshot == null) {
-        const session_id = client.session_id orelse [_]u8{'0'} ** 16;
+        const session_id = client.session_id orelse @as([16]u8, @splat('0'));
         const hex_id: [32]u8 = std.fmt.bytesToHex(&session_id, .lower);
         const session_name = client.session_name orelse "session";
         client.session_snapshot = try session_model.SessionSnapshot.initMinimal(allocator, hex_id, session_name);

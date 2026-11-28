@@ -4,6 +4,7 @@
 const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
+const compat = core.compat;
 const wire = core.wire;
 const server = @import("server.zig");
 const Server = server.Server;
@@ -155,7 +156,7 @@ pub fn handleBinaryUpdatePaneAux(self: *Server, fd: posix.fd_t, payload_len: u32
         }
         if (upa.has_fg_pid != 0) pane.fg_pid = upa.fg_pid;
         pane.is_float = (upa.is_floating != 0);
-        pane.pane_type = std.meta.intToEnum(store.PaneType, upa.pane_type) catch pane.pane_type;
+        pane.pane_type = std.enums.fromInt(store.PaneType, upa.pane_type) orelse pane.pane_type;
 
         replaceOwned(self, &pane.cwd, cwd, "cwd");
         replaceOwned(self, &pane.fg_process, fg, "fg_process");
@@ -353,7 +354,7 @@ pub fn handleCliGetPanePalette(self: *Server, fd: posix.fd_t, payload_len: u32) 
     // queued close fire later against whatever reused the fd number.
     defer {
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     if (payload_len < @sizeOf(wire.GetPanePalette)) {

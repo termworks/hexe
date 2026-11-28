@@ -10,7 +10,7 @@ const std = @import("std");
 ///
 /// Debug builds keep the full handler, because there the symbols are present
 /// and the trace is the whole point.
-pub const panic = if (@import("builtin").mode == .Debug)
+pub const panic = if (@import("builtin").mode == .debug)
     std.debug.FullPanic(std.debug.defaultPanic)
 else
     std.debug.simple_panic;
@@ -41,10 +41,6 @@ const ses_export = commands.ses_export;
 const ses_pipe = commands.ses_pipe;
 const ses_stats = commands.ses_stats;
 
-const c = @cImport({
-    @cInclude("stdlib.h");
-});
-
 const App = yazap.App;
 const Arg = yazap.Arg;
 const print = std.debug.print;
@@ -56,15 +52,11 @@ pub const std_options: std.Options = .{
 
 fn setEnvVar(key: []const u8, value: []const u8) void {
     if (key.len == 0 or value.len == 0) return;
-    const key_z = std.heap.c_allocator.dupeZ(u8, key) catch return;
-    defer std.heap.c_allocator.free(key_z);
-    const value_z = std.heap.c_allocator.dupeZ(u8, value) catch return;
-    defer std.heap.c_allocator.free(value_z);
-    _ = c.setenv(key_z.ptr, value_z.ptr, 1);
+    core.compat.setEnvVar(key, value);
 }
 
 fn hasInstanceEnv() bool {
-    if (std.posix.getenv("HEXE_INSTANCE")) |v| {
+    if (core.compat.getenv("HEXE_INSTANCE")) |v| {
         return v.len > 0;
     }
     return false;
@@ -172,7 +164,7 @@ fn runWebInspectSnapshot(allocator: std.mem.Allocator, snapshot_path: []const u8
         cli_ui.printErr("snapshot path is required", .{});
         return error.InvalidArgument;
     }
-    const json = try std.fs.cwd().readFileAlloc(allocator, snapshot_path, 16 * 1024 * 1024);
+    const json = try core.compat.readFileAlloc(allocator, snapshot_path, 16 * 1024 * 1024);
     defer allocator.free(json);
 
     var host = web_frontend.WebHost.init(allocator);
@@ -234,7 +226,7 @@ fn runFrontendServe(
     print("{s} host protocol: tick | render | resize <cols> <rows> | close | disconnect | exit\n", .{kind});
 
     var in_buf: [4096]u8 = undefined;
-    var stdin = std.fs.File.stdin().reader(&in_buf);
+    var stdin = std.Io.File.stdin().reader(core.compat.io(), &in_buf);
     while (true) {
         const line = stdin.interface.takeDelimiterExclusive('\n') catch |err| switch (err) {
             error.EndOfStream => break,
@@ -303,7 +295,7 @@ fn runSyslinkInspectSnapshot(allocator: std.mem.Allocator, snapshot_path: []cons
         cli_ui.printErr("snapshot path is required", .{});
         return error.InvalidArgument;
     }
-    const json = try std.fs.cwd().readFileAlloc(allocator, snapshot_path, 16 * 1024 * 1024);
+    const json = try core.compat.readFileAlloc(allocator, snapshot_path, 16 * 1024 * 1024);
     defer allocator.free(json);
 
     var host = syslink_frontend.SyslinkHost.init(allocator);
@@ -458,18 +450,20 @@ fn ensureArgDescriptions(command: *yazap.Command) void {
 /// A pod keeps the binary it launched with, so "is this pane running the build I
 /// just installed" is a question that needs an answer a script can read.
 fn printVersion() !void {
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [256]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
     const p = cli_ui.Palette.forStdout();
     try out.print("{s}{s}hexe{s} {s}{s}{s}\n", .{
         p.bold, p.accent,                  p.reset,
         p.bold, core.build_options.version, p.reset,
     });
+    try out.flush();
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+pub fn main(init: std.process.Init) !void {
+    core.compat.setIo(init.io);
+    const allocator = init.gpa;
 
     var app = App.init(allocator, "hexe", "Hexe terminal frontend");
     defer app.deinit();
@@ -1013,8 +1007,7 @@ pub fn main() !void {
     try root.addSubcommands(&[_]yazap.Command{ top_attach, top_detach, top_new, top_list, top_kill, ses_cmd, layout_cmd, pod_cmd, terminal_cmd, web_cmd, syslink_cmd, shp_cmd, pop_cmd, record_cmd, config_cmd, allow_cmd, profile_cmd, palette_cmd, api_cmd, plugin_cmd, lua_api_cmd, version_cmd });
     ensureArgDescriptions(root);
 
-    const raw_args = try std.process.argsAlloc(allocator);
-    defer std.process.argsFree(allocator, raw_args);
+    const raw_args = try init.minimal.args.toSlice(init.arena.allocator());
 
     var normalized_args: std.ArrayList([:0]const u8) = .empty;
     defer normalized_args.deinit(allocator);
@@ -1043,7 +1036,7 @@ pub fn main() !void {
             break :blk normalizeTopLevelCommand(arg);
         } else arg;
         if (!std.mem.eql(u8, mapped, arg)) {
-            const duped = try allocator.dupeZ(u8, mapped);
+            const duped = try allocator.dupeSentinel(u8, mapped, 0);
             try owned_alias_args.append(allocator, duped);
             try normalized_args.append(allocator, duped);
         } else {
@@ -1055,7 +1048,7 @@ pub fn main() !void {
         return;
     }
 
-    const matches = app.parseFrom(normalized_args.items) catch {
+    const matches = app.parseFrom(init.io, normalized_args.items) catch {
         cli_ui.printErrHint("Run 'hexe --help' for usage.", .{});
         std.process.exit(1);
     };
@@ -1071,7 +1064,7 @@ pub fn main() !void {
     // derived from HEXE_INSTANCE. A flag beats the environment; HEXE_PROFILE is
     // simply the other spelling of HEXE_INSTANCE.
     if (!hasInstanceEnv()) {
-        if (std.posix.getenv("HEXE_PROFILE")) |name| setInstanceFromCli(name);
+        if (core.compat.getenv("HEXE_PROFILE")) |name| setInstanceFromCli(name);
     }
     if (matches.getSingleValue("profile")) |name| setInstanceFromCli(name);
     if (matches.getSingleValue("instance")) |name| setInstanceFromCli(name);
@@ -1839,7 +1832,10 @@ fn runSesStatus(allocator: std.mem.Allocator) !void {
     const socket_path = try ipc.getSesSocketPath(allocator);
     defer allocator.free(socket_path);
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = core.cli_ui.Palette.forStdout();
 
     var client = ipc.Client.connect(socket_path) catch |err| {
@@ -1893,7 +1889,6 @@ fn runPodDaemon(
 
 fn showNestedMuxConfirmation(pane_uuid: []const u8) !bool {
     const wire = core.wire;
-    const posix = std.posix;
 
     var target_uuid: [32]u8 = undefined;
     @memcpy(&target_uuid, pane_uuid[0..32]);
@@ -1914,26 +1909,26 @@ fn showNestedMuxConfirmation(pane_uuid: []const u8) !bool {
     };
 
     wire.writeControlWithTrail(fd, .pop_confirm, std.mem.asBytes(&pc), message) catch {
-        posix.close(fd);
+        core.compat.closeFd(fd);
         return error.NestedMuxConfirmUnavailable;
     };
 
     // Block UNBOUNDED: this confirm has timeout_ms=0 (waits for the user forever);
     // the 10s wire default aborted the prompt after 10s.
     const hdr = wire.readControlHeaderBlocking(fd) catch {
-        posix.close(fd);
+        core.compat.closeFd(fd);
         return error.NestedMuxConfirmUnavailable;
     };
     const msg_type: wire.MsgType = @enumFromInt(hdr.msg_type);
     if (msg_type != .pop_response or hdr.payload_len < @sizeOf(wire.PopResponse)) {
-        posix.close(fd);
+        core.compat.closeFd(fd);
         return error.NestedMuxConfirmUnavailable;
     }
     const resp = wire.readStruct(wire.PopResponse, fd) catch {
-        posix.close(fd);
+        core.compat.closeFd(fd);
         return error.NestedMuxConfirmUnavailable;
     };
-    posix.close(fd);
+    core.compat.closeFd(fd);
 
     return resp.response_type == 1;
 }
@@ -1941,8 +1936,8 @@ fn showNestedMuxConfirmation(pane_uuid: []const u8) !bool {
 /// Whether bare `hexe` may ask anything at startup (attach / .hexe.lua).
 /// HEXE_SKIP_LOCAL_CONFIG=1 opts scripted runs out of both questions.
 fn shouldPromptOnStartup() bool {
-    if (!std.posix.isatty(std.posix.STDIN_FILENO)) return false;
-    if (std.posix.getenv("HEXE_SKIP_LOCAL_CONFIG")) |v| {
+    if (!core.compat.isatty(std.posix.STDIN_FILENO)) return false;
+    if (core.compat.getenv("HEXE_SKIP_LOCAL_CONFIG")) |v| {
         return !std.mem.eql(u8, v, "1");
     }
     return true;
@@ -1957,7 +1952,7 @@ const RemoteConnectArgs = struct {
 
 // Stable storage for the defaulted identity path (process-lifetime; the CLI
 // runs a single session).
-var remote_identity_buf: [std.fs.max_path_bytes]u8 = undefined;
+var remote_identity_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
 
 /// `hexe allow [path]` — record a project `.hexe.lua`'s content hash in the
 /// trust ledger so its on_start/on_stop hooks may run (PLAN 1.9). `path` may be
@@ -1979,9 +1974,12 @@ fn runAllow(allocator: std.mem.Allocator, arg_path: []const u8) !void {
         return;
     };
 
-    const abs = std.fs.cwd().realpathAlloc(allocator, path) catch null;
+    const abs = std.Io.Dir.cwd().realPathFileAlloc(core.compat.io(), path, allocator) catch null;
     defer if (abs) |a| allocator.free(a);
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = cli_ui.Palette.forStdout();
     try out.print("{s}✓{s} Trusted {s}{s}{s} {s}— its on_start/on_stop hooks will now run.{s}\n", .{
         p.success, p.reset, p.bold, abs orelse path, p.reset, p.dim, p.reset,
@@ -2002,11 +2000,11 @@ fn buildTerminalConnectOptions(socket_path: []const u8, no_autostart_ses: bool, 
             opts.remote_host = remote.remote;
         }
         // user: flag, else $USER (env slices persist for the process).
-        opts.remote_user = if (remote.user.len > 0) remote.user else std.posix.getenv("USER");
+        opts.remote_user = if (remote.user.len > 0) remote.user else core.compat.getenv("USER");
         // identity: flag, else ~/.ssh/id_ed25519 built into stable storage.
         if (remote.identity.len > 0) {
             opts.remote_identity = remote.identity;
-        } else if (std.posix.getenv("HOME")) |home| {
+        } else if (core.compat.getenv("HOME")) |home| {
             opts.remote_identity = std.fmt.bufPrint(&remote_identity_buf, "{s}/.ssh/id_ed25519", .{home}) catch null;
         }
     }
@@ -2014,7 +2012,7 @@ fn buildTerminalConnectOptions(socket_path: []const u8, no_autostart_ses: bool, 
 }
 
 fn runTerminalNew(name: []const u8, log_level: ?core.logging.Level, log_file: []const u8, socket_path: []const u8, no_autostart_ses: bool, remote: RemoteConnectArgs, startup_chooser: bool) !void {
-    if (std.posix.getenv("HEXE_PANE_UUID")) |pane_uuid| {
+    if (core.compat.getenv("HEXE_PANE_UUID")) |pane_uuid| {
         if (pane_uuid.len >= 32) {
             const allowed = showNestedMuxConfirmation(pane_uuid) catch {
                 // Inherited pane identity but no daemon to ask through: usually
@@ -2047,7 +2045,7 @@ fn runTerminalAttach(name: []const u8, log_level: ?core.logging.Level, log_file:
             .log_file = if (log_file.len > 0) log_file else null,
             .connect_options = buildTerminalConnectOptions(socket_path, no_autostart_ses, remote),
         });
-    } else if (std.posix.isatty(std.posix.STDIN_FILENO) and std.posix.isatty(std.posix.STDOUT_FILENO)) {
+    } else if (core.compat.isatty(std.posix.STDIN_FILENO) and core.compat.isatty(std.posix.STDOUT_FILENO)) {
         try terminal.run(.{
             .chooser_mode = .attach_all,
             .log_level = log_level,

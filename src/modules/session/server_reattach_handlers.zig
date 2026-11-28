@@ -326,8 +326,7 @@ pub fn handleBinaryReattach(self: *Server, fd: posix.fd_t, payload_len: u32, buf
             }
 
             var pref_err_buf: [512]u8 = undefined;
-            var pref_stream = std.io.fixedBufferStream(&pref_err_buf);
-            const pref_writer = pref_stream.writer();
+            var pref_writer = std.Io.Writer.fixed(&pref_err_buf);
             pref_writer.print("ambiguous: multiple sessions match '{s}':\n", .{id_prefix}) catch {
                 self.sendBinaryError(fd, "ambiguous_session_name");
                 return;
@@ -339,7 +338,7 @@ pub fn handleBinaryReattach(self: *Server, fd: posix.fd_t, payload_len: u32, buf
                     return;
                 };
             }
-            self.sendBinaryError(fd, pref_stream.getWritten());
+            self.sendBinaryError(fd, pref_writer.buffered());
             return;
         }
 
@@ -364,8 +363,7 @@ pub fn handleBinaryReattach(self: *Server, fd: posix.fd_t, payload_len: u32, buf
         }
 
         var attached_err_buf: [512]u8 = undefined;
-        var attached_stream = std.io.fixedBufferStream(&attached_err_buf);
-        const attached_writer = attached_stream.writer();
+        var attached_writer = std.Io.Writer.fixed(&attached_err_buf);
         attached_writer.print("ambiguous: multiple sessions named '{s}'. Use UUID prefix:\n", .{id_prefix}) catch {
             self.sendBinaryError(fd, "ambiguous_session_name");
             return;
@@ -377,7 +375,7 @@ pub fn handleBinaryReattach(self: *Server, fd: posix.fd_t, payload_len: u32, buf
                 return;
             };
         }
-        self.sendBinaryError(fd, attached_stream.getWritten());
+        self.sendBinaryError(fd, attached_writer.buffered());
         return;
     }
 
@@ -393,8 +391,7 @@ pub fn handleBinaryReattach(self: *Server, fd: posix.fd_t, payload_len: u32, buf
 
     // Multiple sessions with the same name - build disambiguation message.
     var err_buf: [512]u8 = undefined;
-    var err_stream = std.io.fixedBufferStream(&err_buf);
-    const writer = err_stream.writer();
+    var writer = std.Io.Writer.fixed(&err_buf);
     writer.print("ambiguous: multiple sessions named '{s}'. Use UUID prefix:\n", .{id_prefix}) catch {
         self.sendBinaryError(fd, "ambiguous_session_name");
         return;
@@ -406,7 +403,7 @@ pub fn handleBinaryReattach(self: *Server, fd: posix.fd_t, payload_len: u32, buf
             return;
         };
     }
-    self.sendBinaryError(fd, err_stream.getWritten());
+    self.sendBinaryError(fd, writer.buffered());
 }
 
 /// Helper to complete reattach after session_id is resolved.
@@ -522,7 +519,7 @@ pub fn handleBinaryDisconnect(self: *Server, fd: posix.fd_t, payload_len: u32, b
         return true;
     };
 
-    const reason = std.meta.intToEnum(wire.DisconnectReason, dc.reason) catch .unspecified;
+    const reason = std.enums.fromInt(wire.DisconnectReason, dc.reason) orelse .unspecified;
     ses.debugLog("disconnect: client={d} mode={d} reason={s} preserve_sticky={}", .{
         client_id,
         dc.mode,

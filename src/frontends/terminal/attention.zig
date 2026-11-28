@@ -99,7 +99,7 @@ pub fn emitStatusChanged(state: *State, pane: *Pane) void {
     lua.createTable(0, 10);
     _ = lua.pushString("pane_status_changed");
     lua.setField(-2, "event");
-    lua.pushInteger(@intCast(std.time.milliTimestamp()));
+    lua.pushInteger(@intCast(core.compat.milliTimestamp()));
     lua.setField(-2, "now_ms");
     _ = lua.pushString(pane.uuid[0..]);
     lua.setField(-2, "pane_uuid");
@@ -166,9 +166,9 @@ fn notifyStatusAttention(state: *State, pane: *Pane) void {
         var title_buf: [160]u8 = undefined;
         const title = std.fmt.bufPrint(&title_buf, "hexe {s} — {s}", .{ label, st.toString() }) catch return;
         const body = pane.status_state.note() orelse st.toString();
-        const stdout = std.fs.File.stdout();
+        const stdout = std.Io.File.stdout();
         var writer_buf: [512]u8 = undefined;
-        var writer = stdout.writer(&writer_buf);
+        var writer = stdout.writerStreaming(core.compat.io(), &writer_buf);
         state.renderer.vx.notify(&writer.interface, title, body) catch |err| {
             core.logging.logError("terminal", "pane status desktop notification failed", err);
         };
@@ -199,7 +199,7 @@ pub fn setPaneStatus(
     note_opt: ?[]const u8,
 ) void {
     const focused = paneIsCurrentlyFocused(state, pane);
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = core.compat.milliTimestamp();
     const changed = pane.status_state.set(next, note_opt, focused, now_ms);
     if (!changed) return;
 
@@ -212,7 +212,7 @@ pub fn setPaneStatus(
 
 /// Clear a pane's status and attention flag back to `idle`.
 pub fn clearPaneStatus(state: *State, pane: *Pane) bool {
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = core.compat.milliTimestamp();
     if (!pane.status_state.clear(now_ms)) return false;
     emitStatusChanged(state, pane);
     state.needs_render = true;

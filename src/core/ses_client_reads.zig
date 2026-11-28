@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 const logging = @import("logging.zig");
 const wire = @import("wire.zig");
 const frontend_client = @import("frontend_client.zig");
@@ -49,7 +50,7 @@ pub fn readExpectedPaneInfoResponse(self: *SesClient, fd: posix.fd_t, expected_u
     // interleaved push restarted the clock — the wait was unbounded in practice.
     // It sits on ordinary keystroke paths (split, new tab, float toggle), so a
     // busy daemon could freeze the UI indefinitely on a normal keypress.
-    const deadline_ms = std.time.milliTimestamp() + PANE_QUERY_TIMEOUT_MS;
+    const deadline_ms = compat.milliTimestamp() + PANE_QUERY_TIMEOUT_MS;
     while (true) {
         const hdr = try wire.readControlHeaderTimeout(fd, try remainingDeadlineMs(deadline_ms));
         const msg_type: wire.MsgType = @enumFromInt(hdr.msg_type);
@@ -150,7 +151,7 @@ pub fn readExpectedPaneCwdResponse(self: *SesClient, fd: posix.fd_t, expected_uu
 
     // Same total deadline as readExpectedPaneInfoResponse above, for the same
     // reason: this is on the get-cwd path that fires on ordinary keypresses.
-    const deadline_ms = std.time.milliTimestamp() + PANE_QUERY_TIMEOUT_MS;
+    const deadline_ms = compat.milliTimestamp() + PANE_QUERY_TIMEOUT_MS;
     while (true) {
         const hdr = try wire.readControlHeaderTimeout(fd, try remainingDeadlineMs(deadline_ms));
         const msg_type: wire.MsgType = @enumFromInt(hdr.msg_type);
@@ -191,13 +192,13 @@ pub fn readExpectedPaneCwdResponse(self: *SesClient, fd: posix.fd_t, expected_uu
 }
 
 pub fn remainingDeadlineMs(deadline_ms: i64) !i32 {
-    const remaining = deadline_ms - std.time.milliTimestamp();
+    const remaining = deadline_ms - compat.milliTimestamp();
     if (remaining <= 0) return error.Timeout;
     return @intCast(@min(remaining, @as(i64, std.math.maxInt(i32))));
 }
 
 pub fn readSyncResponseForRequest(self: *SesClient, fd: posix.fd_t, expected_request_id: u32) !ControlResponseRead {
-    return self.readSyncResponseUntilForRequest(fd, expected_request_id, std.time.milliTimestamp() + SYNC_RESPONSE_TIMEOUT_MS, "sync response");
+    return self.readSyncResponseUntilForRequest(fd, expected_request_id, compat.milliTimestamp() + SYNC_RESPONSE_TIMEOUT_MS, "sync response");
 }
 
 pub fn readSyncResponseUntilForRequest(self: *SesClient, fd: posix.fd_t, expected_request_id: u32, deadline_ms: i64, comptime context: []const u8) !ControlResponseRead {
@@ -305,7 +306,7 @@ pub fn drainQueuedControlResponses(self: *SesClient, fd: posix.fd_t) void {
 }
 
 pub fn readCommandAckForRequest(self: *SesClient, fd: posix.fd_t, expected_request_id: u32) !void {
-    return self.readCommandAckUntilForRequest(fd, expected_request_id, std.time.milliTimestamp() + COMMAND_ACK_TIMEOUT_MS, "command ack");
+    return self.readCommandAckUntilForRequest(fd, expected_request_id, compat.milliTimestamp() + COMMAND_ACK_TIMEOUT_MS, "command ack");
 }
 
 pub fn readCommandAckUntilForRequest(self: *SesClient, fd: posix.fd_t, expected_request_id: u32, deadline_ms: i64, comptime context: []const u8) !void {
@@ -616,9 +617,9 @@ pub fn skipPayloadChecked(_: *SesClient, fd: posix.fd_t, len: u32) !void {
 
     var remaining: usize = len;
     var buf: [4096]u8 = undefined;
-    const deadline = std.time.milliTimestamp() + SKIP_TOTAL_TIMEOUT_MS;
+    const deadline = compat.milliTimestamp() + SKIP_TOTAL_TIMEOUT_MS;
     while (remaining > 0) {
-        if (std.time.milliTimestamp() >= deadline) return error.Timeout;
+        if (compat.milliTimestamp() >= deadline) return error.Timeout;
         const chunk = @min(remaining, buf.len);
         try wire.readExact(fd, buf[0..chunk]);
         remaining -= chunk;
@@ -636,9 +637,9 @@ pub fn skipPayloadU16Checked(_: *SesClient, fd: posix.fd_t, len: u16) !void {
     // u16 caps this at 64KB, but the same trickle hazard applies.
     var remaining: usize = len;
     var buf: [4096]u8 = undefined;
-    const deadline = std.time.milliTimestamp() + SKIP_TOTAL_TIMEOUT_MS;
+    const deadline = compat.milliTimestamp() + SKIP_TOTAL_TIMEOUT_MS;
     while (remaining > 0) {
-        if (std.time.milliTimestamp() >= deadline) return error.Timeout;
+        if (compat.milliTimestamp() >= deadline) return error.Timeout;
         const chunk = @min(remaining, buf.len);
         try wire.readExact(fd, buf[0..chunk]);
         remaining -= chunk;

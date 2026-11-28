@@ -470,7 +470,7 @@ pub fn getDigit(char: u8) ?*const BigDigit {
 
     const Storage = struct {
         var cache: [36]BigDigit = undefined;
-        var initialized: [36]bool = .{false} ** 36;
+        var initialized: [36]bool = @splat(false);
     };
 
     if (idx >= 36) return null;

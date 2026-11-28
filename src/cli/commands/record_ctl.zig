@@ -18,7 +18,7 @@ const RecordState = struct {
 };
 
 fn deleteStateFile(path: []const u8, comptime context: []const u8) void {
-    std.fs.cwd().deleteFile(path) catch |err| {
+    core.compat.deleteFile(path) catch |err| {
         if (err != error.FileNotFound) {
             cli_ui.printWarn("{s}: failed to delete state file '{s}': {s}", .{ context, path, @errorName(err) });
         }
@@ -52,7 +52,7 @@ pub fn runRecordStart(
         deleteStateFile(state_path, "start");
     }
 
-    const exe = try std.fs.selfExePathAlloc(allocator);
+    const exe = try core.compat.selfExePathAlloc(allocator);
     defer allocator.free(exe);
 
     const out_final = if (out.len > 0) out else (if (scope == .pod) "/tmp/hexe-pod.cast" else "/tmp/hexe-mux.cast");
@@ -102,18 +102,20 @@ pub fn runRecordStart(
     try argv.append(allocator, out_final);
     if (capture_input) try argv.append(allocator, "--capture-input");
 
-    var child = std.process.Child.init(argv.items, allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    try child.spawn();
+    const io = core.compat.io();
+    const child = try std.process.spawn(io, .{
+        .argv = argv.items,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
 
-    const pid: i32 = @intCast(child.id);
+    const pid: i32 = @intCast(child.id.?);
     // Confirm the recorder is still alive before claiming success. A child
     // that dies instantly (no pod, wrong instance, unwritable --out) used to
     // produce "recording started pid=N" followed by a status of inactive and a
     // stop of "not recording".
-    std.Thread.sleep(200 * std.time.ns_per_ms);
+    core.compat.sleepNs(200 * std.time.ns_per_ms);
     if (!isPidAlive(pid)) {
         cli_ui.printErr("recorder exited immediately (check --out path and that the target exists)", .{});
         std.process.exit(1);
@@ -126,12 +128,15 @@ pub fn runRecordStart(
         .socket = socket,
         .out = out_final,
         .capture_input = capture_input,
-        .started_ms = std.time.milliTimestamp(),
+        .started_ms = core.compat.milliTimestamp(),
         .start_tick = pidStartTime(allocator, pid) orelse 0,
     };
     try saveState(allocator, state_path, state);
 
-    var stdout = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(io, &out_buf);
+    const stdout = &out_w.interface;
+    defer stdout.flush() catch {};
     const p = cli_ui.Palette.forStdout();
     if (p.enabled) {
         try stdout.print("{s}●{s} Recording started {s}pid={d}{s} {s}out={s}{s}\n", .{
@@ -164,13 +169,16 @@ pub fn runRecordStop(allocator: std.mem.Allocator, scope_raw: []const u8) !void 
         const same_process = st.start_tick == 0 or now_tick == null or now_tick.? == st.start_tick;
         if (!same_process) {
             cli_ui.printWarn("recorder pid={d} was recycled; not signalling", .{st.pid});
-        } else if (std.c.kill(st.pid, std.c.SIG.TERM) != 0) {
+        } else if (std.c.kill(st.pid, .TERM) != 0) {
             cli_ui.printWarn("failed to signal recorder pid={d}", .{st.pid});
         }
     }
     deleteStateFile(state_path, "stop");
 
-    var stdout = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const stdout = &out_w.interface;
+    defer stdout.flush() catch {};
     const p = cli_ui.Palette.forStdout();
     if (p.enabled) {
         try stdout.print("{s}■{s} Recording stopped", .{ p.success, p.reset });
@@ -184,8 +192,11 @@ pub fn runRecordStop(allocator: std.mem.Allocator, scope_raw: []const u8) !void 
 }
 
 pub fn runRecordStatus(allocator: std.mem.Allocator, scope_raw: []const u8, json: bool) !void {
-    var stdout = std.fs.File.stdout().deprecatedWriter();
-    const is_tty = std.posix.isatty(std.posix.STDOUT_FILENO);
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const stdout = &out_w.interface;
+    defer stdout.flush() catch {};
+    const is_tty = core.compat.isatty(std.posix.STDOUT_FILENO);
     const p = cli_ui.Palette.forStdout();
 
     const scope = parseScope(scope_raw) orelse {
@@ -276,29 +287,33 @@ fn parseScope(scope_raw: []const u8) ?Scope {
 }
 
 fn resolveActivePodUuid(allocator: std.mem.Allocator) !?[]u8 {
-    if (std.posix.getenv("HEXE_PANE_UUID")) |u| {
+    if (core.compat.getenv("HEXE_PANE_UUID")) |u| {
         if (isUuid32Hex(u)) {
             const dup = try allocator.dupe(u8, u);
             return dup;
         }
     }
 
-    const exe = try std.fs.selfExePathAlloc(allocator);
+    const io = core.compat.io();
+    const exe = try core.compat.selfExePathAlloc(allocator);
     defer allocator.free(exe);
 
-    var child = std.process.Child.init(&[_][]const u8{ exe, "terminal", "info", "--last" }, allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Pipe;
-    child.stderr_behavior = .Ignore;
-    try child.spawn();
+    var child = try std.process.spawn(io, .{
+        .argv = &[_][]const u8{ exe, "terminal", "info", "--last" },
+        .stdin = .ignore,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    defer child.kill(io);
 
-    const out = if (child.stdout) |stdout_file|
-        try stdout_file.readToEndAlloc(allocator, 64 * 1024)
-    else
-        return null;
+    const out = if (child.stdout) |stdout_file| blk: {
+        var read_buf: [4096]u8 = undefined;
+        var reader = stdout_file.reader(io, &read_buf);
+        break :blk try reader.interface.allocRemaining(allocator, .limited(64 * 1024));
+    } else return null;
     defer allocator.free(out);
 
-    _ = child.wait() catch |err| {
+    _ = child.wait(io) catch |err| {
         cli_ui.printWarn("failed to wait for active-pod resolver: {s}", .{@errorName(err)});
     };
 
@@ -330,8 +345,9 @@ fn isPidAlive(pid: i32) bool {
     // kill(pid, 0) also returns -1 for EPERM — a live process we may not
     // signal. Treat only ESRCH as dead, or a recorder owned by another uid is
     // reported inactive and its state file deleted.
-    if (std.c.kill(pid, 0) == 0) return true;
-    return std.c._errno().* != @intFromEnum(std.c.E.SRCH);
+    const rc = std.c.kill(pid, @enumFromInt(0));
+    if (rc == 0) return true;
+    return core.compat.errnoFromRet(rc) != .SRCH;
 }
 
 /// Field 22 of /proc/<pid>/stat: the process start time in clock ticks.
@@ -342,7 +358,7 @@ fn isPidAlive(pid: i32) bool {
 fn pidStartTime(allocator: std.mem.Allocator, pid: i32) ?u64 {
     const path = std.fmt.allocPrint(allocator, "/proc/{d}/stat", .{pid}) catch return null;
     defer allocator.free(path);
-    const data = std.fs.cwd().readFileAlloc(allocator, path, 8 * 1024) catch return null;
+    const data = core.compat.readFileAlloc(allocator, path, 8 * 1024) catch return null;
     defer allocator.free(data);
     // comm may contain spaces and parentheses; fields are counted after the
     // final ')'.
@@ -403,19 +419,19 @@ fn saveState(allocator: std.mem.Allocator, path: []const u8, st: RecordState) !v
     // `<path>.tmp`, and the loser's rename failed. The old fallback then
     // DELETED the winner's state and re-tried, leaving live recorders with no
     // state file at all — unkillable by `record stop`.
-    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.{d}.tmp", .{ path, std.os.linux.getpid() });
+    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.{d}.tmp", .{ path, core.compat.getpid() });
     defer allocator.free(tmp_path);
-    try std.fs.cwd().writeFile(.{ .sub_path = tmp_path, .data = payload });
+    try std.Io.Dir.cwd().writeFile(core.compat.io(), .{ .sub_path = tmp_path, .data = payload });
     // rename(2) replaces atomically on Linux; there is no case where deleting
     // the destination first is correct.
-    std.fs.cwd().rename(tmp_path, path) catch |err| {
-        std.fs.cwd().deleteFile(tmp_path) catch {};
+    core.compat.renamePath(tmp_path, path) catch |err| {
+        core.compat.deleteFile(tmp_path) catch {};
         return err;
     };
 }
 
 fn loadState(allocator: std.mem.Allocator, path: []const u8) !?RecordState {
-    const data = std.fs.cwd().readFileAlloc(allocator, path, 16 * 1024) catch return null;
+    const data = core.compat.readFileAlloc(allocator, path, 16 * 1024) catch return null;
     errdefer allocator.free(data);
 
     var st = RecordState{};

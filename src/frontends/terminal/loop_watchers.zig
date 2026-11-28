@@ -68,9 +68,9 @@ fn presentPaneNotification(state: *State, pane: *Pane, notification: anytype) vo
         else
             std.fmt.bufPrint(&title_buf, "hexe {s}", .{pane.uuid[0..8]}) catch return;
         const body = if (notification.body().len > 0) notification.body() else notification.title();
-        const stdout = std.fs.File.stdout();
+        const stdout = std.Io.File.stdout();
         var writer_buf: [512]u8 = undefined;
-        var writer = stdout.writer(&writer_buf);
+        var writer = stdout.writerStreaming(core.compat.io(), &writer_buf);
         state.renderer.vx.notify(&writer.interface, title, body) catch |err| {
             core.logging.logError("terminal", "pane desktop notification failed", err);
         };
@@ -94,7 +94,7 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
                     notification.title()
                 else
                     null;
-                if (pane.status_state.markNotificationAttention(summary, std.time.milliTimestamp())) {
+                if (pane.status_state.markNotificationAttention(summary, core.compat.milliTimestamp())) {
                     attention.emitStatusChanged(state, pane);
                 }
             }
@@ -381,7 +381,7 @@ fn sesVtCallback(
 fn answerPaneColorQueries(state: *State, pane: *Pane, now_ms: i64) void {
     var answer: [64]u8 = undefined;
     var query_buf: [256]u8 = undefined;
-    var query_writer = std.fs.File.stdout().writer(&query_buf);
+    var query_writer = std.Io.File.stdout().writerStreaming(core.compat.io(), &query_buf);
     var asked_host = false;
 
     while (pane.takeHostColorQuery()) |key| {
@@ -413,13 +413,13 @@ fn dispatchSesVtFrame(ctx: SesVtDispatchContext, vt_event: frontend_core.VtFrame
             .output => {
                 terminal_main.debugLogUuid(&pane.uuid, "vt recv: pane_id={d} output len={d}", .{ vt_event.pane_id, vt_event.payload_len });
                 pane.feedPodOutput(payload);
-                const now_ms = std.time.milliTimestamp();
+                const now_ms = core.compat.milliTimestamp();
                 if (pane.hasHostColorQuery()) answerPaneColorQueries(state, pane, now_ms);
                 const color_invalidation = pane.takeHostColorInvalidation();
                 if (!color_invalidation.empty()) {
-                    const stdout = std.fs.File.stdout();
+                    const stdout = std.Io.File.stdout();
                     var color_buf: [1024]u8 = undefined;
-                    var color_writer = stdout.writer(&color_buf);
+                    var color_writer = stdout.writerStreaming(core.compat.io(), &color_buf);
                     state.host_colors.refresh(&color_writer.interface, color_invalidation, now_ms) catch |err| {
                         core.logging.logError("terminal", "failed to refresh host colours", err);
                     };
@@ -429,9 +429,9 @@ fn dispatchSesVtFrame(ctx: SesVtDispatchContext, vt_event: frontend_core.VtFrame
                     state.needs_render = true;
                 }
                 if (pane.takeHostColorRefresh()) {
-                    const stdout = std.fs.File.stdout();
+                    const stdout = std.Io.File.stdout();
                     var color_buf: [1024]u8 = undefined;
-                    var color_writer = stdout.writer(&color_buf);
+                    var color_writer = stdout.writerStreaming(core.compat.io(), &color_buf);
                     const queried = state.host_colors.refreshUsed(&color_writer.interface, now_ms) catch |err| blk: {
                         core.logging.logError("terminal", "failed to refresh used host colours", err);
                         break :blk false;

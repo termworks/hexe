@@ -33,15 +33,15 @@ fn daemonAlive(path: []const u8) bool {
 
 fn runtimeRoot(allocator: std.mem.Allocator) ![]const u8 {
     var fallback: [64]u8 = undefined;
-    const dir = std.posix.getenv("XDG_RUNTIME_DIR") orelse ipc.fallbackRuntimeDir(&fallback);
+    const dir = core.compat.getenv("XDG_RUNTIME_DIR") orelse ipc.fallbackRuntimeDir(&fallback);
     return std.fmt.allocPrint(allocator, "{s}/hexe", .{dir});
 }
 
 fn stateRoot(allocator: std.mem.Allocator) !?[]const u8 {
-    if (std.posix.getenv("XDG_STATE_HOME")) |xdg| {
+    if (core.compat.getenv("XDG_STATE_HOME")) |xdg| {
         return try std.fmt.allocPrint(allocator, "{s}/hexe", .{xdg});
     }
-    const home = std.posix.getenv("HOME") orelse return null;
+    const home = core.compat.getenv("HOME") orelse return null;
     return try std.fmt.allocPrint(allocator, "{s}/.local/state/hexe", .{home});
 }
 
@@ -78,11 +78,12 @@ fn hasOwnConfig(allocator: std.mem.Allocator, name: []const u8) bool {
     defer allocator.free(dir);
     const path = std.fmt.allocPrint(allocator, "{s}/profiles/{s}.lua", .{ dir, name }) catch return false;
     defer allocator.free(path);
-    std.fs.accessAbsolute(path, .{}) catch return false;
+    core.compat.accessPath(path, .{}) catch return false;
     return true;
 }
 
 pub fn runProfileList(allocator: std.mem.Allocator) !void {
+    const io = core.compat.io();
     var list: std.ArrayList(Profile) = .empty;
     defer list.deinit(allocator);
 
@@ -100,11 +101,11 @@ pub fn runProfileList(allocator: std.mem.Allocator) !void {
         }
     }
 
-    if (std.fs.openDirAbsolute(rt_root, .{ .iterate = true })) |dir_const| {
+    if (core.compat.openDir(rt_root, .{ .iterate = true })) |dir_const| {
         var dir = dir_const;
-        defer dir.close();
+        defer dir.close(io);
         var it = dir.iterate();
-        while (it.next() catch null) |entry| {
+        while (it.next(io) catch null) |entry| {
             if (entry.kind != .directory) continue;
             const sock = try std.fmt.allocPrint(allocator, "{s}/{s}/ses.sock", .{ rt_root, entry.name });
             // A socket DIRECTORY with no live daemon is leftover, not a
@@ -121,11 +122,11 @@ pub fn runProfileList(allocator: std.mem.Allocator) !void {
 
     if (try stateRoot(allocator)) |st_root| {
         defer allocator.free(st_root);
-        if (std.fs.openDirAbsolute(st_root, .{ .iterate = true })) |dir_const| {
+        if (core.compat.openDir(st_root, .{ .iterate = true })) |dir_const| {
             var dir = dir_const;
-            defer dir.close();
+            defer dir.close(io);
             var it = dir.iterate();
-            while (it.next() catch null) |entry| {
+            while (it.next(io) catch null) |entry| {
                 if (entry.kind != .directory) continue;
                 const path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ st_root, entry.name });
                 try addOrUpdate(allocator, &list, entry.name, null, null, path);
@@ -139,7 +140,10 @@ pub fn runProfileList(allocator: std.mem.Allocator) !void {
         if (p.state_dir) |d| allocator.free(d);
     };
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(io, &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p_style = core.cli_ui.Palette.forStdout();
 
     if (list.items.len == 0) {
@@ -148,7 +152,7 @@ pub fn runProfileList(allocator: std.mem.Allocator) !void {
         return;
     }
 
-    const current = std.posix.getenv("HEXE_INSTANCE") orelse "default";
+    const current = core.compat.getenv("HEXE_INSTANCE") orelse "default";
     try out.print("{s}{s:<20} {s:<10} {s:<10} {s}{s}\n", .{ p_style.dim, "PROFILE", "DAEMON", "CONFIG", "STATE", p_style.reset });
     for (list.items) |p| {
         const is_cur = std.mem.eql(u8, p.name, current);
@@ -165,7 +169,7 @@ pub fn runProfileList(allocator: std.mem.Allocator) !void {
             p_style.dim, state_disp, p_style.reset,
         });
     }
-    if (std.posix.isatty(std.posix.STDOUT_FILENO)) {
+    if (core.compat.isatty(std.posix.STDOUT_FILENO)) {
         try out.print("\n{s}* = active profile · select with -P/--profile NAME · CONFIG own = profiles/<name>.lua{s}\n", .{
             p_style.dim, p_style.reset,
         });

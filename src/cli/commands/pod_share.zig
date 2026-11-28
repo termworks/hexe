@@ -39,7 +39,10 @@ pub fn runPodShare(
 
     // The answer is data, so it goes to stdout; only the errors above are
     // diagnostics. A caller piping this into `jq` gets nothing otherwise.
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     if (json) {
         try out.print("{{\"observers\":{d},\"shared\":{s},\"blocked\":{s}}}\n", .{
             status.observers,

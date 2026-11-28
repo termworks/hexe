@@ -16,7 +16,7 @@
 # this same file, so there is one definition of the pin.
 set -euo pipefail
 
-YAZAP_REV="${YAZAP_REV:-a85c65beefe911db5fc17bc90e756738d742dc63}"
+YAZAP_REV="${YAZAP_REV:-c1381631bd33409d4c8d17efcd789cec19983edc}"
 YAZAP_URL="${YAZAP_URL:-https://github.com/PrajwalCH/yazap}"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
