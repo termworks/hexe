@@ -214,9 +214,6 @@ make.recipe{
   run = function()
     sh.bash("scripts/vendor-ghostty.sh")
     sh.bash("scripts/vendor-yazap.sh")
-    sh.bash("scripts/vendor-libvoid.sh")
-    sh.bash("scripts/vendor-libfast.sh")
-    sh.bash("scripts/vendor-liblink.sh")
   end,
 }
 
@@ -232,12 +229,6 @@ make.recipe{
            "panic. Run: make vendor")
     assert(oslo.fs.stat("vendor/yazap/build.zig"),
            "vendor/yazap is missing. Run: make vendor")
-    assert(oslo.fs.stat("vendor/libvoid/build.zig"),
-           "vendor/libvoid is missing. Run: make vendor")
-    assert(oslo.fs.stat("vendor/libfast/build.zig"),
-           "vendor/libfast is missing. Run: make vendor")
-    assert(oslo.fs.stat("vendor/liblink/build.zig"),
-           "vendor/liblink is missing. Run: make vendor")
   end,
 }
 
@@ -422,7 +413,7 @@ make.recipe{
   desc = "the heavy-load suite (needs a release build)",
   deps = { "smoke-clean" },
   run = function()
-    sh.zig("build", "-Doptimize=ReleaseFast")
+    sh.zig("build", "-Doptimize=fast")
     run_smokes(HEAVY_SMOKES)
   end,
 }

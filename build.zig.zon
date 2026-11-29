@@ -22,8 +22,10 @@
             .url = "git+https://github.com/natecraddock/ziglua#89b445c92113170c4ca2ff16b256cd24f300c743",
             .hash = "zlua-0.1.0-hGRpC1yrBQD9E43yOh9oeuNDrmg2hQwCD_3GmJdI1bCn",
         },
-        // Patched by `scripts/vendor-libvoid.sh` for Zig 0.17 compatibility.
-        .libvoid = .{ .path = "vendor/libvoid" },
+        .libvoid = .{
+            .url = "git+https://github.com/libzig/libvoid#0.0.14",
+            .hash = "libvoid-0.0.14-gWw8RTivBQA40RKg1nSJaTtdfZIvfJBpyLcfN9wNXAsw",
+        },
         .libvaxis = .{
             .url = "git+https://github.com/rockorager/libvaxis#25b4bd7371cc3c32049e103ab292a525a1ecb7a7",
             .hash = "vaxis-0.6.0-BWNV_G8gDgCNWI48cFKWal2NROjTRQXumw3ssMDeD6jt",
@@ -32,8 +34,10 @@
         // pinned there plus patches/yazap-*.patch. Run that script after a
         // fresh clone, or to follow a newer upstream.
         .yazap = .{ .path = "vendor/yazap" },
-        // Patched by `scripts/vendor-liblink.sh` for Zig 0.17 compatibility.
-        .liblink = .{ .path = "vendor/liblink" },
+        .liblink = .{
+            .url = "git+https://github.com/libzig/liblink#0.0.14",
+            .hash = "liblink-0.0.14-gQe8c7vXCwAOAb6BTYWg3kTLIaMUqSou2vHRzcmBuZO3",
+        },
     },
     .fingerprint = 0x4c99ab0b473f252d,
 }

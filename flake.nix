@@ -51,9 +51,6 @@
             ./src
             ./scripts/vendor-ghostty.sh
             ./scripts/vendor-yazap.sh
-            ./scripts/vendor-libvoid.sh
-            ./scripts/vendor-libfast.sh
-            ./scripts/vendor-liblink.sh
             ./patches
             ./config
             ./share
@@ -75,9 +72,6 @@
           cd source
           bash scripts/vendor-ghostty.sh
           bash scripts/vendor-yazap.sh
-          bash scripts/vendor-libvoid.sh
-          bash scripts/vendor-libfast.sh
-          bash scripts/vendor-liblink.sh
           zig build --help -Doptimize=fast -Dtarget=${zigTarget} > /dev/null
           find vendor -type d -name .git -prune -exec rm -rf {} +
           mkdir -p "$out"

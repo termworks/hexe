@@ -74,9 +74,6 @@ jobs:
         run: |
           scripts/vendor-ghostty.sh
           scripts/vendor-yazap.sh
-          scripts/vendor-libvoid.sh
-          scripts/vendor-libfast.sh
-          scripts/vendor-liblink.sh
 
       - name: Build binary
         env:
