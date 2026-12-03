@@ -1,5 +1,6 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
+const ghostty = @import("ghostty-vt");
 
 const core = @import("core");
 
@@ -8,7 +9,6 @@ const focus_nav = @import("focus_nav.zig");
 const float_title = @import("float_title.zig");
 const float_util = @import("float_util.zig");
 const mouse_selection = @import("mouse_selection.zig");
-const mouse_protocol = @import("mouse_protocol.zig");
 const statusbar = @import("statusbar.zig");
 const terminal_main = @import("main.zig");
 
@@ -101,6 +101,7 @@ const MouseEvent = struct {
     x: u16,
     y: u16,
     is_release: bool,
+    raw: vaxis.Mouse,
 };
 
 fn encodeMouseEvent(mouse: vaxis.Mouse) MouseEvent {
@@ -129,43 +130,86 @@ fn encodeMouseEvent(mouse: vaxis.Mouse) MouseEvent {
         .x = if (mouse.col <= 0) 0 else @intCast(mouse.col),
         .y = if (mouse.row <= 0) 0 else @intCast(mouse.row),
         .is_release = mouse.type == .release,
+        .raw = mouse,
+    };
+}
+
+fn vaxisMouseButtonToGhostty(button: vaxis.Mouse.Button) ?ghostty.input.MouseButton {
+    return switch (button) {
+        .left => .left,
+        .middle => .middle,
+        .right => .right,
+        .none => null,
+        .wheel_up => .four,
+        .wheel_down => .five,
+        .wheel_right => .six,
+        .wheel_left => .seven,
+        .button_8 => .eight,
+        .button_9 => .nine,
+        .button_10 => .ten,
+        .button_11 => .eleven,
     };
 }
 
 fn forwardMouseToPane(pane: *Pane, ev: MouseEvent) void {
-    var buf: [32]u8 = undefined;
-    const encoded = mouse_protocol.encodeSgr(
-        &buf,
-        pane.x,
-        pane.y,
-        ev.x,
-        ev.y,
-        .{ .button_code = ev.btn, .is_release = ev.is_release },
-    ) catch |err| {
-        terminal_main.debugLogUuid(&pane.uuid, "mouse SGR forwarding format failed: {s}", .{@errorName(err)});
+    const cell_w: u32 = @max(@as(u32, core.vt.cell_px.w), 1);
+    const cell_h: u32 = @max(@as(u32, core.vt.cell_px.h), 1);
+    const local_x: u32 = if (ev.x >= pane.x) ev.x - pane.x else 0;
+    const local_y: u32 = if (ev.y >= pane.y) ev.y - pane.y else 0;
+
+    var opts = ghostty.input.MouseEncodeOptions.fromTerminal(&pane.vt.terminal, .{
+        .screen = .{
+            .width = @as(u32, pane.width) * cell_w,
+            .height = @as(u32, pane.height) * cell_h,
+        },
+        .cell = .{ .width = cell_w, .height = cell_h },
+        .padding = .{},
+    });
+    opts.any_button_pressed = ev.raw.type == .press or ev.raw.type == .drag;
+
+    const action: ghostty.input.MouseAction = switch (ev.raw.type) {
+        .press => .press,
+        .release => .release,
+        .motion, .drag => .motion,
+    };
+    const g_ev: ghostty.input.MouseEncodeEvent = .{
+        .action = action,
+        .button = vaxisMouseButtonToGhostty(ev.raw.button),
+        .mods = .{
+            .shift = ev.raw.mods.shift,
+            .alt = ev.raw.mods.alt,
+            .ctrl = ev.raw.mods.ctrl,
+        },
+        .pos = .{
+            .x = (@as(f32, @floatFromInt(local_x)) + 0.5) * @as(f32, @floatFromInt(cell_w)),
+            .y = (@as(f32, @floatFromInt(local_y)) + 0.5) * @as(f32, @floatFromInt(cell_h)),
+        },
+    };
+
+    var buf: [64]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    ghostty.input.encodeMouse(&writer, g_ev, opts) catch |err| {
+        terminal_main.debugLogUuid(&pane.uuid, "mouse forwarding encode failed: {s}", .{@errorName(err)});
         return;
     };
+    const encoded = writer.buffered();
+    if (encoded.len == 0) return;
     pane.write(encoded) catch |err| {
-        terminal_main.debugLogUuid(&pane.uuid, "mouse SGR forwarding write failed: {s}", .{@errorName(err)});
-    };
-}
-
-fn trackingForPane(pane: *const Pane) mouse_protocol.Tracking {
-    const modes = &pane.vt.terminal.modes;
-    return .{
-        .normal = modes.get(.mouse_event_normal),
-        .button = modes.get(.mouse_event_button),
-        .any = modes.get(.mouse_event_any),
-        .sgr = modes.get(.mouse_format_sgr),
+        terminal_main.debugLogUuid(&pane.uuid, "mouse forwarding write failed: {s}", .{@errorName(err)});
     };
 }
 
 fn shouldForwardToPane(pane: *const Pane, ev: MouseEvent, override_active: bool) bool {
-    return mouse_protocol.shouldForward(
-        trackingForPane(pane),
-        .{ .button_code = ev.btn, .is_release = ev.is_release },
-        override_active,
-    );
+    if (override_active) return false;
+    const mode = pane.vt.terminal.flags.mouse_event;
+    if (mode == .none) return false;
+    const is_motion = ev.raw.type == .motion or ev.raw.type == .drag;
+    if (!is_motion) return true;
+    return switch (mode) {
+        .any => true,
+        .button => ev.raw.button != .none,
+        else => false,
+    };
 }
 
 fn dismissFloatsForActiveTabClick(state: *State) void {
@@ -628,8 +672,8 @@ fn desiredMouseShape(state: *State, ev: MouseEvent, override_active: bool) vaxis
     }
 
     const in_content = ev.x >= target.pane.x and ev.x < target.pane.x + target.pane.width and ev.y >= target.pane.y and ev.y < target.pane.y + target.pane.height;
-    const tracking = trackingForPane(target.pane);
-    if (in_content and (override_active or !tracking.enabled() or !tracking.sgr)) return .text;
+    const tracking = target.pane.vt.terminal.flags.mouse_event != .none;
+    if (in_content and (override_active or !tracking)) return .text;
     return .default;
 }
 

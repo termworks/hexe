@@ -1111,6 +1111,13 @@ fn dispatchParsedEvent(state: *State, parsed: anytype) ParsedDispatchResult {
             if ((state.terminal_query_in_flight and k.codepoint == vaxis.Key.f3) or isModifierOnlyKey(k.codepoint)) {
                 return .{ .consumed = true, .quit = false, .parsed_event = ev, .consumed_bytes = parsed.n };
             }
+            if (keybinds.keyTargetPane(state)) |pane| {
+                var out: [64]u8 = undefined;
+                if (key_translate.encodeVaxisKey(&out, k, .press, &pane.vt.terminal)) |encoded| {
+                    keybinds.forwardInputToFocusedPaneWithEvent(state, encoded, null);
+                    return .{ .consumed = true, .quit = false, .parsed_event = ev, .consumed_bytes = parsed.n };
+                }
+            }
             return .{ .consumed = false, .quit = false, .parsed_event = ev, .consumed_bytes = parsed.n };
         },
         .key_release => return .{ .consumed = true, .quit = false, .parsed_event = ev, .consumed_bytes = parsed.n },

@@ -130,12 +130,16 @@ pub fn forwardKeyToPaneWithText(
         // a path that cannot express one.
         if (action == .press) {
             const kitty_flags: u8 = @intCast(pane.vt.terminal.screens.active.kitty_keyboard.current().int());
-            if (fast_path.fastPathBytes(&out, mods, key, text_codepoint, kitty_flags)) |n| {
-                // The fast path runs only with the Kitty flags clear, so what it
-                // writes is the legacy spelling: text, and no release to follow.
-                state.recordSentPress(pane.uuid, mods, key, true);
-                forwardInputToFocusedPaneWithEvent(state, out[0..n], null);
-                return;
+            const legacy_default = kitty_flags == 0 and
+                !pane.vt.terminal.flags.modify_other_keys_2 and
+                pane.vt.terminal.modes.get(.alt_esc_prefix) and
+                !pane.vt.terminal.modes.get(.backarrow_key_mode);
+            if (legacy_default) {
+                if (fast_path.fastPathBytes(&out, mods, key, text_codepoint, kitty_flags)) |n| {
+                    state.recordSentPress(pane.uuid, mods, key, true);
+                    forwardInputToFocusedPaneWithEvent(state, out[0..n], null);
+                    return;
+                }
             }
         }
         if (key_translate.encodeKey(&out, mods, key, text_codepoint, action, &pane.vt.terminal)) |bytes| {
