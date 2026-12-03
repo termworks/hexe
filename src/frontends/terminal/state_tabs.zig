@@ -572,16 +572,20 @@ pub fn adoptAsFloat(self: anytype, uuid: [32]u8, pane_id: u16, float_def: *const
 
 /// Switch to next tab.
 pub fn nextTab(self: anytype) void {
-    if (self.view.tab_views.items.len > 1) {
-        tab_switch.switchToTab(self, (self.activeTabIndex() + 1) % self.view.tab_views.items.len);
-    }
+    const n = self.view.tab_views.items.len;
+    if (n <= 1) return;
+    const cur = self.activeTabIndex();
+    if (cur >= n - 1 and !self.config.tabs.wrap) return;
+    tab_switch.switchToTab(self, (cur + 1) % n);
 }
 
 /// Switch to previous tab.
 pub fn prevTab(self: anytype) void {
-    if (self.view.tab_views.items.len > 1) {
-        tab_switch.switchToTab(self, if (self.activeTabIndex() == 0) self.view.tab_views.items.len - 1 else self.activeTabIndex() - 1);
-    }
+    const n = self.view.tab_views.items.len;
+    if (n <= 1) return;
+    const cur = self.activeTabIndex();
+    if (cur == 0 and !self.config.tabs.wrap) return;
+    tab_switch.switchToTab(self, if (cur == 0) n - 1 else cur - 1);
 }
 
 /// Adopt first orphaned pane, replacing current focused pane.

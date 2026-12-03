@@ -26,6 +26,7 @@ pub const BindSpec = struct {
 pub const ServeTarget = union(enum) {
     pane: [32]u8,
     tab: usize,
+    session,
 };
 
 pub const ParseError = error{InvalidAddress};
@@ -78,6 +79,13 @@ pub const RenderSource = struct {
     uuid: [32]u8,
     label: []const u8,
     vt: *core.vt.VT,
+    tab_idx: ?usize = null,
+};
+
+pub const TabMeta = struct {
+    idx: usize,
+    name: []const u8,
+    active: bool = false,
 };
 
 pub const InputSink = struct {
@@ -205,9 +213,11 @@ pub const HtmlServer = struct {
 
         var title_buf: [128]u8 = undefined;
         var title: []const u8 = "hexe";
-        var sources_buf: [32]RenderSource = undefined;
-        var label_storage: [32][96]u8 = undefined;
+        var sources_buf: [64]RenderSource = undefined;
+        var label_storage: [64][96]u8 = undefined;
         var count: usize = 0;
+        var tabs_buf: [32]TabMeta = undefined;
+        var tab_count: usize = 0;
 
         if (self.target) |tgt| {
             switch (tgt) {
@@ -229,18 +239,55 @@ pub const HtmlServer = struct {
                             if (count >= sources_buf.len) break;
                             const p = pane_ptr.*;
                             const lbl = paneLabelBuf(state, p, &label_storage[count]);
-                            sources_buf[count] = .{ .uuid = p.uuid, .label = lbl, .vt = &p.vt };
+                            sources_buf[count] = .{ .uuid = p.uuid, .label = lbl, .vt = &p.vt, .tab_idx = tab_idx };
                             count += 1;
                         }
                         for (state.view.float_views.items) |fp| {
                             if (count >= sources_buf.len) break;
                             if (!floatVisibleOnTab(state, fp, tab_idx)) continue;
                             const lbl = paneLabelBuf(state, fp, &label_storage[count]);
-                            sources_buf[count] = .{ .uuid = fp.uuid, .label = lbl, .vt = &fp.vt };
+                            sources_buf[count] = .{ .uuid = fp.uuid, .label = lbl, .vt = &fp.vt, .tab_idx = tab_idx };
                             count += 1;
                         }
                     } else {
                         title = "closed tab";
+                    }
+                },
+                .session => {
+                    const sname = state.runtime.sessionName();
+                    title = std.fmt.bufPrint(&title_buf, "session: {s}", .{sname}) catch sname;
+                    const active_tab = state.activeTabIndex();
+                    for (state.view.tab_views.items, 0..) |*tv, t_idx| {
+                        if (tab_count < tabs_buf.len) {
+                            tabs_buf[tab_count] = .{
+                                .idx = t_idx,
+                                .name = state.runtime.tabName(t_idx) orelse "tab",
+                                .active = t_idx == active_tab,
+                            };
+                            tab_count += 1;
+                        }
+                        var it = tv.layout.splitIterator();
+                        while (it.next()) |pane_ptr| {
+                            if (count >= sources_buf.len) break;
+                            const p = pane_ptr.*;
+                            const lbl = paneLabelBuf(state, p, &label_storage[count]);
+                            sources_buf[count] = .{ .uuid = p.uuid, .label = lbl, .vt = &p.vt, .tab_idx = t_idx };
+                            count += 1;
+                        }
+                        for (state.view.float_views.items) |fp| {
+                            if (count >= sources_buf.len) break;
+                            if (state.paneParentTab(fp) != t_idx) continue;
+                            const lbl = paneLabelBuf(state, fp, &label_storage[count]);
+                            sources_buf[count] = .{ .uuid = fp.uuid, .label = lbl, .vt = &fp.vt, .tab_idx = t_idx };
+                            count += 1;
+                        }
+                    }
+                    for (state.view.float_views.items) |fp| {
+                        if (count >= sources_buf.len) break;
+                        if (state.paneParentTab(fp) != null) continue;
+                        const lbl = paneLabelBuf(state, fp, &label_storage[count]);
+                        sources_buf[count] = .{ .uuid = fp.uuid, .label = lbl, .vt = &fp.vt, .tab_idx = null };
+                        count += 1;
                     }
                 },
             }
@@ -264,7 +311,7 @@ pub const HtmlServer = struct {
             }.write,
         };
 
-        self.serviceWithSources(state.allocator, title, sources_buf[0..count], sink);
+        self.serviceWithTabs(state.allocator, title, sources_buf[0..count], tabs_buf[0..tab_count], sink);
     }
 
     pub fn serviceWithSources(
@@ -272,6 +319,17 @@ pub const HtmlServer = struct {
         allocator: std.mem.Allocator,
         title: []const u8,
         sources: []const RenderSource,
+        sink: InputSink,
+    ) void {
+        self.serviceWithTabs(allocator, title, sources, &.{}, sink);
+    }
+
+    pub fn serviceWithTabs(
+        self: *HtmlServer,
+        allocator: std.mem.Allocator,
+        title: []const u8,
+        sources: []const RenderSource,
+        tabs: []const TabMeta,
         sink: InputSink,
     ) void {
         if (self.fd < 0) return;
@@ -288,7 +346,7 @@ pub const HtmlServer = struct {
             if (c.replying) {
                 self.flushConn(allocator, c);
             } else {
-                self.readConn(allocator, c, title, sources, sink);
+                self.readConn(allocator, c, title, sources, tabs, sink);
             }
         }
     }
@@ -323,6 +381,7 @@ pub const HtmlServer = struct {
         c: *Conn,
         title: []const u8,
         sources: []const RenderSource,
+        tabs: []const TabMeta,
         sink: InputSink,
     ) void {
         var tmp: [2048]u8 = undefined;
@@ -350,7 +409,7 @@ pub const HtmlServer = struct {
             return;
         }
 
-        self.buildResponse(allocator, c, title, sources, sink) catch {
+        self.buildResponse(allocator, c, title, sources, tabs, sink) catch {
             c.close(allocator);
             return;
         };
@@ -381,6 +440,7 @@ pub const HtmlServer = struct {
         c: *Conn,
         title: []const u8,
         sources: []const RenderSource,
+        tabs: []const TabMeta,
         sink: InputSink,
     ) !void {
         const hdr_end = std.mem.indexOf(u8, c.req.items, "\r\n\r\n") orelse c.req.items.len;
@@ -435,6 +495,7 @@ pub const HtmlServer = struct {
             const scope_str: []const u8 = if (self.target) |t| switch (t) {
                 .pane => "pane",
                 .tab => "tab",
+                .session => "session",
             } else "none";
             var pane_str: []const u8 = "";
             if (self.target) |t| {
@@ -442,8 +503,8 @@ pub const HtmlServer = struct {
             }
             const resp_body = try std.fmt.allocPrint(
                 allocator,
-                "{{\"running\":true,\"scope\":\"{s}\",\"pane\":\"{s}\",\"panes\":{d},\"alive\":{s},\"url\":\"{s}\"}}\n",
-                .{ scope_str, pane_str, sources.len, if (sources.len > 0) "true" else "false", url },
+                "{{\"running\":true,\"scope\":\"{s}\",\"pane\":\"{s}\",\"tabs\":{d},\"panes\":{d},\"alive\":{s},\"url\":\"{s}\"}}\n",
+                .{ scope_str, pane_str, tabs.len, sources.len, if (sources.len > 0) "true" else "false", url },
             );
             defer allocator.free(resp_body);
             try appendHttpResponse(allocator, &c.out, "200 OK", "application/json; charset=utf-8", null, resp_body, head_only);
@@ -462,17 +523,22 @@ pub const HtmlServer = struct {
                 try appendHttpResponse(allocator, &c.out, "410 Gone", "text/html; charset=utf-8", null, "<span style=\"color:#f66\">Target closed</span>", head_only);
                 return;
             }
-            const frag = try formatSourcesHtmlAlloc(allocator, sources, full_scrollback);
+            const is_raw = std.mem.eql(u8, path, "/raw");
+            const tab_filter = parseTabFilter(query, is_raw);
+            const frag = if (tabs.len > 0)
+                try formatSessionHtmlAlloc(allocator, sources, tabs, tab_filter, full_scrollback, !is_raw)
+            else
+                try formatSourcesHtmlAlloc(allocator, sources, full_scrollback);
             defer allocator.free(frag);
 
-            if (std.mem.eql(u8, path, "/fragment")) {
+            if (!is_raw) {
                 var etag_buf: [24]u8 = undefined;
                 const etag = formatEtag(&etag_buf, frag);
                 if (headerMatchesEtag(headers, etag)) {
                     try appendNotModified(allocator, &c.out, etag);
                     return;
                 }
-                const cols: u16 = if (sources.len == 1) sources[0].vt.terminal.cols else 0;
+                const cols: u16 = if (tabs.len == 0 and sources.len == 1) sources[0].vt.terminal.cols else 0;
                 try appendFragmentResponse(allocator, &c.out, etag, cols, frag, head_only);
                 return;
             }
@@ -522,6 +588,47 @@ fn resolveInputTarget(sources: []const RenderSource, query: []const u8) ?[32]u8 
     return sources[0].uuid;
 }
 
+const TabFilter = union(enum) {
+    follow,
+    all,
+    floats,
+    index: usize,
+};
+
+fn parseTabFilter(query: []const u8, is_raw: bool) TabFilter {
+    var it = std.mem.splitScalar(u8, query, '&');
+    while (it.next()) |pair| {
+        if (!std.mem.startsWith(u8, pair, "tab=")) continue;
+        const val = pair["tab=".len..];
+        if (std.mem.eql(u8, val, "all")) return .all;
+        if (std.mem.eql(u8, val, "floats")) return .floats;
+        if (std.mem.eql(u8, val, "follow")) return .follow;
+        if (std.fmt.parseInt(usize, val, 10)) |idx| return .{ .index = idx } else |_| {}
+    }
+    return if (is_raw) .all else .follow;
+}
+
+fn appendPaneCard(
+    allocator: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    src: RenderSource,
+    full_scrollback: bool,
+) !void {
+    const frag = try core.prompt_marks.formatScreenHtmlAlloc(allocator, src.vt, full_scrollback);
+    defer allocator.free(frag);
+    var style_buf: [48]u8 = undefined;
+    const card_style = std.fmt.bufPrint(&style_buf, "--pane-cols:{d}", .{src.vt.terminal.cols}) catch "";
+    try out.appendSlice(allocator, "<section class=\"pane-card\" data-pane=\"");
+    try out.appendSlice(allocator, &src.uuid);
+    try out.appendSlice(allocator, "\" style=\"");
+    try out.appendSlice(allocator, card_style);
+    try out.appendSlice(allocator, "\"><div class=\"pane-hdr\">");
+    try appendHtmlEscaped(allocator, out, src.label);
+    try out.appendSlice(allocator, "</div><div class=\"term-wrap\"><pre class=\"pane-body\">");
+    try out.appendSlice(allocator, frag);
+    try out.appendSlice(allocator, "</pre></div></section>");
+}
+
 fn formatSourcesHtmlAlloc(allocator: std.mem.Allocator, sources: []const RenderSource, full_scrollback: bool) ![]u8 {
     if (sources.len == 1) {
         return core.prompt_marks.formatScreenHtmlAlloc(allocator, sources[0].vt, full_scrollback);
@@ -530,20 +637,123 @@ fn formatSourcesHtmlAlloc(allocator: std.mem.Allocator, sources: []const RenderS
     errdefer out.deinit(allocator);
     try out.appendSlice(allocator, "<div class=\"tab-grid\">");
     for (sources) |src| {
-        const frag = try core.prompt_marks.formatScreenHtmlAlloc(allocator, src.vt, full_scrollback);
-        defer allocator.free(frag);
-        var style_buf: [48]u8 = undefined;
-        const card_style = std.fmt.bufPrint(&style_buf, "--pane-cols:{d}", .{src.vt.terminal.cols}) catch "";
-        try out.appendSlice(allocator, "<section class=\"pane-card\" data-pane=\"");
-        try out.appendSlice(allocator, &src.uuid);
-        try out.appendSlice(allocator, "\" style=\"");
-        try out.appendSlice(allocator, card_style);
-        try out.appendSlice(allocator, "\"><div class=\"pane-hdr\">");
-        try appendHtmlEscaped(allocator, &out, src.label);
-        try out.appendSlice(allocator, "</div><div class=\"term-wrap\"><pre class=\"pane-body\">");
-        try out.appendSlice(allocator, frag);
-        try out.appendSlice(allocator, "</pre></div></section>");
+        try appendPaneCard(allocator, &out, src, full_scrollback);
     }
+    try out.appendSlice(allocator, "</div>");
+    return out.toOwnedSlice(allocator);
+}
+
+fn formatSessionHtmlAlloc(
+    allocator: std.mem.Allocator,
+    sources: []const RenderSource,
+    tabs: []const TabMeta,
+    filter: TabFilter,
+    full_scrollback: bool,
+    include_nav: bool,
+) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    var active_idx: usize = if (tabs.len > 0) tabs[0].idx else 0;
+    for (tabs) |t| {
+        if (t.active) {
+            active_idx = t.idx;
+            break;
+        }
+    }
+
+    var has_global_floats = false;
+    for (sources) |src| {
+        if (src.tab_idx == null) {
+            has_global_floats = true;
+            break;
+        }
+    }
+
+    const effective_tab: ?usize = switch (filter) {
+        .follow => active_idx,
+        .index => |idx| blk: {
+            for (tabs) |t| {
+                if (t.idx == idx) break :blk idx;
+            }
+            break :blk active_idx;
+        },
+        .all, .floats => null,
+    };
+
+    try out.appendSlice(allocator, "<div class=\"tab-grid\">");
+    if (include_nav) {
+        try out.appendSlice(allocator, "<nav class=\"session-tabs\">");
+        try out.appendSlice(allocator, if (filter == .follow)
+            "<button class=\"tab-pill selected\" data-tab=\"follow\">Follow</button>"
+        else
+            "<button class=\"tab-pill\" data-tab=\"follow\">Follow</button>");
+        for (tabs) |t| {
+            const is_selected = switch (filter) {
+                .index => |idx| idx == t.idx,
+                .follow => t.idx == active_idx,
+                else => false,
+            };
+            var idx_buf: [24]u8 = undefined;
+            const idx_str = std.fmt.bufPrint(&idx_buf, "{d}", .{t.idx}) catch "0";
+            var num_buf: [24]u8 = undefined;
+            const num_str = std.fmt.bufPrint(&num_buf, "{d}: ", .{t.idx + 1}) catch "";
+            try out.appendSlice(allocator, "<button class=\"tab-pill");
+            if (is_selected) try out.appendSlice(allocator, " selected");
+            if (t.active) try out.appendSlice(allocator, " live");
+            try out.appendSlice(allocator, "\" data-tab=\"");
+            try out.appendSlice(allocator, idx_str);
+            try out.appendSlice(allocator, "\">");
+            try out.appendSlice(allocator, num_str);
+            try appendHtmlEscaped(allocator, &out, t.name);
+            try out.appendSlice(allocator, "</button>");
+        }
+        if (has_global_floats) {
+            try out.appendSlice(allocator, if (filter == .floats)
+                "<button class=\"tab-pill selected\" data-tab=\"floats\">Floats</button>"
+            else
+                "<button class=\"tab-pill\" data-tab=\"floats\">Floats</button>");
+        }
+        try out.appendSlice(allocator, if (filter == .all)
+            "<button class=\"tab-pill selected\" data-tab=\"all\">All</button>"
+        else
+            "<button class=\"tab-pill\" data-tab=\"all\">All</button>");
+        try out.appendSlice(allocator, "</nav>");
+    }
+
+    if (filter == .all) {
+        for (tabs) |t| {
+            var count_in_tab: usize = 0;
+            for (sources) |src| {
+                if (src.tab_idx == t.idx) count_in_tab += 1;
+            }
+            if (count_in_tab == 0) continue;
+            var num_buf: [24]u8 = undefined;
+            const num_str = std.fmt.bufPrint(&num_buf, "Tab {d}: ", .{t.idx + 1}) catch "Tab: ";
+            try out.appendSlice(allocator, "<div class=\"tab-sec-hdr\">");
+            try out.appendSlice(allocator, num_str);
+            try appendHtmlEscaped(allocator, &out, t.name);
+            try out.appendSlice(allocator, "</div>");
+            for (sources) |src| {
+                if (src.tab_idx == t.idx) try appendPaneCard(allocator, &out, src, full_scrollback);
+            }
+        }
+        if (has_global_floats) {
+            try out.appendSlice(allocator, "<div class=\"tab-sec-hdr\">Floats</div>");
+            for (sources) |src| {
+                if (src.tab_idx == null) try appendPaneCard(allocator, &out, src, full_scrollback);
+            }
+        }
+    } else if (filter == .floats) {
+        for (sources) |src| {
+            if (src.tab_idx == null) try appendPaneCard(allocator, &out, src, full_scrollback);
+        }
+    } else if (effective_tab) |want_tab| {
+        for (sources) |src| {
+            if (src.tab_idx == want_tab) try appendPaneCard(allocator, &out, src, full_scrollback);
+        }
+    }
+
     try out.appendSlice(allocator, "</div>");
     return out.toOwnedSlice(allocator);
 }
@@ -662,6 +872,7 @@ fn buildRawDocument(allocator: std.mem.Allocator, title: []const u8, frag: []con
         "</title><style>body{margin:0;background:#111;color:#eee;font-family:\"JetBrainsMono Nerd Font\",\"JetBrains Mono\",\"Iosevka\",\"Fira Code\",\"DejaVu Sans Mono\",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}" ++
             "pre{margin:0;padding:12px;white-space:pre;line-height:1;letter-spacing:0;font-kerning:none;font-variant-ligatures:none;font-feature-settings:\"liga\" 0,\"calt\" 0}" ++
             ".tab-grid{display:flex;flex-direction:column;gap:14px;padding:12px}" ++
+            ".tab-sec-hdr{font-size:12px;font-weight:600;color:#8b949e;text-transform:uppercase;letter-spacing:.06em;padding:4px 2px}" ++
             ".pane-card{border:1px solid #2b303b;border-radius:6px;background:#14171f;overflow:hidden}" ++
             ".pane-hdr{padding:6px 12px;background:#1b202b;border-bottom:1px solid #2b303b;font-size:12px;color:#9aa4b2}" ++
             "</style></head><body><pre>",
@@ -695,6 +906,11 @@ fn buildViewerPage(allocator: std.mem.Allocator, title: []const u8) ![]u8 {
         \\pre#screen,.pane-body{margin:0;white-space:pre;line-height:1;font-size:var(--term-size);font-family:var(--term-font);letter-spacing:0;font-kerning:none;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;text-rendering:optimizeSpeed}
         \\pre#screen.sized{min-width:calc(var(--cols) * 1ch)}
         \\.tab-grid{display:flex;flex-direction:column;align-items:center;gap:16px;white-space:normal}
+        \\.session-tabs{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;padding:2px 0 4px}
+        \\.tab-pill{background:#181b22;color:#9aa4b2;border:1px solid #2b303b;border-radius:999px;padding:4px 12px;font-size:12px}
+        \\.tab-pill.live{border-color:#388bfd}
+        \\.tab-pill.selected{background:#232834;color:#8ce99a;border-color:#3fb950}
+        \\.tab-sec-hdr{font-size:12px;font-weight:600;color:#8b949e;text-transform:uppercase;letter-spacing:.06em;padding-top:4px}
         \\.pane-card{width:fit-content;border:1px solid #2b303b;border-radius:8px;background:#0f1115;overflow:hidden;cursor:text;box-shadow:0 10px 28px rgba(0,0,0,.4)}
         \\.pane-card.active{border-color:#3fb950}
         \\.pane-hdr{padding:6px 12px;background:#181b22;border-bottom:1px solid #2b303b;font-size:12px;color:#9aa4b2;font-weight:600}
@@ -711,8 +927,16 @@ fn buildViewerPage(allocator: std.mem.Allocator, title: []const u8) ![]u8 {
         \\<textarea id="sink" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
         \\<script>
         \\const stage=document.getElementById('stage'),frame=document.getElementById('frame'),screen=document.getElementById('screen'),dot=document.getElementById('dot'),inputBtn=document.getElementById('inputBtn'),zoomOut=document.getElementById('zoomOut'),zoomIn=document.getElementById('zoomIn'),scopeBtn=document.getElementById('scope'),pauseBtn=document.getElementById('pause'),rawLink=document.getElementById('raw'),sink=document.getElementById('sink');
-        \\let scope='screen',paused=false,inputOn=true,fontSize=14,etag='',activePane='',sending=false,queue=[];
+        \\let scope='screen',viewTab='follow',paused=false,inputOn=true,fontSize=14,etag='',activePane='',sending=false,queue=[];
         \\function setFontSize(px){fontSize=Math.max(9,Math.min(28,px));document.documentElement.style.setProperty('--term-size',fontSize+'px');}
+        \\function buildQuery(isRaw){
+        \\  const q=[];
+        \\  if(scope==='all')q.push('scope=all');
+        \\  if(viewTab&&viewTab!=='follow')q.push('tab='+encodeURIComponent(viewTab));
+        \\  else if(isRaw)q.push('tab=all');
+        \\  return q.length?('?'+q.join('&')):'';
+        \\}
+        \\function updateRawLink(){rawLink.href='/raw'+buildQuery(true);}
         \\zoomOut.onclick=()=>setFontSize(fontSize-1);
         \\zoomIn.onclick=()=>setFontSize(fontSize+1);
         \\function highlightActive(){
@@ -722,9 +946,11 @@ fn buildViewerPage(allocator: std.mem.Allocator, title: []const u8) ![]u8 {
         \\  cards.forEach(c=>c.classList.toggle('active',c.dataset.pane===activePane));
         \\}
         \\inputBtn.onclick=()=>{inputOn=!inputOn;inputBtn.textContent=inputOn?'Input: ON':'Input: OFF';inputBtn.classList.toggle('on',inputOn);if(inputOn)stage.focus();};
-        \\scopeBtn.onclick=()=>{scope=scope==='screen'?'all':'screen';etag='';scopeBtn.textContent=scope==='all'?'Scope: Scrollback':'Scope: Screen';rawLink.href=scope==='all'?'/raw?scope=all':'/raw';poll();};
+        \\scopeBtn.onclick=()=>{scope=scope==='screen'?'all':'screen';etag='';scopeBtn.textContent=scope==='all'?'Scope: Scrollback':'Scope: Screen';updateRawLink();poll();};
         \\pauseBtn.onclick=()=>{paused=!paused;pauseBtn.textContent=paused?'Resume':'Pause';dot.className=paused?'dot paused':'dot';if(!paused)poll();};
         \\stage.addEventListener('click',e=>{
+        \\  const pill=e.target.closest('.tab-pill');
+        \\  if(pill&&pill.dataset.tab){viewTab=pill.dataset.tab;etag='';updateRawLink();poll();if(inputOn)stage.focus();return;}
         \\  const card=e.target.closest('.pane-card');
         \\  if(card&&card.dataset.pane){activePane=card.dataset.pane;highlightActive();}
         \\  if(inputOn&&!window.getSelection().toString()){if('ontouchstart' in window)sink.focus();else stage.focus();}
@@ -785,7 +1011,7 @@ fn buildViewerPage(allocator: std.mem.Allocator, title: []const u8) ![]u8 {
         \\  if(paused)return;
         \\  if(window.getSelection().toString().length>0)return;
         \\  try{
-        \\    const url=scope==='all'?'/fragment?scope=all':'/fragment';
+        \\    const url='/fragment'+buildQuery(false);
         \\    const headers=etag?{'If-None-Match':etag}:{};
         \\    const res=await fetch(url,{headers,cache:'no-store'});
         \\    if(res.status===304)return;
@@ -835,6 +1061,15 @@ fn isFloatPane(state: anytype, pane: anytype) bool {
     return false;
 }
 
+fn sessionPaneCount(state: anytype) usize {
+    var count: usize = 0;
+    for (state.view.tab_views.items) |*tv| {
+        count += tv.layout.splitCount();
+    }
+    count += state.view.float_views.items.len;
+    return count;
+}
+
 fn targetLabelBuf(state: anytype, target: ServeTarget, buf: []u8) []const u8 {
     return switch (target) {
         .pane => |uuid| blk: {
@@ -850,6 +1085,12 @@ fn targetLabelBuf(state: anytype, target: ServeTarget, buf: []u8) []const u8 {
             const tab_name = state.runtime.tabName(tab_idx) orelse "tab";
             const n = activeTabPaneCount(state, tab_idx);
             break :blk std.fmt.bufPrint(buf, "tab {s} ({d} panes)", .{ tab_name, n }) catch tab_name;
+        },
+        .session => blk: {
+            const sname = state.runtime.sessionName();
+            const t = state.view.tab_views.items.len;
+            const p = sessionPaneCount(state);
+            break :blk std.fmt.bufPrint(buf, "session {s} ({d} tabs, {d} panes)", .{ sname, t, p }) catch sname;
         },
     };
 }
@@ -873,6 +1114,9 @@ pub fn openServeMenuOrPrompt(state: anytype, pane: anytype) void {
     const tab_idx = state.activeTabIndex();
     const tab_name = state.runtime.tabName(tab_idx) orelse "tab";
     const tab_panes = activeTabPaneCount(state, tab_idx);
+    const sname = state.runtime.sessionName();
+    const stabs = state.view.tab_views.items.len;
+    const spanes = sessionPaneCount(state);
 
     var pbuf: [96]u8 = undefined;
     const plbl = paneLabelBuf(state, pane, &pbuf);
@@ -882,9 +1126,11 @@ pub fn openServeMenuOrPrompt(state: anytype, pane: anytype) void {
         state.html_serve_target = .{ .pane = pane.uuid };
         var opt0_buf: [128]u8 = undefined;
         var opt1_buf: [128]u8 = undefined;
+        var opt2_buf: [128]u8 = undefined;
         const opt0 = std.fmt.bufPrint(&opt0_buf, "Focused {s}: {s}", .{ kind, plbl }) catch "Focused pane";
         const opt1 = std.fmt.bufPrint(&opt1_buf, "Whole tab: {s} ({d} panes)", .{ tab_name, tab_panes }) catch "Whole active tab";
-        const items = [_][]const u8{ opt0, opt1 };
+        const opt2 = std.fmt.bufPrint(&opt2_buf, "Whole session: {s} ({d} tabs, {d} panes)", .{ sname, stabs, spanes }) catch "Whole session";
+        const items = [_][]const u8{ opt0, opt1, opt2 };
         _ = state.showPickerWithOptions(.html_serve_scope, &items, .{
             .title = "Serve HTML — choose target",
             .hint = "↑↓ move · Enter confirm · Esc cancel",
@@ -900,12 +1146,15 @@ pub fn openServeMenuOrPrompt(state: anytype, pane: anytype) void {
 
     var sw_pane_buf: [128]u8 = undefined;
     var sw_tab_buf: [128]u8 = undefined;
+    var sw_sess_buf: [128]u8 = undefined;
     const sw_pane = std.fmt.bufPrint(&sw_pane_buf, "Serve focused {s}: {s}", .{ kind, plbl }) catch "Serve focused pane";
     const sw_tab = std.fmt.bufPrint(&sw_tab_buf, "Serve whole tab: {s} ({d} panes)", .{ tab_name, tab_panes }) catch "Serve whole tab";
+    const sw_sess = std.fmt.bufPrint(&sw_sess_buf, "Serve whole session: {s} ({d} tabs, {d} panes)", .{ sname, stabs, spanes }) catch "Serve whole session";
     const items = [_][]const u8{
         "Stop HTML server",
         sw_pane,
         sw_tab,
+        sw_sess,
         "Change IP / port...",
     };
     _ = state.showPickerWithOptions(.html_serve_menu, &items, .{
@@ -925,6 +1174,7 @@ pub fn handleScopeResult(state: anytype, selected: ?usize) void {
     const target: ServeTarget = switch (choice) {
         0 => pane_target,
         1 => .{ .tab = state.activeTabIndex() },
+        2 => .session,
         else => {
             state.html_serve_target = null;
             return;
@@ -1004,6 +1254,16 @@ pub fn handleMenuResult(state: anytype, selected: ?usize) void {
             state.html_serve_target = null;
         },
         3 => {
+            state.html_server.setTarget(.session);
+            var url_buf: [64]u8 = undefined;
+            var msg_buf: [128]u8 = undefined;
+            const url = state.html_server.formatUrl(&url_buf);
+            const msg = std.fmt.bufPrint(&msg_buf, "Serving whole session at {s}", .{url}) catch url;
+            state.notifications.showFor(msg, 4000);
+            state.needs_render = true;
+            state.html_serve_target = null;
+        },
+        4 => {
             const current = state.html_server.target orelse pane_target orelse return;
             openServePrompt(state, current);
         },
@@ -1132,8 +1392,8 @@ test "HtmlServer serves pane, multi-pane tab, ETag 304, POST input, and health" 
     try std.testing.expect(std.mem.indexOf(u8, post_bad, "404 Not Found") != null);
 
     const two = [_]RenderSource{
-        .{ .uuid = uuid1, .label = "left", .vt = &vt1 },
-        .{ .uuid = uuid2, .label = "right", .vt = &vt2 },
+        .{ .uuid = uuid1, .label = "left", .vt = &vt1, .tab_idx = 0 },
+        .{ .uuid = uuid2, .label = "right", .vt = &vt2, .tab_idx = 1 },
     };
     srv.setTarget(.{ .tab = 0 });
     const post_p2 = try fetch(
@@ -1147,4 +1407,27 @@ test "HtmlServer serves pane, multi-pane tab, ETag 304, POST input, and health" 
     try std.testing.expect(std.mem.indexOf(u8, post_p2, "204 No Content") != null);
     try std.testing.expectEqualSlices(u8, &uuid2, &cap.last_uuid);
     try std.testing.expectEqualStrings("ls\r\nhi", cap.buf.items);
+
+    const tabs = [_]TabMeta{
+        .{ .idx = 0, .name = "code", .active = true },
+        .{ .idx = 1, .name = "logs", .active = false },
+    };
+    srv.setTarget(.session);
+    const sess_frag = try formatSessionHtmlAlloc(alloc, &two, &tabs, .follow, false, true);
+    defer alloc.free(sess_frag);
+    try std.testing.expect(std.mem.indexOf(u8, sess_frag, "session-tabs") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sess_frag, "1: code") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sess_frag, "2: logs") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sess_frag, "hello") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sess_frag, "second pane") == null);
+
+    const sess_tab1 = try formatSessionHtmlAlloc(alloc, &two, &tabs, .{ .index = 1 }, false, true);
+    defer alloc.free(sess_tab1);
+    try std.testing.expect(std.mem.indexOf(u8, sess_tab1, "second pane") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sess_tab1, "hello") == null);
+
+    const sess_all = try formatSessionHtmlAlloc(alloc, &two, &tabs, .all, false, false);
+    defer alloc.free(sess_all);
+    try std.testing.expect(std.mem.indexOf(u8, sess_all, "hello") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sess_all, "second pane") != null);
 }

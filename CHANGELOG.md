@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.2] - 2026-12-03
+
+### <!-- 0 -->⛰️  Features
+
+- Support serving whole session
+- Add rolling wrap-around tab switching
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Set real dependencies hash in flake
+
 ## [0.6.1] - 2026-12-03
 
 ### <!-- 0 -->⛰️  Features

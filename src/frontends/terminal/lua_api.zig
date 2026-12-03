@@ -1123,9 +1123,11 @@ fn hexe_serve_html(lstate: ?*LuaState) callconv(.c) c_int {
     var target: ?html_srv.ServeTarget = null;
 
     if (lua.typeOf(2) == .string) {
-        const arg1_is_tab = lua.typeOf(1) == .string and std.mem.eql(u8, lua.toString(1) catch "", "tab");
-        if (arg1_is_tab) {
+        const arg1 = if (lua.typeOf(1) == .string) lua.toString(1) catch "" else "";
+        if (std.mem.eql(u8, arg1, "tab")) {
             target = .{ .tab = state.activeTabIndex() };
+        } else if (std.mem.eql(u8, arg1, "session")) {
+            target = .session;
         } else if (resolvePane(lua, state, 1)) |pane| {
             target = .{ .pane = pane.uuid };
         }
@@ -1134,6 +1136,8 @@ fn hexe_serve_html(lstate: ?*LuaState) callconv(.c) c_int {
         const arg1 = lua.toString(1) catch "";
         if (std.mem.eql(u8, arg1, "tab")) {
             target = .{ .tab = state.activeTabIndex() };
+        } else if (std.mem.eql(u8, arg1, "session")) {
+            target = .session;
         } else if (html_srv.parseBindAddress(arg1)) |_| {
             addr = arg1;
             if (focusedPane(state)) |pane| target = .{ .pane = pane.uuid };
@@ -2197,6 +2201,7 @@ fn hexe_config(lstate: ?*LuaState) callconv(.c) c_int {
     lua.setField(-2, "floats");
 
     setInt(lua, "keybind_count", @intCast(state.config.input.binds.len));
+    setBool(lua, "tab_wrap", state.config.tabs.wrap);
     setBool(lua, "status_enabled", state.config.tabs.status.enabled);
     setBool(lua, "confirm_on_exit", state.config.confirm_on_exit);
     return 1;

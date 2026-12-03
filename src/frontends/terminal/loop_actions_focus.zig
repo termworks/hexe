@@ -162,39 +162,51 @@ pub fn handlePaneSelectEvent(state: *State, parsed_event: ?vaxis.Event) bool {
     return true;
 }
 
-/// Switch to the next tab, handling focus transitions.
-/// Does NOT wrap around - stays on last tab if already there.
+/// Switch to the next tab, wrapping to the first when `tabs.wrap` is enabled.
 pub fn switchToNextTab(state: *State) void {
+    const wrap = state.config.tabs.wrap;
     const target_tab = blk: {
         if (state.frontend_view) |*view| {
-            switch (frontend_core.applyViewAction(view, .tab_next) catch .ignored) {
+            const outcome = frontend_core.applyViewActionWithContext(view, .tab_next, .{ .tab_wrap = wrap }) catch frontend_core.ViewActionOutcome{ .result = .ignored };
+            switch (outcome.result) {
                 .applied => break :blk view.active_tab,
                 .ignored => return,
                 .unsupported => {},
             }
         }
-        if (state.view.tab_views.items.len <= 1) return;
-        if (state.activeTabIndex() >= state.view.tab_views.items.len - 1) return;
-        break :blk state.activeTabIndex() + 1;
+        const n = state.view.tab_views.items.len;
+        if (n <= 1) return;
+        const cur = state.activeTabIndex();
+        if (cur >= n - 1) {
+            if (!wrap) return;
+            break :blk 0;
+        }
+        break :blk cur + 1;
     };
 
     tab_switch.switchToTab(state, target_tab);
 }
 
-/// Switch to the previous tab, handling focus transitions.
-/// Does NOT wrap around - stays on first tab if already there.
+/// Switch to the previous tab, wrapping to the last when `tabs.wrap` is enabled.
 pub fn switchToPrevTab(state: *State) void {
+    const wrap = state.config.tabs.wrap;
     const target_tab = blk: {
         if (state.frontend_view) |*view| {
-            switch (frontend_core.applyViewAction(view, .tab_prev) catch .ignored) {
+            const outcome = frontend_core.applyViewActionWithContext(view, .tab_prev, .{ .tab_wrap = wrap }) catch frontend_core.ViewActionOutcome{ .result = .ignored };
+            switch (outcome.result) {
                 .applied => break :blk view.active_tab,
                 .ignored => return,
                 .unsupported => {},
             }
         }
-        if (state.view.tab_views.items.len <= 1) return;
-        if (state.activeTabIndex() == 0) return;
-        break :blk state.activeTabIndex() - 1;
+        const n = state.view.tab_views.items.len;
+        if (n <= 1) return;
+        const cur = state.activeTabIndex();
+        if (cur == 0) {
+            if (!wrap) return;
+            break :blk n - 1;
+        }
+        break :blk cur - 1;
     };
 
     tab_switch.switchToTab(state, target_tab);
