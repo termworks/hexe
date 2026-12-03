@@ -91,12 +91,71 @@ pub const POD_HANDSHAKE_AUX_CONTROL: u8 = 0x05;
 /// the cost off the output path entirely -- the pod must never be slowed down
 /// draining the pty.
 pub const POD_HANDSHAKE_AUX_READ: u8 = 0x06;
+pub const POD_HANDSHAKE_AUX_READ_V2: u8 = 0x07;
 
 pub const PodReadMode = enum(u8) {
     /// The last `count` rows that have anything on them.
     lines = 1,
     /// The output of the last `count` commands. Needs OSC 133 marks.
     commands = 2,
+};
+
+pub const PodReadModeV2 = enum(u8) {
+    lines = 1,
+    commands = 2,
+    viewport = 3,
+    all = 4,
+    range = 5,
+    prompts = 6,
+    current_prompt = 7,
+    meta = 8,
+};
+
+pub const PodReadFlag = struct {
+    pub const truncated: u8 = 1 << 0;
+    pub const alt_screen: u8 = 1 << 1;
+    pub const command_running: u8 = 1 << 2;
+    pub const has_marks: u8 = 1 << 3;
+    pub const has_exit_code: u8 = 1 << 4;
+    pub const password_mode: u8 = 1 << 5;
+};
+
+pub const PodReadRequestV2 = extern struct {
+    mode: u8 align(1),
+    format: u8 align(1) = 0,
+    _pad: u16 align(1) = 0,
+    count: u32 align(1) = 0,
+    offset: u32 align(1) = 0,
+    range_start: i32 align(1) = 0,
+    range_end: i32 align(1) = 0,
+
+    pub fn readMode(self: PodReadRequestV2) ?PodReadModeV2 {
+        return std.enums.fromInt(PodReadModeV2, self.mode);
+    }
+
+    pub fn readFormat(self: PodReadRequestV2) ?PodReadFormat {
+        return std.enums.fromInt(PodReadFormat, @as(u4, @truncate(self.format)));
+    }
+};
+
+pub const PodReadReplyV2 = extern struct {
+    outcome: u8 align(1) = 0,
+    flags: u8 align(1) = 0,
+    status: u8 align(1) = 0,
+    _pad: u8 align(1) = 0,
+    cols: u16 align(1) = 0,
+    rows: u16 align(1) = 0,
+    cursor_x: u16 align(1) = 0,
+    cursor_y: u16 align(1) = 0,
+    total_rows: u32 align(1) = 0,
+    prompt_seq: u32 align(1) = 0,
+    command_end_seq: u32 align(1) = 0,
+    last_exit_code: i32 align(1) = 0,
+    text_len: u32 align(1) = 0,
+
+    pub fn hasFlag(self: PodReadReplyV2, bit: u8) bool {
+        return (self.flags & bit) != 0;
+    }
 };
 
 pub const PodReadFormat = enum(u4) {
