@@ -22,6 +22,8 @@ const cli_ui = core.cli_ui;
 pub const WaitCondition = union(enum) {
     exit,
     idle,
+    prompt,
+    command_end,
     done,
     blocked,
     attention,
@@ -37,6 +39,8 @@ pub const WaitArgs = struct {
     idle_ms: u64 = 1500,
     timeout_ms: u64 = 0,
     interval_ms: u64 = 100,
+    after_seq: ?u32 = null,
+    mirror_exit: bool = false,
     print_output: bool = false,
     json: bool = false,
 };
@@ -46,6 +50,8 @@ pub const WaitResult = struct {
     reason: []const u8,
     status: ?[]const u8 = null,
     note: ?[]const u8 = null,
+    exit_code: ?i32 = null,
+    seq: ?u32 = null,
     elapsed_ms: i64 = 0,
     exited: bool = false,
 };
@@ -61,6 +67,8 @@ pub fn parseCondition(until: []const u8, pattern: []const u8) !WaitCondition {
         return .exit;
     }
     if (std.ascii.eqlIgnoreCase(until, "idle")) return .idle;
+    if (std.ascii.eqlIgnoreCase(until, "prompt")) return .prompt;
+    if (std.ascii.eqlIgnoreCase(until, "command-end") or std.ascii.eqlIgnoreCase(until, "command_end")) return .command_end;
     if (std.ascii.eqlIgnoreCase(until, "done")) return .done;
     if (std.ascii.eqlIgnoreCase(until, "blocked")) return .blocked;
     if (std.ascii.eqlIgnoreCase(until, "attention")) return .attention;
@@ -93,29 +101,81 @@ fn minPositiveTimeout(a: ?i32, b: ?i32) i32 {
 }
 
 /// Non-blocking framed reader for `pod_protocol` frames (5-byte header + payload).
-const PodFrameReader = struct {
+pub const PodFrameReader = struct {
     hdr: [5]u8 = undefined,
     hdr_got: usize = 0,
     payload_rem: usize = 0,
     frame_type: u8 = 0,
+    event_buf: [512]u8 = undefined,
+    event_len: usize = 0,
 
-    const Step = enum {
-        need_more,
-        eof,
-        output_frame,
-        backlog_end,
-        other_frame,
-    };
-
-    const DrainResult = struct {
+    pub const DrainResult = struct {
         eof: bool = false,
         saw_output: bool = false,
         saw_backlog_end: bool = false,
+        saw_prompt_start: bool = false,
+        prompt_seq: u32 = 0,
+        saw_command_end: bool = false,
+        command_end_seq: u32 = 0,
+        command_exit_code: ?i32 = null,
+        saw_status: bool = false,
+        status_val: core.pane_status.Status = .idle,
+        status_note_buf: [160]u8 = undefined,
+        status_note_len: usize = 0,
+
+        pub fn statusNote(self: *const DrainResult) ?[]const u8 {
+            if (self.status_note_len == 0) return null;
+            return self.status_note_buf[0..self.status_note_len];
+        }
     };
 
-    fn drainNonBlocking(self: *PodFrameReader, fd: posix.fd_t) !DrainResult {
+    fn parseEventPayload(allocator: std.mem.Allocator, payload: []const u8, res: *DrainResult) void {
+        const parsed = std.json.parseFromSlice(std.json.Value, allocator, payload, .{}) catch return;
+        defer parsed.deinit();
+        const obj = switch (parsed.value) {
+            .object => |o| o,
+            else => return,
+        };
+        const kind = switch (obj.get("kind") orelse return) {
+            .string => |s| s,
+            else => return,
+        };
+        if (std.mem.eql(u8, kind, "prompt_start")) {
+            res.saw_prompt_start = true;
+            if (obj.get("seq")) |sv| {
+                if (sv == .integer and sv.integer >= 0) res.prompt_seq = @intCast(sv.integer);
+            }
+        } else if (std.mem.eql(u8, kind, "command_end")) {
+            res.saw_command_end = true;
+            if (obj.get("seq")) |sv| {
+                if (sv == .integer and sv.integer >= 0) res.command_end_seq = @intCast(sv.integer);
+            }
+            if (obj.get("exit_code")) |ev| {
+                if (ev == .integer) res.command_exit_code = @intCast(ev.integer);
+            }
+        } else if (std.mem.eql(u8, kind, "status_changed")) {
+            if (obj.get("status")) |sv| {
+                if (sv == .string) {
+                    if (core.pane_status.Status.fromString(sv.string)) |st| {
+                        res.saw_status = true;
+                        res.status_val = st;
+                        if (obj.get("note")) |nv| {
+                            if (nv == .string) {
+                                const n = @min(nv.string.len, res.status_note_buf.len);
+                                @memcpy(res.status_note_buf[0..n], nv.string[0..n]);
+                                res.status_note_len = n;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn drainNonBlocking(self: *PodFrameReader, allocator: std.mem.Allocator, fd: posix.fd_t) !DrainResult {
         var res = DrainResult{};
         var discard_buf: [8192]u8 = undefined;
+        const event_ft = @intFromEnum(core.pod_protocol.FrameType.event);
 
         while (true) {
             if (self.payload_rem > 0) {
@@ -128,7 +188,16 @@ const PodFrameReader = struct {
                     res.eof = true;
                     return res;
                 }
+                if (self.frame_type == event_ft and self.event_len < self.event_buf.len) {
+                    const take = @min(n, self.event_buf.len - self.event_len);
+                    @memcpy(self.event_buf[self.event_len .. self.event_len + take], discard_buf[0..take]);
+                    self.event_len += take;
+                }
                 self.payload_rem -= n;
+                if (self.payload_rem == 0 and self.frame_type == event_ft) {
+                    parseEventPayload(allocator, self.event_buf[0..self.event_len], &res);
+                    self.event_len = 0;
+                }
                 continue;
             }
 
@@ -146,6 +215,7 @@ const PodFrameReader = struct {
             self.frame_type = self.hdr[0];
             self.payload_rem = std.mem.readInt(u32, self.hdr[1..5], .big);
             self.hdr_got = 0;
+            self.event_len = 0;
 
             if (self.frame_type == @intFromEnum(core.pod_protocol.FrameType.output)) {
                 res.saw_output = true;
@@ -156,10 +226,7 @@ const PodFrameReader = struct {
     }
 };
 
-fn connectPodObserver(allocator: std.mem.Allocator, uuid: [32]u8) !core.ipc.Client {
-    const socket_path = try core.ipc.getPodSocketPath(allocator, &uuid);
-    defer allocator.free(socket_path);
-
+pub fn connectPodObserverSocket(socket_path: []const u8) !core.ipc.Client {
     var client = core.ipc.Client.connect(socket_path) catch |err| {
         if (err == error.ConnectionRefused or err == error.FileNotFound) return error.PodNotRunning;
         return err;
@@ -171,9 +238,9 @@ fn connectPodObserver(allocator: std.mem.Allocator, uuid: [32]u8) !core.ipc.Clie
     return client;
 }
 
-fn waitForPodCondition(
+pub fn waitForPodConditionOnSocket(
     allocator: std.mem.Allocator,
-    uuid: [32]u8,
+    socket_path: []const u8,
     cond: WaitCondition,
     args: WaitArgs,
     start_ms: i64,
@@ -181,8 +248,12 @@ fn waitForPodCondition(
 ) !?WaitResult {
     // Pattern check up front so an already-present line returns immediately.
     if (cond == .pattern) {
-        if (shared.readPod(allocator, uuid, .lines, args.lines)) |got| {
-            defer allocator.free(got.text);
+        if (shared.readPodV2Socket(allocator, socket_path, .{
+            .mode = @intFromEnum(core.wire.PodReadModeV2.lines),
+            .count = args.lines,
+        })) |got_val| {
+            var got = got_val;
+            defer got.deinit(allocator);
             if (std.mem.indexOf(u8, got.text, cond.pattern) != null) {
                 return .{
                     .reason = "pattern",
@@ -195,7 +266,51 @@ fn waitForPodCondition(
         }
     }
 
-    var client = connectPodObserver(allocator, uuid) catch |err| {
+    // Immediate seq/status check if caller asked for `--after-seq` or pod status.
+    if (cond == .prompt or cond == .command_end or cond == .done or cond == .blocked or cond == .status) {
+        if (shared.readPodV2Socket(allocator, socket_path, .{
+            .mode = @intFromEnum(core.wire.PodReadModeV2.meta),
+        })) |meta_val| {
+            var meta = meta_val;
+            defer meta.deinit(allocator);
+            if (cond == .prompt) {
+                if (args.after_seq) |want_after| {
+                    if (meta.reply.prompt_seq > want_after) {
+                        return .{
+                            .reason = "prompt",
+                            .seq = meta.reply.prompt_seq,
+                            .elapsed_ms = core.compat.milliTimestamp() - start_ms,
+                        };
+                    }
+                }
+            } else if (cond == .command_end) {
+                if (args.after_seq) |want_after| {
+                    if (meta.reply.command_end_seq > want_after) {
+                        return .{
+                            .reason = "command_end",
+                            .seq = meta.reply.command_end_seq,
+                            .exit_code = if (meta.reply.hasFlag(core.wire.PodReadFlag.has_exit_code)) meta.reply.last_exit_code else null,
+                            .elapsed_ms = core.compat.milliTimestamp() - start_ms,
+                        };
+                    }
+                }
+            } else if (cond == .done or cond == .blocked or cond == .status) {
+                const st: core.pane_status.Status = std.enums.fromInt(core.pane_status.Status, meta.reply.status) orelse .idle;
+                if (statusMatchesCondition(cond, st.toString(), false)) {
+                    return .{
+                        .reason = @tagName(cond),
+                        .status = st.toString(),
+                        .elapsed_ms = core.compat.milliTimestamp() - start_ms,
+                    };
+                }
+            }
+        } else |err| switch (err) {
+            error.PodNotRunning => return error.PodNotRunning,
+            else => {},
+        }
+    }
+
+    var client = connectPodObserverSocket(socket_path) catch |err| {
         if (err == error.PodNotRunning and cond == .exit) {
             return .{
                 .reason = "exit",
@@ -207,6 +322,18 @@ fn waitForPodCondition(
     };
     defer client.close();
 
+    return waitOnOpenPodObserver(allocator, socket_path, client.fd, cond, args, start_ms, deadline_ms);
+}
+
+pub fn waitOnOpenPodObserver(
+    allocator: std.mem.Allocator,
+    socket_path: []const u8,
+    observer_fd: posix.fd_t,
+    cond: WaitCondition,
+    args: WaitArgs,
+    start_ms: i64,
+    deadline_ms: ?i64,
+) !?WaitResult {
     var reader = PodFrameReader{};
     var backlog_done = false;
     var last_activity_ms: i64 = core.compat.milliTimestamp();
@@ -216,7 +343,7 @@ fn waitForPodCondition(
     while (true) {
         const now_ms = core.compat.milliTimestamp();
         if (deadline_ms) |dl| {
-            if (now_ms >= dl) return null; // timed out
+            if (now_ms >= dl) return null;
         }
 
         if (cond == .idle and backlog_done) {
@@ -233,8 +360,12 @@ fn waitForPodCondition(
         {
             dirty_for_pattern = false;
             last_pattern_check_ms = now_ms;
-            if (shared.readPod(allocator, uuid, .lines, args.lines)) |got| {
-                defer allocator.free(got.text);
+            if (shared.readPodV2Socket(allocator, socket_path, .{
+                .mode = @intFromEnum(core.wire.PodReadModeV2.lines),
+                .count = args.lines,
+            })) |got_val| {
+                var got = got_val;
+                defer got.deinit(allocator);
                 if (std.mem.indexOf(u8, got.text, cond.pattern) != null) {
                     return .{
                         .reason = "pattern",
@@ -253,12 +384,11 @@ fn waitForPodCondition(
             const int_rem = @as(i64, @intCast(args.interval_ms)) - (now_ms - last_pattern_check_ms);
             wake_ms = @intCast(@max(int_rem, 1));
         } else if (cond == .idle and !backlog_done) {
-            // Safety fallback in case a pod omits backlog_end or takes a moment.
             wake_ms = 250;
         }
 
         var pfds = [_]posix.pollfd{.{
-            .fd = client.fd,
+            .fd = observer_fd,
             .events = posix.POLL.IN,
             .revents = 0,
         }};
@@ -273,7 +403,7 @@ fn waitForPodCondition(
         }
 
         if ((pfds[0].revents & (posix.POLL.IN | posix.POLL.HUP | posix.POLL.ERR)) != 0) {
-            const step = reader.drainNonBlocking(client.fd) catch {
+            const step = reader.drainNonBlocking(allocator, observer_fd) catch {
                 if (cond == .exit) {
                     return .{
                         .reason = "exit",
@@ -293,6 +423,34 @@ fn waitForPodCondition(
                 }
                 dirty_for_pattern = true;
             }
+            if (cond == .prompt and step.saw_prompt_start) {
+                if (args.after_seq == null or step.prompt_seq > args.after_seq.?) {
+                    return .{
+                        .reason = "prompt",
+                        .seq = step.prompt_seq,
+                        .elapsed_ms = core.compat.milliTimestamp() - start_ms,
+                    };
+                }
+            }
+            if (cond == .command_end and step.saw_command_end) {
+                if (args.after_seq == null or step.command_end_seq > args.after_seq.?) {
+                    return .{
+                        .reason = "command_end",
+                        .seq = step.command_end_seq,
+                        .exit_code = step.command_exit_code,
+                        .elapsed_ms = core.compat.milliTimestamp() - start_ms,
+                    };
+                }
+            }
+            if ((cond == .done or cond == .blocked or cond == .status) and step.saw_status) {
+                if (statusMatchesCondition(cond, step.status_val.toString(), false)) {
+                    return .{
+                        .reason = @tagName(cond),
+                        .status = step.status_val.toString(),
+                        .elapsed_ms = core.compat.milliTimestamp() - start_ms,
+                    };
+                }
+            }
             if (step.eof) {
                 if (cond == .exit) {
                     return .{
@@ -301,10 +459,13 @@ fn waitForPodCondition(
                         .exited = true,
                     };
                 }
-                // Check pattern one last time before reporting pod exit.
                 if (cond == .pattern) {
-                    if (shared.readPod(allocator, uuid, .lines, args.lines)) |got| {
-                        defer allocator.free(got.text);
+                    if (shared.readPodV2Socket(allocator, socket_path, .{
+                        .mode = @intFromEnum(core.wire.PodReadModeV2.lines),
+                        .count = args.lines,
+                    })) |got_val| {
+                        var got = got_val;
+                        defer got.deinit(allocator);
                         if (std.mem.indexOf(u8, got.text, cond.pattern) != null) {
                             return .{
                                 .reason = "pattern",
@@ -513,16 +674,53 @@ fn waitForStatusCondition(
     }
 }
 
+pub fn runPodWait(
+    allocator: std.mem.Allocator,
+    uuid: []const u8,
+    name: []const u8,
+    socket_path: []const u8,
+    args: WaitArgs,
+) !void {
+    const cond = parseCondition(args.until, args.pattern) catch |err| {
+        switch (err) {
+            error.ConflictingConditions => cli_ui.printErr("pass either --until or --pattern, not both", .{}),
+            else => cli_ui.printErr("invalid --until condition '{s}' (expected: exit, idle, prompt, command-end, done, blocked, status:<state>, pattern:<text>)", .{args.until}),
+        }
+        std.process.exit(1);
+    };
+    const pod_send = @import("pod_send.zig");
+    const target_socket = try pod_send.resolveTargetSocket(allocator, uuid, name, socket_path);
+    defer allocator.free(target_socket);
+
+    const start_ms = core.compat.milliTimestamp();
+    const deadline_ms: ?i64 = if (args.timeout_ms > 0) start_ms + @as(i64, @intCast(args.timeout_ms)) else null;
+    const res_opt = waitForPodConditionOnSocket(allocator, target_socket, cond, args, start_ms, deadline_ms) catch |err| {
+        switch (err) {
+            error.PodNotRunning => {
+                cli_ui.printErr("pod exited before wait condition was met", .{});
+                std.process.exit(2);
+            },
+            else => {
+                cli_ui.printErr("wait failed: {s}", .{@errorName(err)});
+                std.process.exit(2);
+            },
+        }
+    };
+    try emitWaitResult(allocator, target_socket, if (uuid.len == 32) uuid else target_socket, args, start_ms, res_opt);
+}
+
 pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
     const cond = parseCondition(args.until, args.pattern) catch |err| {
         switch (err) {
             error.ConflictingConditions => cli_ui.printErr("pass either --until or --pattern, not both", .{}),
-            else => cli_ui.printErr("invalid --until condition '{s}' (expected: exit, idle, done, blocked, attention, status:<state>, pattern:<text>)", .{args.until}),
+            else => cli_ui.printErr("invalid --until condition '{s}' (expected: exit, idle, prompt, command-end, done, blocked, attention, status:<state>, pattern:<text>)", .{args.until}),
         }
         std.process.exit(1);
     };
 
     const resolved = com.resolvePaneTarget(allocator, args.target) catch |err| com.exitUnresolved(err, args.target);
+    const socket_path = try core.ipc.getPodSocketPath(allocator, &resolved.uuid);
+    defer allocator.free(socket_path);
     const start_ms = core.compat.milliTimestamp();
     const deadline_ms: ?i64 = if (args.timeout_ms > 0) start_ms + @as(i64, @intCast(args.timeout_ms)) else null;
     const session_opt: ?[]const u8 = if (args.target.session.len > 0) args.target.session else null;
@@ -534,8 +732,8 @@ pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
     defer if (owned_note) |n| allocator.free(n);
 
     switch (cond) {
-        .exit, .idle, .pattern => {
-            final_result = waitForPodCondition(allocator, resolved.uuid, cond, args, start_ms, deadline_ms) catch |err| {
+        .exit, .idle, .prompt, .command_end, .pattern => {
+            final_result = waitForPodConditionOnSocket(allocator, socket_path, cond, args, start_ms, deadline_ms) catch |err| {
                 switch (err) {
                     error.PodNotRunning => {
                         cli_ui.printErr("pane exited before wait condition was met", .{});
@@ -549,35 +747,60 @@ pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
             };
         },
         .done, .blocked, .attention, .status => {
-            const got = waitForStatusCondition(allocator, resolved.uuid, session_opt, cond, start_ms, deadline_ms) catch |err| {
-                switch (err) {
-                    error.PodNotRunning => {
-                        cli_ui.printErr("pane exited before reaching target status", .{});
-                        std.process.exit(2);
-                    },
-                    else => {
-                        cli_ui.printErr("wait failed: {s}", .{@errorName(err)});
-                        std.process.exit(2);
-                    },
+            if (!resolved.attached and cond != .attention) {
+                final_result = waitForPodConditionOnSocket(allocator, socket_path, cond, args, start_ms, deadline_ms) catch |err| {
+                    switch (err) {
+                        error.PodNotRunning => {
+                            cli_ui.printErr("pane exited before reaching target status", .{});
+                            std.process.exit(2);
+                        },
+                        else => {
+                            cli_ui.printErr("wait failed: {s}", .{@errorName(err)});
+                            std.process.exit(2);
+                        },
+                    }
+                };
+            } else {
+                const got = waitForStatusCondition(allocator, resolved.uuid, session_opt, cond, start_ms, deadline_ms) catch |err| {
+                    switch (err) {
+                        error.PodNotRunning => {
+                            cli_ui.printErr("pane exited before reaching target status", .{});
+                            std.process.exit(2);
+                        },
+                        else => {
+                            cli_ui.printErr("wait failed: {s}", .{@errorName(err)});
+                            std.process.exit(2);
+                        },
+                    }
+                };
+                if (got) |g| {
+                    final_result = g.result;
+                    owned_status = g.owned_status;
+                    owned_note = g.owned_note;
                 }
-            };
-            if (got) |g| {
-                final_result = g.result;
-                owned_status = g.owned_status;
-                owned_note = g.owned_note;
             }
         },
     }
 
+    try emitWaitResult(allocator, socket_path, &resolved.uuid, args, start_ms, final_result);
+}
+
+fn emitWaitResult(
+    allocator: std.mem.Allocator,
+    socket_path: []const u8,
+    id_str: []const u8,
+    args: WaitArgs,
+    start_ms: i64,
+    final_result: ?WaitResult,
+) !void {
     const res = final_result orelse {
         if (args.json) {
             var out_buf: [512]u8 = undefined;
             var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
             const out = &out_w.interface;
-            try out.print("{{\"ok\":false,\"timed_out\":true,\"uuid\":\"{s}\",\"elapsed_ms\":{d}}}\n", .{
-                resolved.uuid[0..],
-                core.compat.milliTimestamp() - start_ms,
-            });
+            try out.writeAll("{\"ok\":false,\"timed_out\":true,\"uuid\":");
+            try core.regions.writeJsonString(out, id_str);
+            try out.print(",\"elapsed_ms\":{d}}}\n", .{core.compat.milliTimestamp() - start_ms});
             try out.flush();
         } else {
             cli_ui.printErr("timed out after {d}ms", .{args.timeout_ms});
@@ -591,7 +814,7 @@ pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
     defer out.flush() catch {};
     if (args.json) {
         try out.writeAll("{\"ok\":true,\"uuid\":");
-        try core.regions.writeJsonString(out, &resolved.uuid);
+        try core.regions.writeJsonString(out, id_str);
         try out.writeAll(",\"reason\":");
         try core.regions.writeJsonString(out, res.reason);
         if (res.status) |st| {
@@ -601,6 +824,12 @@ pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
         if (res.note) |n| {
             try out.writeAll(",\"note\":");
             try core.regions.writeJsonString(out, n);
+        }
+        if (res.exit_code) |ec| {
+            try out.print(",\"exit_code\":{d}", .{ec});
+        }
+        if (res.seq) |sq| {
+            try out.print(",\"seq\":{d}", .{sq});
         }
         try out.print(",\"exited\":{s},\"elapsed_ms\":{d}}}\n", .{
             if (res.exited) "true" else "false",
@@ -613,11 +842,21 @@ pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
         if (res.note) |n| {
             try out.print("{s}\n", .{n});
         } else if (!res.exited) {
-            if (shared.readPod(allocator, resolved.uuid, .lines, args.lines)) |got| {
-                defer allocator.free(got.text);
+            if (shared.readPodV2Socket(allocator, socket_path, .{
+                .mode = @intFromEnum(core.wire.PodReadModeV2.lines),
+                .count = args.lines,
+            })) |got_val| {
+                var got = got_val;
+                defer got.deinit(allocator);
                 try out.writeAll(got.text);
                 if (got.text.len > 0 and got.text[got.text.len - 1] != '\n') try out.writeAll("\n");
             } else |_| {}
+        }
+    }
+
+    if (args.mirror_exit) {
+        if (res.exit_code) |ec| {
+            if (ec != 0) std.process.exit(@intCast(@mod(ec, 256)));
         }
     }
 }
@@ -626,6 +865,8 @@ test "parseCondition handles all supported forms" {
     try std.testing.expectEqual(WaitCondition.exit, try parseCondition("", ""));
     try std.testing.expectEqual(WaitCondition.exit, try parseCondition("exit", ""));
     try std.testing.expectEqual(WaitCondition.idle, try parseCondition("idle", ""));
+    try std.testing.expectEqual(WaitCondition.prompt, try parseCondition("prompt", ""));
+    try std.testing.expectEqual(WaitCondition.command_end, try parseCondition("command-end", ""));
     try std.testing.expectEqual(WaitCondition.done, try parseCondition("done", ""));
     try std.testing.expectEqual(WaitCondition.blocked, try parseCondition("blocked", ""));
     try std.testing.expectEqual(WaitCondition.attention, try parseCondition("attention", ""));

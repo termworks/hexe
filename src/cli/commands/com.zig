@@ -913,44 +913,119 @@ fn askSesToResolve(
 /// With neither flag and no marks there is nothing sensible to return: the
 /// screen cannot say where a command began. That is an error naming `-n`
 /// rather than a screenful passed off as a command's output.
-pub fn runRead(
+pub const ReadArgs = struct {
+    lines: u32 = 0,
+    offset: u32 = 0,
+    commands: u32 = 0,
+    rows: []const u8 = "",
+    viewport: bool = false,
+    all: bool = false,
+    prompt: bool = false,
+    prompts: u32 = 0,
+    format: []const u8 = "plain",
+    json: bool = false,
+};
+
+fn writeReadMetaJson(allocator: std.mem.Allocator, out: *std.ArrayList(u8), reply: core.wire.PodReadReplyV2) !void {
+    const status_enum: core.pane_status.Status = std.enums.fromInt(core.pane_status.Status, reply.status) orelse .idle;
+    var buf: [256]u8 = undefined;
+    const head = try std.fmt.bufPrint(
+        &buf,
+        "{{\"cols\":{d},\"rows\":{d},\"total_rows\":{d},\"cursor_x\":{d},\"cursor_y\":{d},\"alt_screen\":{s},\"command_running\":{s},\"has_marks\":{s},\"truncated\":{s},\"prompt_seq\":{d},\"command_end_seq\":{d},\"status\":\"{s}\"",
+        .{
+            reply.cols,
+            reply.rows,
+            reply.total_rows,
+            reply.cursor_x,
+            reply.cursor_y,
+            if (reply.hasFlag(core.wire.PodReadFlag.alt_screen)) "true" else "false",
+            if (reply.hasFlag(core.wire.PodReadFlag.command_running)) "true" else "false",
+            if (reply.hasFlag(core.wire.PodReadFlag.has_marks)) "true" else "false",
+            if (reply.hasFlag(core.wire.PodReadFlag.truncated)) "true" else "false",
+            reply.prompt_seq,
+            reply.command_end_seq,
+            status_enum.toString(),
+        },
+    );
+    try out.appendSlice(allocator, head);
+    if (reply.hasFlag(core.wire.PodReadFlag.has_exit_code)) {
+        var ec_buf: [32]u8 = undefined;
+        const ec = try std.fmt.bufPrint(&ec_buf, ",\"last_exit_code\":{d}}}", .{reply.last_exit_code});
+        try out.appendSlice(allocator, ec);
+    } else {
+        try out.appendSlice(allocator, ",\"last_exit_code\":null}");
+    }
+}
+
+pub fn runReadOnSocket(
     allocator: std.mem.Allocator,
-    target: shared.PaneTarget,
-    lines: u32,
-    commands: u32,
-    format_str: []const u8,
+    socket_path: []const u8,
+    args: ReadArgs,
 ) !void {
-    if (lines > 0 and commands > 0) {
-        cli_ui.printErr("give -n or -c, not both", .{});
+    var mode_count: usize = 0;
+    if (args.lines > 0) mode_count += 1;
+    if (args.commands > 0) mode_count += 1;
+    if (args.rows.len > 0) mode_count += 1;
+    if (args.viewport) mode_count += 1;
+    if (args.all) mode_count += 1;
+    if (args.prompt) mode_count += 1;
+    if (args.prompts > 0) mode_count += 1;
+    if (mode_count > 1) {
+        cli_ui.printErr("specify only one of -n, -c, --rows, --viewport, --all, --prompt, or --prompts", .{});
         std.process.exit(1);
     }
 
-    const format: core.wire.PodReadFormat = if (format_str.len == 0 or std.mem.eql(u8, format_str, "plain"))
+    const format: core.wire.PodReadFormat = if (args.format.len == 0 or std.mem.eql(u8, args.format, "plain"))
         .plain
-    else if (std.mem.eql(u8, format_str, "vt"))
+    else if (std.mem.eql(u8, args.format, "vt"))
         .vt
-    else if (std.mem.eql(u8, format_str, "html"))
+    else if (std.mem.eql(u8, args.format, "html"))
         .html
     else {
-        cli_ui.printErr("invalid --format '{s}' (expected plain, vt, or html)", .{format_str});
+        cli_ui.printErr("invalid --format '{s}' (expected plain, vt, or html)", .{args.format});
         std.process.exit(1);
     };
 
-    const resolved = resolvePaneTarget(allocator, target) catch |err| exitUnresolved(err, target);
+    var req: core.wire.PodReadRequestV2 = .{
+        .mode = @intFromEnum(core.wire.PodReadModeV2.commands),
+        .format = @intFromEnum(format),
+        .count = 1,
+        .offset = args.offset,
+    };
+    if (args.lines > 0) {
+        req.mode = @intFromEnum(core.wire.PodReadModeV2.lines);
+        req.count = args.lines;
+    } else if (args.commands > 0) {
+        req.mode = @intFromEnum(core.wire.PodReadModeV2.commands);
+        req.count = args.commands;
+    } else if (args.rows.len > 0) {
+        const range = shared.parseRowRange(args.rows) catch {
+            cli_ui.printErr("invalid --rows '{s}' (expected START:END or ROW)", .{args.rows});
+            std.process.exit(1);
+        };
+        req.mode = @intFromEnum(core.wire.PodReadModeV2.range);
+        req.range_start = range.start;
+        req.range_end = range.end;
+    } else if (args.viewport) {
+        req.mode = @intFromEnum(core.wire.PodReadModeV2.viewport);
+    } else if (args.all) {
+        req.mode = @intFromEnum(core.wire.PodReadModeV2.all);
+    } else if (args.prompt) {
+        req.mode = @intFromEnum(core.wire.PodReadModeV2.current_prompt);
+    } else if (args.prompts > 0) {
+        req.mode = @intFromEnum(core.wire.PodReadModeV2.prompts);
+        req.count = args.prompts;
+    }
 
-    const mode: core.wire.PodReadMode = if (lines > 0) .lines else .commands;
-    const count: u32 = if (lines > 0) lines else if (commands > 0) commands else 1;
-
-    const got = shared.readPodFormatted(allocator, resolved.uuid, mode, format, count) catch |err| {
+    var got = shared.readPodV2Socket(allocator, socket_path, req) catch |err| {
         switch (err) {
             error.PodNotRunning => {
                 cli_ui.printErr("that pane's pod is not running", .{});
                 std.process.exit(2);
             },
             error.NoPromptMarks => {
-                cli_ui.printErr("this pane has no \"last command\" (no finished OSC 133 prompt marks)", .{});
-                cli_ui.printErrHint("Read a fixed number of lines with -n <lines> instead.", .{});
-                cli_ui.printErrHint("-c needs a shell that emits OSC 133 (oslo does; bash/zsh emit none by default).", .{});
+                cli_ui.printErr("this pane has no OSC 133 prompt marks", .{});
+                cli_ui.printErrHint("Read rows with -n <lines>, --viewport, or --rows START:END instead.", .{});
                 std.process.exit(3);
             },
             error.PaneUnreadable => {
@@ -963,13 +1038,41 @@ pub fn runRead(
             },
         }
     };
-    defer allocator.free(got.text);
+    defer got.deinit(allocator);
 
-    if (format == .html) {
+    const mode_val: core.wire.PodReadModeV2 = @enumFromInt(req.mode);
+    if (args.json) {
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+        try out.appendSlice(allocator, "{\"meta\":");
+        try writeReadMetaJson(allocator, &out, got.reply);
+        switch (mode_val) {
+            .prompts => {
+                try out.appendSlice(allocator, ",\"blocks\":");
+                try out.appendSlice(allocator, if (got.text.len > 0) got.text else "[]");
+            },
+            .current_prompt => {
+                try out.appendSlice(allocator, ",\"current\":");
+                try out.appendSlice(allocator, if (got.text.len > 0) got.text else "null");
+            },
+            else => {
+                try out.appendSlice(allocator, ",\"text\":");
+                try core.prompt_marks.appendJsonString(allocator, &out, got.text);
+            },
+        }
+        try out.appendSlice(allocator, "}\n");
+        try core.compat.stdoutWriteAll(out.items);
+        return;
+    }
+
+    if (mode_val == .prompts or mode_val == .current_prompt) {
+        try core.compat.stdoutWriteAll(got.text);
+        try core.compat.stdoutWriteAll("\n");
+    } else if (format == .html) {
         try core.compat.stdoutWriteAll(
             "<!doctype html><meta charset=\"utf-8\">" ++
                 "<style>body{margin:0;background:#111;color:#eee}" ++
-                "pre{margin:0;padding:12px;font-family:monospace;white-space:pre;line-height:1.25}</style>" ++
+                "pre{margin:0;padding:12px;font-family:monospace;white-space:pre;line-height:1}</style>" ++
                 "<pre>",
         );
         try core.compat.stdoutWriteAll(got.text);
@@ -979,12 +1082,20 @@ pub fn runRead(
         if (got.text.len > 0 and got.text[got.text.len - 1] != '\n') try core.compat.stdoutWriteAll("\n");
     }
 
-    // On stderr so it cannot corrupt what a pipeline is reading, but is still
-    // seen by a person: an answer that silently began mid-history would be
-    // taken for the whole of it.
-    if (got.truncated) {
+    if (got.reply.hasFlag(core.wire.PodReadFlag.truncated)) {
         cli_ui.printErrHint("note: the pane's history ring had wrapped; this may start mid-history", .{});
     }
+}
+
+pub fn runRead(
+    allocator: std.mem.Allocator,
+    target: shared.PaneTarget,
+    args: ReadArgs,
+) !void {
+    const resolved = resolvePaneTarget(allocator, target) catch |err| exitUnresolved(err, target);
+    const socket_path = try core.ipc.getPodSocketPath(allocator, &resolved.uuid);
+    defer allocator.free(socket_path);
+    try runReadOnSocket(allocator, socket_path, args);
 }
 
 /// Report a failed resolve and exit with the status that names the reason.
@@ -1256,49 +1367,41 @@ pub fn printSessionTree(
     }
 }
 
-pub fn runSend(allocator: std.mem.Allocator, target: shared.PaneTarget, broadcast: bool, enter: bool, ctrl: []const u8, text: []const u8) !void {
+pub const SendArgs = struct {
+    broadcast: bool = false,
+    enter: bool = false,
+    ctrl: []const u8 = "",
+    key: []const u8 = "",
+    paste: bool = false,
+    stdin: bool = false,
+    text: []const u8 = "",
+};
+
+pub fn runSend(allocator: std.mem.Allocator, target: shared.PaneTarget, args: SendArgs) !void {
     const wire = core.wire;
 
-    // Build the data to send.
-    var data_buf: [4096]u8 = undefined;
-    var data_len: usize = 0;
-
-    if (ctrl.len > 0) {
-        if (ctrl.len == 1 and ctrl[0] >= 'a' and ctrl[0] <= 'z') {
-            data_buf[0] = ctrl[0] - 'a' + 1;
-            data_len = 1;
-        } else if (ctrl.len == 1 and ctrl[0] >= 'A' and ctrl[0] <= 'Z') {
-            data_buf[0] = ctrl[0] - 'A' + 1;
-            data_len = 1;
-        } else {
-            cli_ui.printErr("--ctrl requires a single letter (a-z)", .{});
-            std.process.exit(1);
+    const payload = shared.buildSendPayloadAlloc(allocator, .{
+        .text = args.text,
+        .ctrl = args.ctrl,
+        .key = args.key,
+        .enter = args.enter,
+        .paste = args.paste,
+        .stdin = args.stdin,
+    }) catch |err| {
+        switch (err) {
+            error.InvalidCtrl => cli_ui.printErr("--ctrl requires a single letter (a-z)", .{}),
+            error.InvalidKey => cli_ui.printErr("unknown --key '{s}' (Enter, Esc, Tab, BTab, BSpace, Space, Up/Down/Left/Right, Home/End, Del, PgUp/PgDn, Ctrl+<x>)", .{args.key}),
+            error.EmptyPayload => cli_ui.printErr("no data to send (use text, --stdin, --key, --ctrl, or --enter)", .{}),
+            error.PayloadTooLarge => cli_ui.printErr("payload exceeds 4 MiB limit", .{}),
+            else => cli_ui.printErr("failed to build send payload: {s}", .{@errorName(err)}),
         }
-    } else if (text.len > 0) {
-        if (text.len > data_buf.len - 1) {
-            cli_ui.printErr("text too long", .{});
-            std.process.exit(1);
-        }
-        @memcpy(data_buf[0..text.len], text);
-        data_len = text.len;
-    }
-
-    if (enter and data_len < data_buf.len) {
-        data_buf[data_len] = '\n';
-        data_len += 1;
-    }
-
-    if (data_len == 0) {
-        cli_ui.printErr("no data to send (use text argument, --ctrl, or --enter)", .{});
         std.process.exit(1);
-    }
+    };
+    defer allocator.free(payload);
 
-    // One pane goes straight to its pod, which owns the pty and outlives the
-    // frontend, so typing reaches a detached session too. Broadcast still goes
-    // through SES: only SES knows which panes a session has.
-    if (!broadcast) {
+    if (!args.broadcast) {
         const resolved = resolvePaneTarget(allocator, target) catch |err| exitUnresolved(err, target);
-        shared.writePodInput(allocator, resolved.uuid, data_buf[0..data_len]) catch |err| {
+        shared.writePodInput(allocator, resolved.uuid, payload) catch |err| {
             if (err == error.PodNotRunning) {
                 cli_ui.printErr("that pane's pod is not running", .{});
                 std.process.exit(2);
@@ -1314,9 +1417,9 @@ pub fn runSend(allocator: std.mem.Allocator, target: shared.PaneTarget, broadcas
 
     const sk = wire.SendKeys{
         .uuid = @splat(0),
-        .data_len = @intCast(data_len),
+        .data_len = @intCast(payload.len),
     };
-    wire.writeControlWithTrail(fd, .send_keys, std.mem.asBytes(&sk), data_buf[0..data_len]) catch |err| {
+    wire.writeControlWithTrail(fd, .send_keys, std.mem.asBytes(&sk), payload) catch |err| {
         cli_ui.printErr("failed to send keys: {s}", .{@errorName(err)});
     };
 }

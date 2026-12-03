@@ -649,9 +649,51 @@ pub fn main(init: std.process.Init) !void {
     try pod_send.addArg(Arg.singleValueOption("uuid", 'u', "Target pod 32-char hex UUID"));
     try pod_send.addArg(Arg.singleValueOption("name", 'n', "Target pod name"));
     try pod_send.addArg(Arg.singleValueOption("socket", 's', "Target pod socket path"));
-    try pod_send.addArg(Arg.booleanOption("enter", 'e', "Append newline after input"));
+    try pod_send.addArg(Arg.booleanOption("enter", 'e', "Append Enter (CR) after input"));
     try pod_send.addArg(Arg.singleValueOption("ctrl", 'C', "Send Ctrl+<letter> control byte"));
+    try pod_send.addArg(Arg.singleValueOption("key", 'k', "Send named key (Enter, Esc, Tab, Up, Ctrl+C, ...)"));
+    try pod_send.addArg(Arg.booleanOption("paste", null, "Wrap text in bracketed paste markers"));
+    try pod_send.addArg(Arg.booleanOption("stdin", null, "Read payload bytes from stdin"));
     try pod_send.addArg(Arg.positional("text", "Text bytes to write to the pod", null));
+
+    var pod_read = app.createCommand("read", "Read rows, viewport, or OSC 133 prompts from a pod");
+    try pod_read.addArg(Arg.singleValueOption("uuid", 'u', "Target pod 32-char hex UUID"));
+    try pod_read.addArg(Arg.singleValueOption("name", 'n', "Target pod name"));
+    try pod_read.addArg(Arg.singleValueOption("socket", 's', "Target pod socket path"));
+    try pod_read.addArg(Arg.singleValueOption("lines", 'l', "Last N non-blank rows"));
+    try pod_read.addArg(Arg.singleValueOption("offset", null, "Skip N rows from bottom (with --lines)"));
+    try pod_read.addArg(Arg.singleValueOption("commands", 'c', "Output of the last N commands (OSC 133)"));
+    try pod_read.addArg(Arg.singleValueOption("rows", null, "Row slice START:END (negative counts from end)"));
+    try pod_read.addArg(Arg.booleanOption("viewport", null, "Read visible viewport rows only"));
+    try pod_read.addArg(Arg.booleanOption("all", null, "Read entire retained scrollback and screen"));
+    try pod_read.addArg(Arg.booleanOption("prompt", null, "Read current active OSC 133 prompt and input"));
+    try pod_read.addArg(Arg.singleValueOption("prompts", null, "Read last N structured OSC 133 command blocks"));
+    try pod_read.addArg(Arg.singleValueOption("format", 'f', "Output format: plain (default), vt, or html"));
+    try pod_read.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON with metadata"));
+
+    var pod_wait = app.createCommand("wait", "Wait for a pod to exit, go idle, match text, or finish a command");
+    try pod_wait.addArg(Arg.singleValueOption("uuid", 'u', "Target pod 32-char hex UUID"));
+    try pod_wait.addArg(Arg.singleValueOption("name", 'n', "Target pod name"));
+    try pod_wait.addArg(Arg.singleValueOption("socket", 's', "Target pod socket path"));
+    try pod_wait.addArg(Arg.singleValueOption("until", null, "Condition: exit, idle, prompt, command-end, done, blocked, status:<state>, pattern:<text>"));
+    try pod_wait.addArg(Arg.singleValueOption("pattern", null, "Wait until substring appears in recent pod output"));
+    try pod_wait.addArg(Arg.singleValueOption("lines", 'l', "Trailing lines to scan for --pattern or --print (default: 40)"));
+    try pod_wait.addArg(Arg.singleValueOption("idle-ms", null, "Quiet window in ms for --until idle (default: 1500)"));
+    try pod_wait.addArg(Arg.singleValueOption("timeout", 't', "Maximum wait duration in ms (0 = unlimited; exits 124 on timeout)"));
+    try pod_wait.addArg(Arg.singleValueOption("interval", null, "Minimum check interval in ms for pattern mode (default: 100)"));
+    try pod_wait.addArg(Arg.booleanOption("mirror-exit", null, "Exit with the command's own exit code on --until command-end"));
+    try pod_wait.addArg(Arg.booleanOption("print", null, "Print recent pod text once condition is met"));
+    try pod_wait.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON result"));
+
+    var pod_run = app.createCommand("run", "Send a command to a pod, wait for completion, and print its output");
+    try pod_run.addArg(Arg.singleValueOption("uuid", 'u', "Target pod 32-char hex UUID"));
+    try pod_run.addArg(Arg.singleValueOption("name", 'n', "Target pod name"));
+    try pod_run.addArg(Arg.singleValueOption("socket", 's', "Target pod socket path"));
+    try pod_run.addArg(Arg.singleValueOption("timeout", 't', "Maximum wait duration in ms (0 = unlimited; exits 124 on timeout)"));
+    try pod_run.addArg(Arg.singleValueOption("idle-ms", null, "Fallback silence window in ms when shell has no OSC 133 marks"));
+    try pod_run.addArg(Arg.singleValueOption("lines", 'l', "Trailing lines to return in --idle-ms fallback mode (default: 80)"));
+    try pod_run.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON with command, output, and exit_code"));
+    try pod_run.addArg(Arg.positional("command", "Command line to execute in the pod", null));
 
     var pod_attach = app.createCommand("attach", "Attach to a pod (raw tty; omit target for interactive picker)");
     try pod_attach.addArg(Arg.singleValueOption("uuid", 'u', "Target pod 32-char hex UUID"));
@@ -696,7 +738,7 @@ pub fn main(init: std.process.Init) !void {
     var pod_gc = app.createCommand("gc", "Garbage-collect stale pod metadata");
     try pod_gc.addArg(Arg.booleanOption("dry-run", 'n', "Show stale files without deleting them"));
 
-    try pod_cmd.addSubcommands(&[_]yazap.Command{ pod_daemon, pod_list, pod_new, pod_send, pod_attach, pod_record, pod_kill, pod_share, pod_gc });
+    try pod_cmd.addSubcommands(&[_]yazap.Command{ pod_daemon, pod_list, pod_new, pod_send, pod_read, pod_wait, pod_run, pod_attach, pod_record, pod_kill, pod_share, pod_gc });
 
     // MUX subcommands
     var mux_new = app.createCommand("new", "Create new terminal session");
@@ -775,18 +817,40 @@ pub fn main(init: std.process.Init) !void {
     try mux_send.addArg(Arg.booleanOption("creator", 'c', "Target the pane that created this one"));
     try mux_send.addArg(Arg.booleanOption("last", 'l', "Target the previously focused pane"));
     try mux_send.addArg(Arg.booleanOption("broadcast", 'b', "Broadcast to all panes in the session"));
-    try mux_send.addArg(Arg.booleanOption("enter", 'e', "Append Enter/newline after text"));
+    try mux_send.addArg(Arg.booleanOption("enter", 'e', "Append Enter (CR) after text"));
     try mux_send.addArg(Arg.singleValueOption("ctrl", 'C', "Send Ctrl+<letter> control byte"));
+    try mux_send.addArg(Arg.singleValueOption("key", 'k', "Send named key (Enter, Esc, Tab, Up, Ctrl+C, ...)"));
+    try mux_send.addArg(Arg.booleanOption("paste", null, "Wrap text in bracketed paste markers"));
+    try mux_send.addArg(Arg.booleanOption("stdin", null, "Read payload bytes from stdin"));
     try mux_send.addArg(Arg.positional("text", "Text to type into the target pane", null));
     try addProfileArgs(&mux_send);
 
-    var mux_read = app.createCommand("read", "Print a pane's text: last command, -n lines, or -c commands");
+    var mux_read = app.createCommand("read", "Print a pane's rows, viewport, scrollback, or OSC 133 prompts");
     try mux_read.addArg(Arg.singleValueOption("uuid", 'u', "Target pane UUID or unique prefix"));
     try addPaneTargetArgs(&mux_read);
     try mux_read.addArg(Arg.singleValueOption("lines", 'n', "The last N rows that have anything on them"));
+    try mux_read.addArg(Arg.singleValueOption("offset", null, "Skip N rows from bottom (with -n)"));
     try mux_read.addArg(Arg.singleValueOption("commands", 'c', "The output of the last N commands (needs OSC 133)"));
+    try mux_read.addArg(Arg.singleValueOption("rows", null, "Row slice START:END (negative counts from end)"));
+    try mux_read.addArg(Arg.booleanOption("viewport", null, "Read visible viewport rows only"));
+    try mux_read.addArg(Arg.booleanOption("all", null, "Read entire retained scrollback and screen"));
+    try mux_read.addArg(Arg.booleanOption("prompt", null, "Read current active OSC 133 prompt and input"));
+    try mux_read.addArg(Arg.singleValueOption("prompts", null, "Read last N structured OSC 133 command blocks"));
     try mux_read.addArg(Arg.singleValueOption("format", 'f', "Output format: plain (default), vt, or html"));
+    try mux_read.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON with metadata"));
     try addProfileArgs(&mux_read);
+
+    var mux_run = app.createCommand("run", "Send a command to a pane, wait for completion, and print its output");
+    try mux_run.addArg(Arg.singleValueOption("uuid", 'u', "Target pane UUID or unique prefix"));
+    try addPaneTargetArgs(&mux_run);
+    try mux_run.addArg(Arg.booleanOption("creator", 'c', "Target the pane that created this one"));
+    try mux_run.addArg(Arg.booleanOption("last", 'l', "Target the previously focused pane"));
+    try mux_run.addArg(Arg.singleValueOption("timeout", 't', "Maximum wait duration in ms (0 = unlimited; exits 124 on timeout)"));
+    try mux_run.addArg(Arg.singleValueOption("idle-ms", null, "Fallback silence window in ms when shell has no OSC 133 marks"));
+    try mux_run.addArg(Arg.singleValueOption("lines", 'n', "Trailing lines to return in --idle-ms fallback mode (default: 80)"));
+    try mux_run.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON with command, output, and exit_code"));
+    try mux_run.addArg(Arg.positional("command", "Command line to execute in the target pane", null));
+    try addProfileArgs(&mux_run);
 
     var mux_info = app.createCommand("info", "Show information about a pane");
     try mux_info.addArg(Arg.singleValueOption("uuid", 'u', "Target pane UUID or unique prefix"));
@@ -812,12 +876,13 @@ pub fn main(init: std.process.Init) !void {
     try addPaneTargetArgs(&mux_wait);
     try mux_wait.addArg(Arg.booleanOption("creator", 'c', "Target the pane that created this one"));
     try mux_wait.addArg(Arg.booleanOption("last", 'l', "Target the previously focused pane"));
-    try mux_wait.addArg(Arg.singleValueOption("until", null, "Condition: exit, idle, done, blocked, attention, status:<state>, pattern:<text>"));
+    try mux_wait.addArg(Arg.singleValueOption("until", null, "Condition: exit, idle, prompt, command-end, done, blocked, attention, status:<state>, pattern:<text>"));
     try mux_wait.addArg(Arg.singleValueOption("pattern", null, "Wait until substring appears in recent pane output"));
     try mux_wait.addArg(Arg.singleValueOption("lines", 'n', "Trailing lines to scan for --pattern or --print (default: 40)"));
     try mux_wait.addArg(Arg.singleValueOption("idle-ms", null, "Quiet window in ms for --until idle (default: 1500)"));
     try mux_wait.addArg(Arg.singleValueOption("timeout", 't', "Maximum wait duration in ms (0 = unlimited; exits 124 on timeout)"));
     try mux_wait.addArg(Arg.singleValueOption("interval", null, "Minimum check interval in ms for pattern mode (default: 100)"));
+    try mux_wait.addArg(Arg.booleanOption("mirror-exit", null, "Exit with the command's own exit code on --until command-end"));
     try mux_wait.addArg(Arg.booleanOption("print", null, "Print recent pane text (or status note) once condition is met"));
     try mux_wait.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON result"));
     try addProfileArgs(&mux_wait);
@@ -838,7 +903,7 @@ pub fn main(init: std.process.Init) !void {
     var mux_focus = app.createCommand("focus", "Move focus to adjacent pane");
     try mux_focus.addArg(Arg.positional("dir", "Direction: left, right, up, or down", null));
 
-    try terminal_cmd.addSubcommands(&[_]yazap.Command{ mux_new, mux_attach, mux_detach, mux_list, mux_kill, mux_close, mux_record, mux_float, mux_notify, mux_send, mux_read, mux_info, mux_status, mux_wait, mux_layout, mux_focus });
+    try terminal_cmd.addSubcommands(&[_]yazap.Command{ mux_new, mux_attach, mux_detach, mux_list, mux_kill, mux_close, mux_record, mux_float, mux_notify, mux_send, mux_read, mux_run, mux_info, mux_status, mux_wait, mux_layout, mux_focus });
 
     var web_inspect = app.createCommand("inspect-snapshot", "Load a session snapshot through the web adapter");
     try web_inspect.addArg(Arg.positional("snapshot", "Path to snapshot JSON file", null));
@@ -1405,9 +1470,108 @@ pub fn main(init: std.process.Init) !void {
                 m.getSingleValue("uuid") orelse "",
                 m.getSingleValue("name") orelse "",
                 m.getSingleValue("socket") orelse "",
-                m.containsArg("enter"),
-                m.getSingleValue("ctrl") orelse "",
-                m.getSingleValue("text") orelse "",
+                .{
+                    .enter = m.containsArg("enter"),
+                    .ctrl = m.getSingleValue("ctrl") orelse "",
+                    .key = m.getSingleValue("key") orelse "",
+                    .paste = m.containsArg("paste"),
+                    .stdin = m.containsArg("stdin"),
+                    .text = m.getSingleValue("text") orelse "",
+                },
+            );
+            return;
+        }
+        if (pod_matches.subcommandMatches("read")) |m| {
+            try commands.pod_send.runPodRead(
+                allocator,
+                m.getSingleValue("uuid") orelse "",
+                m.getSingleValue("name") orelse "",
+                m.getSingleValue("socket") orelse "",
+                .{
+                    .lines = try parseCountArg(m.getSingleValue("lines"), "lines"),
+                    .offset = try parseCountArg(m.getSingleValue("offset"), "offset"),
+                    .commands = try parseCountArg(m.getSingleValue("commands"), "commands"),
+                    .rows = m.getSingleValue("rows") orelse "",
+                    .viewport = m.containsArg("viewport"),
+                    .all = m.containsArg("all"),
+                    .prompt = m.containsArg("prompt"),
+                    .prompts = try parseCountArg(m.getSingleValue("prompts"), "prompts"),
+                    .format = m.getSingleValue("format") orelse "plain",
+                    .json = m.containsArg("json"),
+                },
+            );
+            return;
+        }
+        if (pod_matches.subcommandMatches("wait")) |m| {
+            const lines_val = try parseCountArg(m.getSingleValue("lines"), "lines");
+            const idle_ms: u64 = if (m.getSingleValue("idle-ms")) |raw|
+                std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--idle-ms wants a non-negative integer, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }
+            else
+                1500;
+            const timeout_ms: u64 = if (m.getSingleValue("timeout")) |raw|
+                std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--timeout wants a non-negative integer in ms, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }
+            else
+                0;
+            const interval_ms: u64 = if (m.getSingleValue("interval")) |raw|
+                @max(std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--interval wants a positive integer in ms, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }, 10)
+            else
+                100;
+            try commands.mux_wait.runPodWait(
+                allocator,
+                m.getSingleValue("uuid") orelse "",
+                m.getSingleValue("name") orelse "",
+                m.getSingleValue("socket") orelse "",
+                .{
+                    .until = m.getSingleValue("until") orelse "",
+                    .pattern = m.getSingleValue("pattern") orelse "",
+                    .lines = if (lines_val > 0) lines_val else 40,
+                    .idle_ms = idle_ms,
+                    .timeout_ms = timeout_ms,
+                    .interval_ms = interval_ms,
+                    .mirror_exit = m.containsArg("mirror-exit"),
+                    .print_output = m.containsArg("print"),
+                    .json = m.containsArg("json"),
+                },
+            );
+            return;
+        }
+        if (pod_matches.subcommandMatches("run")) |m| {
+            const lines_val = try parseCountArg(m.getSingleValue("lines"), "lines");
+            const timeout_ms: u64 = if (m.getSingleValue("timeout")) |raw|
+                std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--timeout wants a non-negative integer in ms, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }
+            else
+                0;
+            const idle_ms: u64 = if (m.getSingleValue("idle-ms")) |raw|
+                std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--idle-ms wants a non-negative integer, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }
+            else
+                0;
+            try commands.mux_run.runPodRun(
+                allocator,
+                m.getSingleValue("uuid") orelse "",
+                m.getSingleValue("name") orelse "",
+                m.getSingleValue("socket") orelse "",
+                .{
+                    .cmd = m.getSingleValue("command") orelse "",
+                    .timeout_ms = timeout_ms,
+                    .idle_ms = idle_ms,
+                    .lines = if (lines_val > 0) lines_val else 80,
+                    .json = m.containsArg("json"),
+                },
             );
             return;
         }
@@ -1587,10 +1751,15 @@ pub fn main(init: std.process.Init) !void {
             try cli_cmds.runSend(
                 allocator,
                 try paneTargetOf(m),
-                m.containsArg("broadcast"),
-                m.containsArg("enter"),
-                m.getSingleValue("ctrl") orelse "",
-                m.getSingleValue("text") orelse "",
+                .{
+                    .broadcast = m.containsArg("broadcast"),
+                    .enter = m.containsArg("enter"),
+                    .ctrl = m.getSingleValue("ctrl") orelse "",
+                    .key = m.getSingleValue("key") orelse "",
+                    .paste = m.containsArg("paste"),
+                    .stdin = m.containsArg("stdin"),
+                    .text = m.getSingleValue("text") orelse "",
+                },
             );
             return;
         }
@@ -1618,10 +1787,47 @@ pub fn main(init: std.process.Init) !void {
             try cli_cmds.runRead(
                 allocator,
                 try paneTargetOf(m),
-                try parseCountArg(m.getSingleValue("lines"), "lines"),
-                try parseCountArg(m.getSingleValue("commands"), "commands"),
-                m.getSingleValue("format") orelse "plain",
+                .{
+                    .lines = try parseCountArg(m.getSingleValue("lines"), "lines"),
+                    .offset = try parseCountArg(m.getSingleValue("offset"), "offset"),
+                    .commands = try parseCountArg(m.getSingleValue("commands"), "commands"),
+                    .rows = m.getSingleValue("rows") orelse "",
+                    .viewport = m.containsArg("viewport"),
+                    .all = m.containsArg("all"),
+                    .prompt = m.containsArg("prompt"),
+                    .prompts = try parseCountArg(m.getSingleValue("prompts"), "prompts"),
+                    .format = m.getSingleValue("format") orelse "plain",
+                    .json = m.containsArg("json"),
+                },
             );
+            return;
+        }
+        if (mux_matches.subcommandMatches("run")) |m| {
+            const instance = profileArg(m);
+            if (instance.len > 0) setInstanceFromCli(instance);
+            const lines_val = try parseCountArg(m.getSingleValue("lines"), "lines");
+            const timeout_ms: u64 = if (m.getSingleValue("timeout")) |raw|
+                std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--timeout wants a non-negative integer in ms, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }
+            else
+                0;
+            const idle_ms: u64 = if (m.getSingleValue("idle-ms")) |raw|
+                std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--idle-ms wants a non-negative integer, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }
+            else
+                0;
+            try commands.mux_run.runTerminalRun(allocator, .{
+                .target = try paneTargetOf(m),
+                .cmd = m.getSingleValue("command") orelse "",
+                .timeout_ms = timeout_ms,
+                .idle_ms = idle_ms,
+                .lines = if (lines_val > 0) lines_val else 80,
+                .json = m.containsArg("json"),
+            });
             return;
         }
         if (mux_matches.subcommandMatches("info")) |m| {
@@ -1676,6 +1882,7 @@ pub fn main(init: std.process.Init) !void {
                 .idle_ms = idle_ms,
                 .timeout_ms = timeout_ms,
                 .interval_ms = interval_ms,
+                .mirror_exit = m.containsArg("mirror-exit"),
                 .print_output = m.containsArg("print"),
                 .json = m.containsArg("json"),
             });

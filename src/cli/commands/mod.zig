@@ -16,6 +16,7 @@ pub const config_validate = @import("config_validate.zig");
 pub const lua_api = @import("lua_api.zig");
 pub const mux_float = @import("mux_float.zig");
 pub const mux_record = @import("mux_record.zig");
+pub const mux_run = @import("mux_run.zig");
 pub const mux_status = @import("mux_status.zig");
 pub const mux_wait = @import("mux_wait.zig");
 pub const palette = @import("palette.zig");
