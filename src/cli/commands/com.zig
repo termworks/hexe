@@ -957,9 +957,22 @@ fn writeReadMetaJson(allocator: std.mem.Allocator, out: *std.ArrayList(u8), repl
     }
 }
 
+pub const ReadBackend = union(enum) {
+    direct_socket: []const u8,
+    ses_pane: [32]u8,
+};
+
 pub fn runReadOnSocket(
     allocator: std.mem.Allocator,
     socket_path: []const u8,
+    args: ReadArgs,
+) !void {
+    try runReadWithBackend(allocator, .{ .direct_socket = socket_path }, args);
+}
+
+fn runReadWithBackend(
+    allocator: std.mem.Allocator,
+    backend: ReadBackend,
     args: ReadArgs,
 ) !void {
     var mode_count: usize = 0;
@@ -1017,7 +1030,11 @@ pub fn runReadOnSocket(
         req.count = args.prompts;
     }
 
-    var got = shared.readPodV2Socket(allocator, socket_path, req) catch |err| {
+    const read_res = switch (backend) {
+        .direct_socket => |sock| shared.readPodV2Socket(allocator, sock, req),
+        .ses_pane => |uuid| sesReadPaneV2(allocator, uuid, req),
+    };
+    var got = read_res catch |err| {
         switch (err) {
             error.PodNotRunning => {
                 cli_ui.printErr("that pane's pod is not running", .{});
@@ -1093,9 +1110,7 @@ pub fn runRead(
     args: ReadArgs,
 ) !void {
     const resolved = resolvePaneTarget(allocator, target) catch |err| exitUnresolved(err, target);
-    const socket_path = try core.ipc.getPodSocketPath(allocator, &resolved.uuid);
-    defer allocator.free(socket_path);
-    try runReadOnSocket(allocator, socket_path, args);
+    try runReadWithBackend(allocator, .{ .ses_pane = resolved.uuid }, args);
 }
 
 /// Report a failed resolve and exit with the status that names the reason.
@@ -1120,7 +1135,7 @@ pub fn exitUnresolved(err: shared.ResolveError, target: shared.PaneTarget) noret
 // ─── Binary CLI helpers ────────────────────────────────────────────────────
 
 /// Connect to SES with CLI handshake byte. Returns fd on success.
-pub fn connectSesCliChannel(allocator: std.mem.Allocator) ?std.posix.fd_t {
+pub fn connectSesChannel(allocator: std.mem.Allocator, handshake_byte: u8) ?std.posix.fd_t {
     const wire = core.wire;
     const socket_path = ipc.getSesSocketPath(allocator) catch |err| {
         cli_ui.printErr("failed to resolve ses socket path: {s}", .{@errorName(err)});
@@ -1135,31 +1150,26 @@ pub fn connectSesCliChannel(allocator: std.mem.Allocator) ?std.posix.fd_t {
                 cli_ui.printErrHint("Start a session with: hexe new", .{});
             }
         } else {
-            // Anything else (PermissionDenied on the socket, ENOENT on a stale
-            // runtime dir, timeout) used to return null with nothing printed,
-            // so the command died mute.
             cli_ui.printErr("cannot connect to ses daemon: {s}", .{@errorName(err)});
         }
         return null;
     };
     const fd = client.fd;
 
-    // Guard against stale/wrong listeners on ses.sock (e.g. inherited fd bugs).
-    // Without read/write timeouts, CLI commands can hang indefinitely.
-    const timeout = std.posix.timeval{ .sec = 3, .usec = 0 };
-    std.posix.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&timeout)) catch |err| {
-        cli_ui.printWarn("failed to set ses CLI receive timeout: {s}", .{@errorName(err)});
-    };
-    std.posix.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, std.mem.asBytes(&timeout)) catch |err| {
-        cli_ui.printWarn("failed to set ses CLI send timeout: {s}", .{@errorName(err)});
-    };
+    if (handshake_byte == wire.SES_HANDSHAKE_CLI) {
+        const timeout = std.posix.timeval{ .sec = 5, .usec = 0 };
+        std.posix.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&timeout)) catch {};
+        std.posix.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, std.mem.asBytes(&timeout)) catch {};
+    }
 
-    wire.sendCliHandshake(fd) catch |err| {
+    const hello = [_]u8{ handshake_byte, wire.PROTOCOL_VERSION };
+    wire.writeAll(fd, &hello) catch |err| {
+        cli_ui.printErr("failed to handshake with ses daemon: {s}", .{@errorName(err)});
+        client.close();
+        return null;
+    };
+    wire.readAndValidateServerHello(fd) catch |err| {
         switch (err) {
-            // The daemon rate-limits connections it did not open itself, and
-            // refuses with an error frame rather than a hello. Said plainly:
-            // reported as a handshake failure it reads as "wrong binary", and
-            // the fix looks like rebuilding rather than slowing down.
             error.ServerRefusedConnection => {
                 cli_ui.printErr("the ses daemon refused the connection (rate-limiting)", .{});
                 cli_ui.printErrHint("Too many commands at once — retry, or batch the work.", .{});
@@ -1173,6 +1183,83 @@ pub fn connectSesCliChannel(allocator: std.mem.Allocator) ?std.posix.fd_t {
         client.close();
         return null;
     };
+    return fd;
+}
+
+pub fn connectSesCliChannel(allocator: std.mem.Allocator) ?std.posix.fd_t {
+    return connectSesChannel(allocator, core.wire.SES_HANDSHAKE_CLI);
+}
+
+pub fn sesReadPaneV2(
+    allocator: std.mem.Allocator,
+    uuid: [32]u8,
+    req: core.wire.PodReadRequestV2,
+) !shared.PodReadV2 {
+    const wire = core.wire;
+    const fd = connectSesCliChannel(allocator) orelse return error.Unreachable;
+    defer core.compat.closeFd(fd);
+
+    const proxy: wire.PaneReadProxy = .{ .uuid = uuid, .req = req };
+    try wire.writeControl(fd, .pane_read, std.mem.asBytes(&proxy));
+
+    const hdr = try wire.readControlHeader(fd);
+    const msg_type: wire.MsgType = @enumFromInt(hdr.msg_type);
+    if (msg_type == .@"error") {
+        if (hdr.payload_len > 0 and hdr.payload_len <= 1024) {
+            var ebuf: [1024]u8 = undefined;
+            wire.readExact(fd, ebuf[0..hdr.payload_len]) catch {};
+            if (std.mem.indexOf(u8, ebuf[0..hdr.payload_len], "pod not running") != null) return error.PodNotRunning;
+        }
+        return error.PaneUnreadable;
+    }
+    if (msg_type != .pane_read or hdr.payload_len < @sizeOf(wire.PodReadReplyV2)) return error.PaneUnreadable;
+
+    const reply = try wire.readStruct(wire.PodReadReplyV2, fd);
+    const trail_len = hdr.payload_len - @sizeOf(wire.PodReadReplyV2);
+    if (trail_len > wire.MAX_PAYLOAD_LEN) return error.ReplyTooLarge;
+
+    const text = if (trail_len > 0) blk: {
+        const b = try allocator.alloc(u8, trail_len);
+        errdefer allocator.free(b);
+        try wire.readExact(fd, b);
+        break :blk b;
+    } else try allocator.alloc(u8, 0);
+    errdefer allocator.free(text);
+
+    switch (@as(wire.PodReadOutcome, @enumFromInt(reply.outcome))) {
+        .no_marks => return error.NoPromptMarks,
+        .unreadable => return error.PaneUnreadable,
+        .ok => {},
+    }
+    return .{ .reply = reply, .text = text };
+}
+
+pub fn sesSendPane(allocator: std.mem.Allocator, uuid: [32]u8, data: []const u8) !void {
+    const wire = core.wire;
+    const fd = connectSesCliChannel(allocator) orelse return error.Unreachable;
+    defer core.compat.closeFd(fd);
+
+    const proxy: wire.PaneSendProxy = .{ .uuid = uuid, .data_len = @intCast(data.len) };
+    try wire.writeControlWithTrail(fd, .pane_send, std.mem.asBytes(&proxy), data);
+
+    const hdr = try wire.readControlHeader(fd);
+    const msg_type: wire.MsgType = @enumFromInt(hdr.msg_type);
+    if (msg_type == .@"error") {
+        if (hdr.payload_len > 0 and hdr.payload_len <= 1024) {
+            var ebuf: [1024]u8 = undefined;
+            wire.readExact(fd, ebuf[0..hdr.payload_len]) catch {};
+            if (std.mem.indexOf(u8, ebuf[0..hdr.payload_len], "pod not running") != null) return error.PodNotRunning;
+        }
+        return error.SendFailed;
+    }
+    if (msg_type != .ok) return error.SendFailed;
+}
+
+pub fn sesOpenObserver(allocator: std.mem.Allocator, uuid: [32]u8) !std.posix.fd_t {
+    const fd = connectSesChannel(allocator, core.wire.SES_HANDSHAKE_CLI_OBSERVE) orelse return error.PodNotRunning;
+    errdefer core.compat.closeFd(fd);
+    try core.wire.writeAll(fd, &uuid);
+    try core.ipc.setNonBlocking(fd);
     return fd;
 }
 
@@ -1401,7 +1488,7 @@ pub fn runSend(allocator: std.mem.Allocator, target: shared.PaneTarget, args: Se
 
     if (!args.broadcast) {
         const resolved = resolvePaneTarget(allocator, target) catch |err| exitUnresolved(err, target);
-        shared.writePodInput(allocator, resolved.uuid, payload) catch |err| {
+        sesSendPane(allocator, resolved.uuid, payload) catch |err| {
             if (err == error.PodNotRunning) {
                 cli_ui.printErr("that pane's pod is not running", .{});
                 std.process.exit(2);

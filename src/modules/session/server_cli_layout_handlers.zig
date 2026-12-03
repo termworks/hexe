@@ -862,3 +862,199 @@ pub fn handleDetachSession(self: *Server, fd: posix.fd_t, payload_len: u32, buf:
         .pane_count = pane_count,
     }, name_copy, "");
 }
+
+/// CLI → SES → POD: proxy `POD_HANDSHAKE_AUX_READ_V2` to a pane's local pod socket.
+pub fn handlePaneReadProxy(self: *Server, fd: posix.fd_t, payload_len: u32) void {
+    if (payload_len < @sizeOf(wire.PaneReadProxy)) {
+        self.sendBinaryError(fd, "pane_read: payload too small");
+        return;
+    }
+    const req = wire.readStructTimeout(wire.PaneReadProxy, fd, server.HANDLER_IO_TIMEOUT_MS) catch {
+        self.ctlStreamDesynced(fd, "mid-message read failed");
+        return;
+    };
+    const pane = self.ses_state.store.panes.getPtr(req.uuid) orelse {
+        self.sendBinaryError(fd, "pane_read: pane not found");
+        return;
+    };
+
+    var client = core.ipc.Client.connectTimeout(pane.pod_socket_path, 2000) catch {
+        self.sendBinaryError(fd, "pane_read: pod not running");
+        return;
+    };
+    defer client.close();
+
+    const hello = [_]u8{ wire.POD_HANDSHAKE_AUX_READ_V2, wire.PROTOCOL_VERSION };
+    wire.writeAllTimeout(client.fd, &hello, 2000) catch {
+        self.sendBinaryError(fd, "pane_read: pod handshake failed");
+        return;
+    };
+    wire.writeAllTimeout(client.fd, std.mem.asBytes(&req.req), 2000) catch {
+        self.sendBinaryError(fd, "pane_read: pod request write failed");
+        return;
+    };
+
+    var reply: wire.PodReadReplyV2 = undefined;
+    wire.readExactTimeout(client.fd, std.mem.asBytes(&reply), 5000) catch {
+        self.sendBinaryError(fd, "pane_read: pod reply read failed");
+        return;
+    };
+    if (reply.text_len > wire.MAX_PAYLOAD_LEN) {
+        self.sendBinaryError(fd, "pane_read: pod reply too large");
+        return;
+    }
+    const text = if (reply.text_len > 0) blk: {
+        const b = self.allocator.alloc(u8, reply.text_len) catch {
+            self.sendBinaryError(fd, "pane_read: out of memory");
+            return;
+        };
+        wire.readExactTimeout(client.fd, b, 5000) catch {
+            self.allocator.free(b);
+            self.sendBinaryError(fd, "pane_read: pod body read failed");
+            return;
+        };
+        break :blk b;
+    } else &[_]u8{};
+    defer if (reply.text_len > 0) self.allocator.free(text);
+
+    if (text.len > 0) {
+        self.replyOrCloseWithTrail(fd, .pane_read, std.mem.asBytes(&reply), text);
+    } else {
+        self.replyOrClose(fd, .pane_read, std.mem.asBytes(&reply));
+    }
+}
+
+/// CLI → SES → POD: proxy `POD_HANDSHAKE_AUX_INPUT` to a pane's local pod socket.
+pub fn handlePaneSendProxy(self: *Server, fd: posix.fd_t, payload_len: u32) void {
+    if (payload_len < @sizeOf(wire.PaneSendProxy)) {
+        self.sendBinaryError(fd, "pane_send: payload too small");
+        return;
+    }
+    const req = wire.readStructTimeout(wire.PaneSendProxy, fd, server.HANDLER_IO_TIMEOUT_MS) catch {
+        self.ctlStreamDesynced(fd, "mid-message read failed");
+        return;
+    };
+    if (req.data_len > wire.MAX_PAYLOAD_LEN or payload_len != @sizeOf(wire.PaneSendProxy) + req.data_len) {
+        self.sendBinaryError(fd, "pane_send: invalid payload length");
+        return;
+    }
+    const data = if (req.data_len > 0) blk: {
+        const b = self.allocator.alloc(u8, req.data_len) catch {
+            self.sendBinaryError(fd, "pane_send: out of memory");
+            return;
+        };
+        wire.readExactTimeout(fd, b, server.HANDLER_IO_TIMEOUT_MS) catch {
+            self.allocator.free(b);
+            self.ctlStreamDesynced(fd, "mid-message read failed");
+            return;
+        };
+        break :blk b;
+    } else &[_]u8{};
+    defer if (req.data_len > 0) self.allocator.free(data);
+
+    const pane = self.ses_state.store.panes.getPtr(req.uuid) orelse {
+        self.sendBinaryError(fd, "pane_send: pane not found");
+        return;
+    };
+
+    var client = core.ipc.Client.connectTimeout(pane.pod_socket_path, 2000) catch {
+        self.sendBinaryError(fd, "pane_send: pod not running");
+        return;
+    };
+    defer client.close();
+
+    wire.sendHandshake(client.fd, wire.POD_HANDSHAKE_AUX_INPUT) catch {
+        self.sendBinaryError(fd, "pane_send: pod handshake failed");
+        return;
+    };
+    var conn = client.toConnection();
+    const CHUNK: usize = 32 * 1024;
+    var off: usize = 0;
+    while (off < data.len) {
+        const end = @min(off + CHUNK, data.len);
+        core.pod_protocol.writeFrame(&conn, .input, data[off..end]) catch {
+            self.sendBinaryError(fd, "pane_send: pod write failed");
+            return;
+        };
+        off = end;
+    }
+    self.replyOrClose(fd, .ok, &.{});
+}
+
+var active_observe_proxies: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+const MAX_OBSERVE_PROXIES: u32 = 16;
+
+fn observeProxyThread(cli_fd: posix.fd_t, pod_fd: posix.fd_t) void {
+    defer {
+        core.compat.closeFd(pod_fd);
+        core.compat.closeFd(cli_fd);
+        _ = active_observe_proxies.fetchSub(1, .monotonic);
+    }
+    var buf: [16384]u8 = undefined;
+    var pfds = [_]posix.pollfd{
+        .{ .fd = pod_fd, .events = posix.POLL.IN, .revents = 0 },
+        .{ .fd = cli_fd, .events = posix.POLL.IN, .revents = 0 },
+    };
+    while (true) {
+        pfds[0].revents = 0;
+        pfds[1].revents = 0;
+        const rc = posix.poll(&pfds, 5000) catch break;
+        if (rc == 0) continue;
+        if ((pfds[1].revents & (posix.POLL.HUP | posix.POLL.ERR | posix.POLL.NVAL)) != 0) break;
+        if ((pfds[1].revents & posix.POLL.IN) != 0) {
+            var drain: [64]u8 = undefined;
+            const cn = core.compat.readFd(cli_fd, &drain) catch break;
+            if (cn == 0) break;
+        }
+        if ((pfds[0].revents & posix.POLL.IN) != 0) {
+            const n = core.compat.readFd(pod_fd, &buf) catch break;
+            if (n == 0) break;
+            wire.writeAllTimeout(cli_fd, buf[0..n], 5000) catch break;
+        }
+        if ((pfds[0].revents & (posix.POLL.HUP | posix.POLL.ERR | posix.POLL.NVAL)) != 0) break;
+    }
+}
+
+/// CLI → SES → POD: bridge `POD_HANDSHAKE_AUX_OBSERVER` raw pod_protocol frames over `ses.sock`.
+pub fn handleCliObserveProxy(self: *Server, cli_fd: posix.fd_t) void {
+    var uuid: [32]u8 = undefined;
+    wire.readExactTimeout(cli_fd, &uuid, server.HANDLER_IO_TIMEOUT_MS) catch {
+        core.compat.closeFd(cli_fd);
+        return;
+    };
+
+    const prev = active_observe_proxies.fetchAdd(1, .monotonic);
+    if (prev >= MAX_OBSERVE_PROXIES) {
+        _ = active_observe_proxies.fetchSub(1, .monotonic);
+        core.compat.closeFd(cli_fd);
+        return;
+    }
+
+    const pane = self.ses_state.store.panes.getPtr(uuid) orelse {
+        _ = active_observe_proxies.fetchSub(1, .monotonic);
+        core.compat.closeFd(cli_fd);
+        return;
+    };
+
+    var pod_client = core.ipc.Client.connectTimeout(pane.pod_socket_path, 2000) catch {
+        _ = active_observe_proxies.fetchSub(1, .monotonic);
+        core.compat.closeFd(cli_fd);
+        return;
+    };
+
+    wire.sendHandshake(pod_client.fd, wire.POD_HANDSHAKE_AUX_OBSERVER) catch {
+        pod_client.close();
+        _ = active_observe_proxies.fetchSub(1, .monotonic);
+        core.compat.closeFd(cli_fd);
+        return;
+    };
+
+    const pod_fd = pod_client.fd;
+    const thread = std.Thread.spawn(.{}, observeProxyThread, .{ cli_fd, pod_fd }) catch {
+        core.compat.closeFd(pod_fd);
+        _ = active_observe_proxies.fetchSub(1, .monotonic);
+        core.compat.closeFd(cli_fd);
+        return;
+    };
+    thread.detach();
+}

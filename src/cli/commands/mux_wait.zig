@@ -238,9 +238,23 @@ pub fn connectPodObserverSocket(socket_path: []const u8) !core.ipc.Client {
     return client;
 }
 
-pub fn waitForPodConditionOnSocket(
+fn readWithBackend(allocator: std.mem.Allocator, backend: com.ReadBackend, req: core.wire.PodReadRequestV2) !shared.PodReadV2 {
+    return switch (backend) {
+        .direct_socket => |sock| shared.readPodV2Socket(allocator, sock, req),
+        .ses_pane => |uuid| com.sesReadPaneV2(allocator, uuid, req),
+    };
+}
+
+pub fn openObserverForBackend(allocator: std.mem.Allocator, backend: com.ReadBackend) !posix.fd_t {
+    return switch (backend) {
+        .direct_socket => |sock| (try connectPodObserverSocket(sock)).fd,
+        .ses_pane => |uuid| com.sesOpenObserver(allocator, uuid),
+    };
+}
+
+pub fn waitForPodCondition(
     allocator: std.mem.Allocator,
-    socket_path: []const u8,
+    backend: com.ReadBackend,
     cond: WaitCondition,
     args: WaitArgs,
     start_ms: i64,
@@ -248,7 +262,7 @@ pub fn waitForPodConditionOnSocket(
 ) !?WaitResult {
     // Pattern check up front so an already-present line returns immediately.
     if (cond == .pattern) {
-        if (shared.readPodV2Socket(allocator, socket_path, .{
+        if (readWithBackend(allocator, backend, .{
             .mode = @intFromEnum(core.wire.PodReadModeV2.lines),
             .count = args.lines,
         })) |got_val| {
@@ -268,7 +282,7 @@ pub fn waitForPodConditionOnSocket(
 
     // Immediate seq/status check if caller asked for `--after-seq` or pod status.
     if (cond == .prompt or cond == .command_end or cond == .done or cond == .blocked or cond == .status) {
-        if (shared.readPodV2Socket(allocator, socket_path, .{
+        if (readWithBackend(allocator, backend, .{
             .mode = @intFromEnum(core.wire.PodReadModeV2.meta),
         })) |meta_val| {
             var meta = meta_val;
@@ -310,7 +324,7 @@ pub fn waitForPodConditionOnSocket(
         }
     }
 
-    var client = connectPodObserverSocket(socket_path) catch |err| {
+    const obs_fd = openObserverForBackend(allocator, backend) catch |err| {
         if (err == error.PodNotRunning and cond == .exit) {
             return .{
                 .reason = "exit",
@@ -320,14 +334,14 @@ pub fn waitForPodConditionOnSocket(
         }
         return err;
     };
-    defer client.close();
+    defer core.compat.closeFd(obs_fd);
 
-    return waitOnOpenPodObserver(allocator, socket_path, client.fd, cond, args, start_ms, deadline_ms);
+    return waitOnOpenPodObserver(allocator, backend, obs_fd, cond, args, start_ms, deadline_ms);
 }
 
 pub fn waitOnOpenPodObserver(
     allocator: std.mem.Allocator,
-    socket_path: []const u8,
+    backend: com.ReadBackend,
     observer_fd: posix.fd_t,
     cond: WaitCondition,
     args: WaitArgs,
@@ -360,7 +374,7 @@ pub fn waitOnOpenPodObserver(
         {
             dirty_for_pattern = false;
             last_pattern_check_ms = now_ms;
-            if (shared.readPodV2Socket(allocator, socket_path, .{
+            if (readWithBackend(allocator, backend, .{
                 .mode = @intFromEnum(core.wire.PodReadModeV2.lines),
                 .count = args.lines,
             })) |got_val| {
@@ -460,7 +474,7 @@ pub fn waitOnOpenPodObserver(
                     };
                 }
                 if (cond == .pattern) {
-                    if (shared.readPodV2Socket(allocator, socket_path, .{
+                    if (readWithBackend(allocator, backend, .{
                         .mode = @intFromEnum(core.wire.PodReadModeV2.lines),
                         .count = args.lines,
                     })) |got_val| {
@@ -694,7 +708,8 @@ pub fn runPodWait(
 
     const start_ms = core.compat.milliTimestamp();
     const deadline_ms: ?i64 = if (args.timeout_ms > 0) start_ms + @as(i64, @intCast(args.timeout_ms)) else null;
-    const res_opt = waitForPodConditionOnSocket(allocator, target_socket, cond, args, start_ms, deadline_ms) catch |err| {
+    const backend: com.ReadBackend = .{ .direct_socket = target_socket };
+    const res_opt = waitForPodCondition(allocator, backend, cond, args, start_ms, deadline_ms) catch |err| {
         switch (err) {
             error.PodNotRunning => {
                 cli_ui.printErr("pod exited before wait condition was met", .{});
@@ -706,7 +721,7 @@ pub fn runPodWait(
             },
         }
     };
-    try emitWaitResult(allocator, target_socket, if (uuid.len == 32) uuid else target_socket, args, start_ms, res_opt);
+    try emitWaitResult(allocator, backend, if (uuid.len == 32) uuid else target_socket, args, start_ms, res_opt);
 }
 
 pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
@@ -719,8 +734,7 @@ pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
     };
 
     const resolved = com.resolvePaneTarget(allocator, args.target) catch |err| com.exitUnresolved(err, args.target);
-    const socket_path = try core.ipc.getPodSocketPath(allocator, &resolved.uuid);
-    defer allocator.free(socket_path);
+    const backend: com.ReadBackend = .{ .ses_pane = resolved.uuid };
     const start_ms = core.compat.milliTimestamp();
     const deadline_ms: ?i64 = if (args.timeout_ms > 0) start_ms + @as(i64, @intCast(args.timeout_ms)) else null;
     const session_opt: ?[]const u8 = if (args.target.session.len > 0) args.target.session else null;
@@ -733,7 +747,7 @@ pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
 
     switch (cond) {
         .exit, .idle, .prompt, .command_end, .pattern => {
-            final_result = waitForPodConditionOnSocket(allocator, socket_path, cond, args, start_ms, deadline_ms) catch |err| {
+            final_result = waitForPodCondition(allocator, backend, cond, args, start_ms, deadline_ms) catch |err| {
                 switch (err) {
                     error.PodNotRunning => {
                         cli_ui.printErr("pane exited before wait condition was met", .{});
@@ -748,7 +762,7 @@ pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
         },
         .done, .blocked, .attention, .status => {
             if (!resolved.attached and cond != .attention) {
-                final_result = waitForPodConditionOnSocket(allocator, socket_path, cond, args, start_ms, deadline_ms) catch |err| {
+                final_result = waitForPodCondition(allocator, backend, cond, args, start_ms, deadline_ms) catch |err| {
                     switch (err) {
                         error.PodNotRunning => {
                             cli_ui.printErr("pane exited before reaching target status", .{});
@@ -782,12 +796,12 @@ pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
         },
     }
 
-    try emitWaitResult(allocator, socket_path, &resolved.uuid, args, start_ms, final_result);
+    try emitWaitResult(allocator, backend, &resolved.uuid, args, start_ms, final_result);
 }
 
 fn emitWaitResult(
     allocator: std.mem.Allocator,
-    socket_path: []const u8,
+    backend: com.ReadBackend,
     id_str: []const u8,
     args: WaitArgs,
     start_ms: i64,
@@ -842,7 +856,7 @@ fn emitWaitResult(
         if (res.note) |n| {
             try out.print("{s}\n", .{n});
         } else if (!res.exited) {
-            if (shared.readPodV2Socket(allocator, socket_path, .{
+            if (readWithBackend(allocator, backend, .{
                 .mode = @intFromEnum(core.wire.PodReadModeV2.lines),
                 .count = args.lines,
             })) |got_val| {

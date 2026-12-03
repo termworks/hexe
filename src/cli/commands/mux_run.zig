@@ -21,9 +21,7 @@ pub fn runTerminalRun(allocator: std.mem.Allocator, args: RunArgs) !void {
         std.process.exit(1);
     }
     const resolved = com.resolvePaneTarget(allocator, args.target) catch |err| com.exitUnresolved(err, args.target);
-    const socket_path = try core.ipc.getPodSocketPath(allocator, &resolved.uuid);
-    defer allocator.free(socket_path);
-    try runOnPodSocket(allocator, socket_path, &resolved.uuid, args);
+    try runOnBackend(allocator, .{ .ses_pane = resolved.uuid }, &resolved.uuid, args);
 }
 
 pub fn runPodRun(
@@ -39,19 +37,33 @@ pub fn runPodRun(
     }
     const target_socket = try pod_send.resolveTargetSocket(allocator, uuid, name, socket_path);
     defer allocator.free(target_socket);
-    try runOnPodSocket(allocator, target_socket, if (uuid.len == 32) uuid else target_socket, args);
+    try runOnBackend(allocator, .{ .direct_socket = target_socket }, if (uuid.len == 32) uuid else target_socket, args);
 }
 
-pub fn runOnPodSocket(
+fn readBackend(allocator: std.mem.Allocator, backend: com.ReadBackend, req: core.wire.PodReadRequestV2) !shared.PodReadV2 {
+    return switch (backend) {
+        .direct_socket => |sock| shared.readPodV2Socket(allocator, sock, req),
+        .ses_pane => |uuid| com.sesReadPaneV2(allocator, uuid, req),
+    };
+}
+
+fn sendBackend(allocator: std.mem.Allocator, backend: com.ReadBackend, data: []const u8) !void {
+    return switch (backend) {
+        .direct_socket => |sock| shared.writePodInputSocket(sock, data),
+        .ses_pane => |uuid| com.sesSendPane(allocator, uuid, data),
+    };
+}
+
+pub fn runOnBackend(
     allocator: std.mem.Allocator,
-    socket_path: []const u8,
+    backend: com.ReadBackend,
     id_str: []const u8,
     args: RunArgs,
 ) !void {
     const start_ms = core.compat.milliTimestamp();
     const deadline_ms: ?i64 = if (args.timeout_ms > 0) start_ms + @as(i64, @intCast(args.timeout_ms)) else null;
 
-    var meta = shared.readPodV2Socket(allocator, socket_path, .{
+    var meta = readBackend(allocator, backend, .{
         .mode = @intFromEnum(core.wire.PodReadModeV2.meta),
     }) catch |err| {
         if (err == error.PodNotRunning) {
@@ -72,15 +84,15 @@ pub fn runOnPodSocket(
     }
 
     // Attach observer before sending so fast commands never race past the event.
-    var observer = mux_wait.connectPodObserverSocket(socket_path) catch |err| {
+    const obs_fd = mux_wait.openObserverForBackend(allocator, backend) catch |err| {
         cli_ui.printErr("failed to observe pane: {s}", .{@errorName(err)});
         std.process.exit(2);
     };
-    defer observer.close();
+    defer core.compat.closeFd(obs_fd);
 
     const payload = try shared.buildSendPayloadAlloc(allocator, .{ .text = args.cmd, .enter = true });
     defer allocator.free(payload);
-    shared.writePodInputSocket(socket_path, payload) catch |err| {
+    sendBackend(allocator, backend, payload) catch |err| {
         cli_ui.printErr("failed to send command: {s}", .{@errorName(err)});
         std.process.exit(2);
     };
@@ -88,8 +100,8 @@ pub fn runOnPodSocket(
     const cond: mux_wait.WaitCondition = if (has_marks) .command_end else .idle;
     const wait_res_opt = mux_wait.waitOnOpenPodObserver(
         allocator,
-        socket_path,
-        observer.fd,
+        backend,
+        obs_fd,
         cond,
         .{
             .idle_ms = if (args.idle_ms > 0) args.idle_ms else 1500,
@@ -119,7 +131,7 @@ pub fn runOnPodSocket(
         std.process.exit(124);
     };
 
-    var output_res = shared.readPodV2Socket(allocator, socket_path, if (has_marks) .{
+    var output_res = readBackend(allocator, backend, if (has_marks) .{
         .mode = @intFromEnum(core.wire.PodReadModeV2.commands),
         .count = 1,
     } else .{
