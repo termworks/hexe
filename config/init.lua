@@ -98,6 +98,10 @@ hexe.mux = {
     selection_override = { "ctrl", "alt" },
   },
 
+  tabs = {
+    wrap = true,
+  },
+
   floats = {
     defaults = {
       size = { width = 80, height = 70 },

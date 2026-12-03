@@ -151,6 +151,7 @@ pub const ViewActionContext = struct {
     clear_focus: bool = false,
     remove_pane_uuid: ?[32]u8 = null,
     next_focus_uuid: ?[32]u8 = null,
+    tab_wrap: bool = true,
 };
 
 pub const ViewActionOutcome = struct {
@@ -244,12 +245,22 @@ pub fn applyViewAction(view: *view_model.SessionView, request: ActionRequest) !A
 pub fn applyViewActionWithContext(view: *view_model.SessionView, request: ActionRequest, context: ViewActionContext) !ViewActionOutcome {
     return switch (request) {
         .tab_next => {
-            if (view.tabs.items.len <= 1 or view.active_tab >= view.tabs.items.len - 1) return .{ .result = .ignored };
+            if (view.tabs.items.len <= 1) return .{ .result = .ignored };
+            if (view.active_tab >= view.tabs.items.len - 1) {
+                if (!context.tab_wrap) return .{ .result = .ignored };
+                try view.applyActiveTab(0);
+                return .{ .result = .applied };
+            }
             try view.applyActiveTab(view.active_tab + 1);
             return .{ .result = .applied };
         },
         .tab_prev => {
-            if (view.tabs.items.len <= 1 or view.active_tab == 0) return .{ .result = .ignored };
+            if (view.tabs.items.len <= 1) return .{ .result = .ignored };
+            if (view.active_tab == 0) {
+                if (!context.tab_wrap) return .{ .result = .ignored };
+                try view.applyActiveTab(view.tabs.items.len - 1);
+                return .{ .result = .applied };
+            }
             try view.applyActiveTab(view.active_tab - 1);
             return .{ .result = .applied };
         },
@@ -473,8 +484,15 @@ test "applyViewAction handles pure tab navigation in shared view" {
 
     try std.testing.expectEqual(ActionApplyResult.applied, try applyViewAction(&view, .tab_next));
     try std.testing.expectEqual(@as(usize, 1), view.active_tab);
-    try std.testing.expectEqual(ActionApplyResult.ignored, try applyViewAction(&view, .tab_next));
+    try std.testing.expectEqual(ActionApplyResult.applied, try applyViewAction(&view, .tab_next));
+    try std.testing.expectEqual(@as(usize, 0), view.active_tab);
     try std.testing.expectEqual(ActionApplyResult.applied, try applyViewAction(&view, .tab_prev));
+    try std.testing.expectEqual(@as(usize, 1), view.active_tab);
+    try std.testing.expectEqual(ActionApplyResult.ignored, (try applyViewActionWithContext(&view, .tab_next, .{ .tab_wrap = false })).result);
+    try std.testing.expectEqual(@as(usize, 1), view.active_tab);
+    try std.testing.expectEqual(ActionApplyResult.applied, (try applyViewActionWithContext(&view, .tab_prev, .{ .tab_wrap = false })).result);
+    try std.testing.expectEqual(@as(usize, 0), view.active_tab);
+    try std.testing.expectEqual(ActionApplyResult.ignored, (try applyViewActionWithContext(&view, .tab_prev, .{ .tab_wrap = false })).result);
     try std.testing.expectEqual(@as(usize, 0), view.active_tab);
     // pane_close now has a handler arm; without a remove_pane_uuid context it
     // is understood-but-not-actionable, i.e. `.ignored` (it used to be

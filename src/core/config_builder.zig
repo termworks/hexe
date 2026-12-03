@@ -113,6 +113,7 @@ pub const MuxConfigBuilder = struct {
     };
 
     const TabsConfig = struct {
+        wrap: ?bool = null,
         status_enabled: ?bool = null,
         status_view: ?[]const u8 = null,
         status_zone_left: ?[]const u8 = null,
@@ -293,6 +294,7 @@ pub const MuxConfigBuilder = struct {
         }
 
         // Apply tabs config
+        if (self.tabs_config.wrap) |v| result.tabs.wrap = v;
         if (self.tabs_config.status_enabled) |v| result.tabs.status.enabled = v;
         if (self.tabs_config.status_view) |v| result.tabs.status.view = try self.allocator.dupe(u8, v);
         if (self.tabs_config.status_zone_left) |v| result.tabs.status.zone_left = try self.allocator.dupe(u8, v);

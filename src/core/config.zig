@@ -303,6 +303,7 @@ pub const SplitsConfig = struct {
 
 /// Tabs configuration (includes status bar)
 pub const TabsConfig = struct {
+    wrap: bool = true,
     status: StatusBarConfig = .{},
 };
 

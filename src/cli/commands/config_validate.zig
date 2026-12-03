@@ -190,6 +190,7 @@ pub fn runDump() !void {
             "    \"keybindings\": {{ \"count\": {} }},\n" ++
             "    \"floats\": {{ \"match_rules\": {}, \"default_global\": {s}, \"default_sticky\": {s}, \"adhoc_width_percent\": {}, \"adhoc_height_percent\": {} }},\n" ++
             "    \"splits\": {{ \"active_color\": {}, \"passive_color\": {} }},\n" ++
+            "    \"tabs\": {{ \"wrap\": {s} }},\n" ++
             "    \"status\": {{\n" ++
             "      \"enabled\": {s},\n",
         .{
@@ -207,6 +208,7 @@ pub fn runDump() !void {
             cfg.float_adhoc_defaults.height_percent,
             cfg.splits.color.active,
             cfg.splits.color.passive,
+            jsonBool(cfg.tabs.wrap),
             jsonBool(cfg.tabs.status.enabled),
         },
     );
