@@ -76,15 +76,18 @@ fn logTerminalCapabilities(state: *State, timed_out: bool) void {
     const caps = state.renderer.vx.caps;
     core.logging.debug(
         "terminal",
-        "terminal caps: kitty_keyboard={} kitty_graphics={} rgb={} unicode={s} sgr_pixels={} color_updates={} multi_cursor={} explicit_width={} scaled_text={} timeout={}",
+        "terminal caps: version=\"{s}\" kitty_keyboard={} kitty_graphics={} rgb={} no_color={} unicode={s} sgr_pixels={} color_updates={} multi_cursor={} program_status={} explicit_width={} scaled_text={} timeout={}",
         .{
+            state.renderer.vx.terminalVersion(),
             caps.kitty_keyboard,
             caps.kitty_graphics,
             caps.rgb,
+            caps.no_color,
             @tagName(caps.unicode),
             caps.sgr_pixels,
             caps.color_scheme_updates,
             caps.multi_cursor,
+            caps.program_status,
             caps.explicit_width,
             caps.scaled_text,
             timed_out,
@@ -107,6 +110,8 @@ fn finalizeCapabilities(state: *State, now_ms: i64) void {
     const timed_out = now_ms >= state.terminal_query_deadline_ms;
     if (!query_done and !timed_out) return;
 
+    state.renderer.vx.finishQueries();
+
     const stdout = std.Io.File.stdout();
     var tty_buf: [1024]u8 = undefined;
     var tty = stdout.writerStreaming(core.compat.io(), &tty_buf);
@@ -118,7 +123,6 @@ fn finalizeCapabilities(state: *State, now_ms: i64) void {
         core.logging.logError("terminal", "failed to flush terminal feature enablement", err);
     };
 
-    state.renderer.vx.queries_done.store(true, .unordered);
     state.terminal_query_in_flight = false;
     state.terminal_query_deadline_ms = 0;
     state.terminal_caps_ready = true;
@@ -318,9 +322,9 @@ pub const TerminalHost = struct {
         // Keep kitty keyboard available as baseline while capability probing runs.
         self.state.renderer.vx.caps.kitty_keyboard = true;
         self.state.renderer.vx.queryTerminalSend(&tty_init.interface) catch {
+            self.state.renderer.vx.finishQueries();
             try self.state.renderer.vx.enableDetectedFeatures(&tty_init.interface);
             applyPostQueryFeatureModes(self.state);
-            self.state.renderer.vx.queries_done.store(true, .unordered);
             self.state.terminal_query_in_flight = false;
             self.state.terminal_query_deadline_ms = 0;
             self.state.terminal_caps_ready = true;

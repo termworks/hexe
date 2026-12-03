@@ -31,6 +31,7 @@ const ParsedEventHead = struct {
 };
 
 fn parseEventHead(state: *State, bytes: []const u8) ?ParsedEventHead {
+    vaxis_parser.cursor_position_requests = &state.renderer.vx.cursor_position_requests;
     const parsed = input.parseEvent(&vaxis_parser, bytes, state.allocator) catch |err| {
         log.debug("failed to parse input event head: {}", .{err});
         return null;
@@ -39,20 +40,8 @@ fn parseEventHead(state: *State, bytes: []const u8) ?ParsedEventHead {
     return .{ .n = parsed.n, .event = parsed.event };
 }
 
-fn applyQueryProbeKeyFlags(state: *State, key: vaxis.Key) void {
-    if (!state.terminal_query_in_flight) return;
-    if (key.codepoint != vaxis.Key.f3) return;
-
-    // libvaxis probe path encodes explicit-width and scaled-text detection via
-    // modified F3 key parses while query mode is active.
-    if (key.mods.shift) state.renderer.vx.caps.explicit_width = true;
-    if (key.mods.alt) state.renderer.vx.caps.scaled_text = true;
-}
-
 fn applyInputFlagsForEvent(state: *State, event: vaxis.Event) void {
     switch (event) {
-        .key_press => |k| applyQueryProbeKeyFlags(state, k),
-        .key_release => |k| applyQueryProbeKeyFlags(state, k),
         .paste_start => state.in_bracketed_paste = true,
         .paste_end => state.in_bracketed_paste = false,
         .cap_kitty_keyboard => state.renderer.vx.caps.kitty_keyboard = true,
@@ -65,8 +54,10 @@ fn applyInputFlagsForEvent(state: *State, event: vaxis.Event) void {
         .cap_sgr_pixels => state.renderer.vx.caps.sgr_pixels = true,
         .cap_color_scheme_updates => state.renderer.vx.caps.color_scheme_updates = true,
         .cap_multi_cursor => state.renderer.vx.caps.multi_cursor = true,
+        .cap_program_status => state.renderer.vx.caps.program_status = true,
+        .terminal_version => |id| state.renderer.vx.setTerminalVersion(id),
         .cap_da1 => {
-            state.renderer.vx.queries_done.store(true, .unordered);
+            state.renderer.vx.finishQueries();
         },
         else => {},
     }

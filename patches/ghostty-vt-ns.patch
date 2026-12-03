@@ -89,3 +89,16 @@ index 5413dcd..8e2c8ba 100644
  
              .bold => s.flags.bold = true,
              .faint => s.flags.faint = true,
+diff --git a/src/terminal/sys.zig b/src/terminal/sys.zig
+index 3f6b501..bf65596 100644
+--- a/src/terminal/sys.zig
++++ b/src/terminal/sys.zig
+@@ -32,7 +32,7 @@ pub const Image = struct {
+     data: []u8,
+ };
+ 
+-fn decodePngWuffs(
++pub fn decodePngWuffs(
+     alloc: Allocator,
+     data: []const u8,
+ ) DecodeError!Image {

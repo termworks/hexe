@@ -123,6 +123,9 @@ pub const VT = struct {
     /// This function initializes fields directly on `self` so the terminal lives
     /// at its final stable address.
     pub fn init(self: *VT, allocator: std.mem.Allocator, width: u16, height: u16) !void {
+        if (ghostty.sys.decode_png == null) {
+            ghostty.sys.decode_png = &ghostty.sys.decodePngWuffs;
+        }
         self.* = .{ .allocator = allocator, .width = width, .height = height };
 
         self.terminal = try Terminal.init(compat.io(), allocator, .{
@@ -379,3 +382,25 @@ pub const VT = struct {
         return &self.render_state;
     }
 };
+
+test "VT decodes f=100 PNG Kitty graphics via wuffs" {
+    const testing = std.testing;
+    var vt: VT = undefined;
+    try vt.init(testing.allocator, 20, 6);
+    defer vt.deinit();
+
+    // 1x1 red RGBA PNG
+    const seq = "\x1b_Ga=T,f=100,i=42;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==\x1b\\";
+    try vt.feed(seq);
+
+    const img = vt.terminal.screens.active.kitty_images.imageById(42) orelse
+        return error.TestExpectedEqual;
+    try testing.expectEqual(@as(u32, 1), img.width);
+    try testing.expectEqual(@as(u32, 1), img.height);
+    const pixels = img.renderData().bytes() orelse return error.TestExpectedEqual;
+    try testing.expectEqual(@as(usize, 4), pixels.len);
+    try testing.expectEqual(@as(u8, 255), pixels[0]);
+    try testing.expectEqual(@as(u8, 0), pixels[1]);
+    try testing.expectEqual(@as(u8, 0), pixels[2]);
+    try testing.expectEqual(@as(u8, 255), pixels[3]);
+}
