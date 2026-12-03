@@ -71,6 +71,7 @@ pub const Pane = struct {
     allocator: std.mem.Allocator = undefined,
     id: u16 = 0,
     vt: core.VT = .{},
+    selection_gesture: ghostty.SelectionGesture = .init,
     backend: Backend = undefined,
     /// True while an adopted/reattached pod's backlog replay is in flight
     /// (cleared by the backlog_end frame or a bounded timeout). Freshly
@@ -239,6 +240,8 @@ pub const Pane = struct {
             self.snapshot_overflowed = false;
         }
         if (self.snapshot_overflowed or self.snapshot_buf.items.len == 0) return false;
+        self.selection_gesture.deinit(&self.vt.terminal);
+        self.selection_gesture = .init;
         self.vt.restoreSnapshot(self.snapshot_buf.items) catch |err| {
             core.logging.logError("terminal", "failed to restore pod VT snapshot", err);
             return false;
@@ -301,6 +304,8 @@ pub const Pane = struct {
 
     pub fn deinit(self: *Pane) void {
         self.snapshot_buf.deinit(self.allocator);
+        self.selection_gesture.deinit(&self.vt.terminal);
+        self.selection_gesture = .init;
         self.vt.deinit();
         self.osc_buf.deinit(self.allocator);
         self.osc_notifications.deinit(self.allocator);
@@ -322,6 +327,8 @@ pub const Pane = struct {
         self.backend = .{ .pod = .{ .pane_id = pane_id, .vt_fd = vt_fd } };
 
         // Reset VT state (will be reconstructed from pod backlog replay).
+        self.selection_gesture.deinit(&self.vt.terminal);
+        self.selection_gesture = .init;
         self.vt.deinit();
         try self.vt.init(self.allocator, self.width, self.height);
         self.vt.enableStreamEffects();

@@ -356,6 +356,13 @@ pub const State = struct {
     /// terminal, so this is emitted only on change and undone on teardown.
     cursor_color: ?core.palette.RGB = null,
     cursor_color_set: bool = false,
+    outer_cwd: [std.fs.max_path_bytes]u8 = undefined,
+    outer_cwd_len: usize = 0,
+    last_mouse_x: ?u16 = null,
+    last_mouse_y: ?u16 = null,
+    /// Set when `requestSystemClipboard` was called to refresh the host clipboard
+    /// cache (rather than paste into the focused pane).
+    pending_clipboard_refresh: bool = false,
     host_colors: host_colors_mod.HostColors = .{},
     term_width: u16,
     term_height: u16,

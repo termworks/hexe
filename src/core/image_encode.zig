@@ -40,6 +40,35 @@ pub fn idForName(name: []const u8) u32 {
     return if (id == 0) 1 else id;
 }
 
+/// Validate a local PNG file and read its pixel dimensions from the 24-byte header
+/// without decoding or buffering the full file.
+pub fn probePngDimensions(path: []const u8) !struct { width: u16, height: u16 } {
+    const file = try compat.openFile(path, .{});
+    defer file.close(compat.io());
+
+    const st = try compat.fstat(file.handle);
+    if (st.size < 24) return error.NotAnImage;
+    const size: usize = @intCast(st.size);
+    if (size > max_file_bytes) return error.FileTooLarge;
+
+    var hdr: [24]u8 = undefined;
+    var got: usize = 0;
+    while (got < hdr.len) {
+        const n = try compat.fileRead(file, hdr[got..]);
+        if (n == 0) return error.NotAnImage;
+        got += n;
+    }
+    if (!std.mem.startsWith(u8, &hdr, png_magic)) return error.NotAnImage;
+    if (!std.mem.eql(u8, hdr[12..16], "IHDR")) return error.NotAnImage;
+    const w_u32 = std.mem.readInt(u32, hdr[16..20], .big);
+    const h_u32 = std.mem.readInt(u32, hdr[20..24], .big);
+    if (w_u32 == 0 or h_u32 == 0) return error.NotAnImage;
+    return .{
+        .width = @intCast(@min(w_u32, std.math.maxInt(u16))),
+        .height = @intCast(@min(h_u32, std.math.maxInt(u16))),
+    };
+}
+
 /// Read an image file and encode it as a Kitty transmit-and-display sequence
 /// scaled to `cols` x `rows` cells.
 ///

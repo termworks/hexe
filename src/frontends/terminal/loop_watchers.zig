@@ -104,6 +104,81 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
         attention.handleOscStatusChanged(state, pane, present);
     }
     if (pane.takeOscProgressChanged()) state.needs_render = true;
+
+    var vt_ev_buf: [32]core.vt.VtEvent = undefined;
+    const vt_evs = pane.vt.takeVtEvents(&vt_ev_buf);
+    if (present and vt_evs.len > 0) {
+        const lua_events = @import("lua_events.zig");
+        const focused = if (state.getCurrentFocusedUuid()) |fu|
+            std.mem.eql(u8, &fu, &pane.uuid)
+        else
+            pane.focused;
+        const has_subs = if (state.api_server) |*s| s.hasSubscribers() else false;
+        for (vt_evs) |ev| {
+            switch (ev) {
+                .bell => {
+                    if (state.config._lua_runtime) |rt| {
+                        if (has_subs or lua_events.hasHandlers(rt, "pane_bell")) {
+                            lua_events.emit(state, rt, "pane_bell", &.{
+                                .{ .name = "pane_uuid", .value = .{ .uuid = pane.uuid } },
+                                .{ .name = "focused", .value = .{ .boolean = focused } },
+                            });
+                        }
+                    }
+                },
+                .reset => {
+                    if (pane.status_state.clear(core.compat.milliTimestamp())) {
+                        attention.emitStatusChanged(state, pane);
+                    }
+                    if (state.config._lua_runtime) |rt| {
+                        if (has_subs or lua_events.hasHandlers(rt, "pane_reset")) {
+                            lua_events.emit(state, rt, "pane_reset", &.{
+                                .{ .name = "pane_uuid", .value = .{ .uuid = pane.uuid } },
+                            });
+                        }
+                    }
+                },
+                .prompt_start => {
+                    if (state.config._lua_runtime) |rt| {
+                        if (has_subs or lua_events.hasHandlers(rt, "pane_prompt_start")) {
+                            lua_events.emit(state, rt, "pane_prompt_start", &.{
+                                .{ .name = "pane_uuid", .value = .{ .uuid = pane.uuid } },
+                            });
+                        }
+                    }
+                },
+                .input_start => {},
+                .output_start => |os| {
+                    if (state.config._lua_runtime) |rt| {
+                        if (has_subs or lua_events.hasHandlers(rt, "pane_command_start")) {
+                            lua_events.emit(state, rt, "pane_command_start", &.{
+                                .{ .name = "pane_uuid", .value = .{ .uuid = pane.uuid } },
+                                .{ .name = "command", .value = .{ .str = os.command() } },
+                            });
+                        }
+                    }
+                },
+                .command_end => |ce| {
+                    if (state.config._lua_runtime) |rt| {
+                        if (has_subs or lua_events.hasHandlers(rt, "pane_command_end")) {
+                            if (ce.exit_code) |code| {
+                                lua_events.emit(state, rt, "pane_command_end", &.{
+                                    .{ .name = "pane_uuid", .value = .{ .uuid = pane.uuid } },
+                                    .{ .name = "exit_code", .value = .{ .int = code } },
+                                    .{ .name = "focused", .value = .{ .boolean = focused } },
+                                });
+                            } else {
+                                lua_events.emit(state, rt, "pane_command_end", &.{
+                                    .{ .name = "pane_uuid", .value = .{ .uuid = pane.uuid } },
+                                    .{ .name = "focused", .value = .{ .boolean = focused } },
+                                });
+                            }
+                        }
+                    }
+                },
+            }
+        }
+    }
 }
 
 const SesCtlSlot = struct {

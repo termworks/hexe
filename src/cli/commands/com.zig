@@ -918,18 +918,30 @@ pub fn runRead(
     target: shared.PaneTarget,
     lines: u32,
     commands: u32,
+    format_str: []const u8,
 ) !void {
     if (lines > 0 and commands > 0) {
         cli_ui.printErr("give -n or -c, not both", .{});
         std.process.exit(1);
     }
 
+    const format: core.wire.PodReadFormat = if (format_str.len == 0 or std.mem.eql(u8, format_str, "plain"))
+        .plain
+    else if (std.mem.eql(u8, format_str, "vt"))
+        .vt
+    else if (std.mem.eql(u8, format_str, "html"))
+        .html
+    else {
+        cli_ui.printErr("invalid --format '{s}' (expected plain, vt, or html)", .{format_str});
+        std.process.exit(1);
+    };
+
     const resolved = resolvePaneTarget(allocator, target) catch |err| exitUnresolved(err, target);
 
     const mode: core.wire.PodReadMode = if (lines > 0) .lines else .commands;
     const count: u32 = if (lines > 0) lines else if (commands > 0) commands else 1;
 
-    const got = shared.readPod(allocator, resolved.uuid, mode, count) catch |err| {
+    const got = shared.readPodFormatted(allocator, resolved.uuid, mode, format, count) catch |err| {
         switch (err) {
             error.PodNotRunning => {
                 cli_ui.printErr("that pane's pod is not running", .{});
@@ -953,9 +965,19 @@ pub fn runRead(
     };
     defer allocator.free(got.text);
 
-    // stdout, so `hexe terminal read … | grep` is the point of the command.
-    try core.compat.stdoutWriteAll(got.text);
-    if (got.text.len > 0 and got.text[got.text.len - 1] != '\n') try core.compat.stdoutWriteAll("\n");
+    if (format == .html) {
+        try core.compat.stdoutWriteAll(
+            "<!doctype html><meta charset=\"utf-8\">" ++
+                "<style>body{margin:0;background:#111;color:#eee}" ++
+                "pre{margin:0;padding:12px;font-family:monospace;white-space:pre;line-height:1.25}</style>" ++
+                "<pre>",
+        );
+        try core.compat.stdoutWriteAll(got.text);
+        try core.compat.stdoutWriteAll("</pre>\n");
+    } else {
+        try core.compat.stdoutWriteAll(got.text);
+        if (got.text.len > 0 and got.text[got.text.len - 1] != '\n') try core.compat.stdoutWriteAll("\n");
+    }
 
     // On stderr so it cannot corrupt what a pipeline is reading, but is still
     // seen by a person: an answer that silently began mid-history would be

@@ -580,6 +580,57 @@ fn updateFloatResize(state: *State, pane: *Pane, mx: u16, my: u16, drag: *const 
     state.overlays.showResizeInfo(pane.uuid, pane.width, pane.height, state.paneBorderX(pane), state.paneBorderY(pane));
 }
 
+/// Synthesize cursor movement or SGR click events when clicking inside an
+/// OSC 133 prompt input region (`cl=...` or `click_events=1|2`).
+fn tryPromptClickMove(pane: *Pane, local_x: u16, local_y: u16) bool {
+    const screen = pane.vt.terminal.screens.active;
+    const click_pin = screen.pages.pin(.{ .viewport = .{ .x = @intCast(local_x), .y = local_y } }) orelse return false;
+
+    switch (screen.semantic_prompt.click) {
+        .none => return false,
+        .cl => {
+            const move = screen.promptClickMove(click_pin);
+            if (move.left == 0 and move.right == 0) return false;
+            const app_cursor = pane.vt.terminal.modes.get(.cursor_keys);
+            const seq: []const u8 = if (move.left > 0)
+                (if (app_cursor) "\x1bOD" else "\x1b[D")
+            else
+                (if (app_cursor) "\x1bOC" else "\x1b[C");
+            const count = @min(@max(move.left, move.right), 512);
+            var out: [512 * 3]u8 = undefined;
+            var off: usize = 0;
+            for (0..count) |_| {
+                @memcpy(out[off .. off + seq.len], seq);
+                off += seq.len;
+            }
+            pane.write(out[0..off]) catch return false;
+            return true;
+        },
+        .click_events => |ce| {
+            if (screen.cursor.semantic_content != .input and
+                screen.cursor.page_cell.semantic_content != .input and
+                click_pin.rowAndCell().cell.semantic_content != .input) return false;
+            var buf: [64]u8 = undefined;
+            const sgr: []const u8 = switch (ce) {
+                .absolute => std.fmt.bufPrint(&buf, "\x1b[<0;{d};{d}M\x1b[<0;{d};{d}m", .{
+                    @as(u32, local_x) + 1,
+                    @as(u32, local_y) + 1,
+                    @as(u32, local_x) + 1,
+                    @as(u32, local_y) + 1,
+                }) catch return false,
+                .relative => blk: {
+                    const cur = pane.vt.getCursor();
+                    const dx = @as(i32, local_x) - @as(i32, cur.x);
+                    const dy = @as(i32, local_y) - @as(i32, cur.y);
+                    break :blk std.fmt.bufPrint(&buf, "\x1b[<0;{d};{d}M\x1b[<0;{d};{d}m", .{ dx, dy, dx, dy }) catch return false;
+                },
+            };
+            pane.write(sgr) catch return false;
+            return true;
+        },
+    }
+}
+
 fn copySelectionRange(state: *State, pane: *Pane, range: anytype) bool {
     state.mouse_selection.setRange(state.activeTabIndex(), pane.uuid, pane, range);
     const bytes = mouse_selection.extractText(state.allocator, pane, range) catch {
@@ -604,6 +655,7 @@ fn copySelectionRange(state: *State, pane: *Pane, range: anytype) bool {
 }
 
 fn copyTextToSystemClipboard(state: *State, bytes: []const u8) bool {
+    core.vt.setHostClipboard(bytes);
     const stdout = std.Io.File.stdout();
     var buf: [256]u8 = undefined;
     var writer = stdout.writerStreaming(core.compat.io(), &buf);
@@ -631,6 +683,34 @@ fn applyMouseShape(state: *State, shape: vaxis.Mouse.Shape) void {
 
 pub fn resetShape(state: *State) void {
     applyMouseShape(state, .default);
+}
+
+fn mapGhosttyMouseShape(shape: ghostty.MouseShape) ?vaxis.Mouse.Shape {
+    return switch (shape) {
+        .default => null,
+        .text, .vertical_text => .text,
+        .pointer, .grab, .grabbing, .alias, .copy, .move, .context_menu, .all_scroll, .zoom_in, .zoom_out => .pointer,
+        .help => .help,
+        .progress => .progress,
+        .wait => .wait,
+        .cell, .crosshair => .cell,
+        .ew_resize, .e_resize, .w_resize, .col_resize, .nesw_resize, .nwse_resize, .ne_resize, .nw_resize, .se_resize, .sw_resize => .@"ew-resize",
+        .ns_resize, .n_resize, .s_resize, .row_resize => .@"ns-resize",
+        .no_drop, .not_allowed => .default,
+    };
+}
+
+pub fn syncHoveredMouseShape(state: *State) void {
+    const mx = state.last_mouse_x orelse return;
+    const my = state.last_mouse_y orelse return;
+    const ev = MouseEvent{
+        .btn = 32,
+        .x = mx,
+        .y = my,
+        .is_release = false,
+        .raw = .{ .col = @intCast(mx), .row = @intCast(my), .button = .none, .mods = .{}, .type = .motion },
+    };
+    applyMouseShape(state, desiredMouseShape(state, ev, false));
 }
 
 fn desiredMouseShape(state: *State, ev: MouseEvent, override_active: bool) vaxis.Mouse.Shape {
@@ -672,6 +752,11 @@ fn desiredMouseShape(state: *State, ev: MouseEvent, override_active: bool) vaxis
     }
 
     const in_content = ev.x >= target.pane.x and ev.x < target.pane.x + target.pane.width and ev.y >= target.pane.y and ev.y < target.pane.y + target.pane.height;
+    if (in_content and !override_active) {
+        if (mapGhosttyMouseShape(target.pane.vt.terminal.mouse_shape)) |pane_shape| {
+            return pane_shape;
+        }
+    }
     const tracking = target.pane.vt.terminal.flags.mouse_event != .none;
     if (in_content and (override_active or !tracking)) return .text;
     return .default;
@@ -679,6 +764,8 @@ fn desiredMouseShape(state: *State, ev: MouseEvent, override_active: bool) vaxis
 
 pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
     const ev = encodeMouseEvent(mouse);
+    state.last_mouse_x = ev.x;
+    state.last_mouse_y = ev.y;
     const mouse_mods = mouseModsMask(ev.btn);
     const sel_override = state.config.mouse.selection_override_mods;
     const override_active = sel_override != 0 and (mouse_mods & sel_override) == sel_override;
@@ -823,6 +910,7 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
 
                         if (ev.is_release) {
                             state.mouse_selection.update(sel_pane, local.x, local.y);
+                            const dragged = state.mouse_selection.releaseGesture(sel_pane, local.x, local.y);
                             state.mouse_selection.finish();
                             if (state.mouse_selection.bufRangeForPane(state.activeTabIndex(), sel_pane)) |range| {
                                 const bytes = mouse_selection.extractText(state.allocator, sel_pane, range) catch {
@@ -841,6 +929,8 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
                                     }
                                     state.notifications.showFor("Copied selection", 1200);
                                 }
+                            } else if (!dragged and state.mouse_click_count == 1) {
+                                _ = tryPromptClickMove(sel_pane, local.x, local.y);
                             }
                             state.needs_render = true;
                             return true;
@@ -1014,25 +1104,36 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
                 state.mouse_click_last_x = local.x;
                 state.mouse_click_last_y = local.y;
 
+                if (ev.raw.mods.ctrl) {
+                    if (mouse_selection.selectOutputRange(t.pane, local.x, local.y)) |range| {
+                        return copySelectionRange(state, t.pane, range);
+                    }
+                }
+
                 if (click_count == 2) {
-                    // Double-click: select word (stops at separators)
+                    if (state.mouse_selection.pressGesture(state.activeTabIndex(), t.pane.uuid, t.pane, local.x, local.y, false, false)) |range| {
+                        return copySelectionRange(state, t.pane, range);
+                    }
                     if (mouse_selection.selectWordRange(t.pane, local.x, local.y)) |range| {
                         return copySelectionRange(state, t.pane, range);
                     }
                 } else if (click_count == 3) {
-                    // Triple-click: select word including adjacent separators
-                    if (mouse_selection.selectWordWithSeparatorsRange(t.pane, local.x, local.y)) |range| {
+                    if (state.mouse_selection.pressGesture(state.activeTabIndex(), t.pane.uuid, t.pane, local.x, local.y, false, false)) |range| {
+                        return copySelectionRange(state, t.pane, range);
+                    }
+                    if (mouse_selection.selectLineRange(t.pane, local.x, local.y)) |range| {
                         return copySelectionRange(state, t.pane, range);
                     }
                 } else if (click_count == 4) {
-                    // Quad-click: select entire line
+                    if (mouse_selection.selectOutputRange(t.pane, local.x, local.y)) |range| {
+                        return copySelectionRange(state, t.pane, range);
+                    }
                     if (mouse_selection.selectLineRange(t.pane, local.x, local.y)) |range| {
                         return copySelectionRange(state, t.pane, range);
                     }
                 }
 
-                state.mouse_selection.begin(state.activeTabIndex(), t.pane.uuid, t.pane, local.x, local.y);
-                state.mouse_selection.rectangle = ev.raw.mods.alt;
+                _ = state.mouse_selection.pressGesture(state.activeTabIndex(), t.pane.uuid, t.pane, local.x, local.y, ev.raw.mods.alt, false);
                 state.needs_render = true;
             } else if (forward_to_app) {
                 forwardMouseToPane(t.pane, ev);

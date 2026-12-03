@@ -38,6 +38,7 @@ pub fn resizeVaxisForSize(allocator: std.mem.Allocator, vx: *vaxis.Vaxis, width:
     const cursor_shape = vx.screen.cursor_shape;
     const mouse_shape = vx.screen.mouse_shape;
 
+    vx.resetAllTerminalSecondaryCursors(allocator) catch {};
     vx.screen.deinit(allocator);
     vx.screen = try vaxis.Screen.init(allocator, .{
         .rows = height,

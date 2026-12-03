@@ -206,6 +206,11 @@ pub fn pushPaneTable(lua: *Lua, state: *State, pane: *Pane, pane_index: usize) v
     // mirrors input or renders a preview MUST hard-stop on this — without it
     // there is no way for Lua to know, and a sudo prompt looks like any other.
     setBool(lua, "password_input", pane.vt.terminal.flags.password_input);
+    setBool(lua, "dnd_accepting", pane.vt.dnd_accepting);
+    setBool(lua, "command_running", pane.vt.command_running);
+    if (pane.vt.last_exit_code) |code| {
+        setInt(lua, "last_exit_code", code);
+    }
     setBool(lua, "scrolled", pane.isScrolled());
     const cursor = pane.getCursorPos();
     setInt(lua, "cursor_x", cursor.x);
@@ -984,11 +989,51 @@ fn hexe_draw(lstate: ?*LuaState) callconv(.c) c_int {
     // afterwards, so it renders through the same surface VT as any other
     // content -- including the half-block fallback on a terminal with no
     // graphics.
-    const content = if (optOwnedString(lua, 2, "image", allocator)) |path| blk: {
+    var image_path: ?[]u8 = null;
+    errdefer if (image_path) |p| allocator.free(p);
+    var image_b64: ?[]u8 = null;
+    errdefer if (image_b64) |b| allocator.free(b);
+    var image_px_w: u16 = 0;
+    var image_px_h: u16 = 0;
+    var image_format: drawings_mod.Drawing.ImageFormat = .png;
+
+    const content: []u8 = if (optOwnedString(lua, 2, "image", allocator)) |path| blk: {
+        if (state.renderer.vx.caps.kitty_graphics) {
+            const dims = core.image_encode.probePngDimensions(path) catch |err| {
+                allocator.free(path);
+                core.logging.logError("terminal", "failed to probe image for drawing", err);
+                lua.pushBoolean(false);
+                return 1;
+            };
+            image_path = path;
+            image_px_w = dims.width;
+            image_px_h = dims.height;
+            image_format = .png;
+            break :blk allocator.alloc(u8, 0) catch {
+                lua.pushBoolean(false);
+                return 1;
+            };
+        }
         defer allocator.free(path);
         const id = core.image_encode.idForName(name);
         break :blk core.image_encode.fromFile(allocator, path, width, height, id) catch |err| {
             core.logging.logError("terminal", "failed to place an image for a drawing", err);
+            lua.pushBoolean(false);
+            return 1;
+        };
+    } else if (optOwnedString(lua, 2, "image_base64", allocator)) |b64| blk: {
+        image_b64 = b64;
+        image_px_w = optU16(lua, 2, "image_width", width * @max(core.vt.cell_px.w, 1));
+        image_px_h = optU16(lua, 2, "image_height", height * @max(core.vt.cell_px.h, 1));
+        if (optOwnedString(lua, 2, "image_format", allocator)) |fmt_s| {
+            defer allocator.free(fmt_s);
+            if (std.mem.eql(u8, fmt_s, "rgb")) {
+                image_format = .rgb;
+            } else if (std.mem.eql(u8, fmt_s, "rgba")) {
+                image_format = .rgba;
+            }
+        }
+        break :blk allocator.alloc(u8, 0) catch {
             lua.pushBoolean(false);
             return 1;
         };
@@ -1003,17 +1048,26 @@ fn hexe_draw(lstate: ?*LuaState) callconv(.c) c_int {
         return 1;
     };
 
+    const old_img_id = state.drawings.vaxisImageId(name);
     state.drawings.put(.{
         .name = owned_name,
         .anchor = anchor,
         .width = width,
         .height = height,
         .content = content,
+        .image_path = image_path,
+        .image_b64 = image_b64,
+        .image_px_w = image_px_w,
+        .image_px_h = image_px_h,
+        .image_format = image_format,
         .expires_at = expires_at,
     }) catch {
         lua.pushBoolean(false);
         return 1;
     };
+    state.drawings.freeRemovedImage(old_img_id, &state.renderer.vx, std.Io.File.stdout());
+    image_path = null;
+    image_b64 = null;
     state.needs_render = true;
     lua.pushBoolean(true);
     return 1;
@@ -1030,9 +1084,91 @@ fn hexe_undraw(lstate: ?*LuaState) callconv(.c) c_int {
         lua.pushBoolean(false);
         return 1;
     };
+    const old_img_id = state.drawings.vaxisImageId(name);
     const removed = state.drawings.remove(name);
-    if (removed) state.needs_render = true;
+    if (removed) {
+        state.drawings.freeRemovedImage(old_img_id, &state.renderer.vx, std.Io.File.stdout());
+        state.needs_render = true;
+    }
     lua.pushBoolean(removed);
+    return 1;
+}
+
+fn hexe_request_clipboard(lstate: ?*LuaState) callconv(.c) c_int {
+    const lua: *Lua = @ptrCast(lstate orelse return 0);
+    const state = liveState(lua) orelse {
+        lua.pushBoolean(false);
+        return 1;
+    };
+    const ok = @import("loop_input.zig").requestHostClipboard(state);
+    lua.pushBoolean(ok);
+    return 1;
+}
+
+/// `ctx.drop_files([selector,] path_or_table)` — deliver file paths via Kitty
+/// OSC 72 DnD when the pane registered for drops, or fall back to pasting paths.
+fn hexe_drop_files(lstate: ?*LuaState) callconv(.c) c_int {
+    const lua: *Lua = @ptrCast(lstate orelse return 0);
+    const state = liveState(lua) orelse {
+        lua.pushBoolean(false);
+        return 1;
+    };
+    const has_sel = lua.typeOf(2) == .string or lua.typeOf(2) == .table;
+    const pane = (if (has_sel) resolvePane(lua, state, 1) else focusedPane(state)) orelse {
+        lua.pushBoolean(false);
+        return 1;
+    };
+    const arg_idx: i32 = if (has_sel) 2 else 1;
+
+    var paths: std.ArrayList([]const u8) = .empty;
+    defer paths.deinit(state.allocator);
+
+    if (lua.typeOf(arg_idx) == .string) {
+        if (lua.toString(arg_idx)) |s| {
+            paths.append(state.allocator, s) catch {};
+        } else |_| {}
+    } else if (lua.typeOf(arg_idx) == .table) {
+        var idx: i32 = 1;
+        while (idx <= 64) : (idx += 1) {
+            const ty = lua.getIndex(arg_idx, idx);
+            if (ty == .string) {
+                if (lua.toString(-1)) |s| {
+                    paths.append(state.allocator, s) catch {};
+                } else |_| {}
+            }
+            lua.pop(1);
+            if (ty != .string) break;
+        }
+    }
+    if (paths.items.len == 0) {
+        lua.pushBoolean(false);
+        return 1;
+    }
+
+    const cur = pane.vt.getCursor();
+    if (pane.vt.dropPaths(paths.items, cur.x, cur.y) catch false) {
+        const replies = pane.vt.takePtyResponses();
+        if (replies.len > 0) {
+            defer pane.vt.allocator.free(replies);
+            state.writePaneInput(pane, replies);
+        }
+        lua.pushBoolean(true);
+        return 1;
+    }
+
+    // Fallback for panes that haven't registered for OSC 72: send paths as text.
+    var fallback: std.ArrayList(u8) = .empty;
+    defer fallback.deinit(state.allocator);
+    for (paths.items, 0..) |p, i| {
+        if (i > 0) fallback.append(state.allocator, ' ') catch break;
+        fallback.appendSlice(state.allocator, p) catch break;
+    }
+    if (fallback.items.len > 0) {
+        state.writePaneInput(pane, fallback.items);
+        lua.pushBoolean(true);
+        return 1;
+    }
+    lua.pushBoolean(false);
     return 1;
 }
 
@@ -2349,6 +2485,8 @@ const ENTRIES = [_]Entry{
     .{ .name = "env", .func = hexe_env, .about = "a pane's environment", .needs = .screen, .pane_local = true },
     .{ .name = "act", .func = hexe_act, .about = "perform a bound action by name" },
     .{ .name = "notify", .func = hexe_notify, .about = "put a line in front of the user", .needs = .popup },
+    .{ .name = "request_clipboard", .func = hexe_request_clipboard, .about = "request host system clipboard via OSC 52", .needs = .screen },
+    .{ .name = "drop_files", .func = hexe_drop_files, .about = "drop file paths onto a pane (OSC 72 DnD or paste fallback)", .needs = .typing, .pane_local = true },
     .{ .name = "draw", .func = hexe_draw, .about = "put something on the screen and leave it there", .needs = .popup },
     .{ .name = "undraw", .func = hexe_undraw, .about = "take a drawing back off the screen", .needs = .popup },
     .{ .name = "send", .func = hexe_send, .about = "write bytes into a pane, uninterpreted", .needs = .typing, .pane_local = true },

@@ -99,9 +99,31 @@ pub const PodReadMode = enum(u8) {
     commands = 2,
 };
 
+pub const PodReadFormat = enum(u4) {
+    plain = 0,
+    vt = 1,
+    html = 2,
+};
+
 pub const PodReadRequest = extern struct {
+    /// Low nibble: PodReadMode. High nibble: PodReadFormat (0=plain, 1=vt, 2=html).
     mode: u8 align(1),
     count: u32 align(1),
+
+    pub fn init(mode: PodReadMode, format: PodReadFormat, count: u32) PodReadRequest {
+        return .{
+            .mode = (@as(u8, @intFromEnum(format)) << 4) | (@intFromEnum(mode) & 0x0f),
+            .count = count,
+        };
+    }
+
+    pub fn readMode(self: PodReadRequest) ?PodReadMode {
+        return std.enums.fromInt(PodReadMode, self.mode & 0x0f);
+    }
+
+    pub fn readFormat(self: PodReadRequest) ?PodReadFormat {
+        return std.enums.fromInt(PodReadFormat, @as(u4, @truncate(self.mode >> 4)));
+    }
 };
 
 pub const PodReadOutcome = enum(u8) {

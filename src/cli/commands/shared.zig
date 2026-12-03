@@ -120,6 +120,16 @@ pub fn readPod(
     mode: core.wire.PodReadMode,
     count: u32,
 ) !PodRead {
+    return readPodFormatted(allocator, uuid, mode, .plain, count);
+}
+
+pub fn readPodFormatted(
+    allocator: std.mem.Allocator,
+    uuid: [32]u8,
+    mode: core.wire.PodReadMode,
+    format: core.wire.PodReadFormat,
+    count: u32,
+) !PodRead {
     const socket_path = try ipc.getPodSocketPath(allocator, &uuid);
     defer allocator.free(socket_path);
 
@@ -131,7 +141,7 @@ pub fn readPod(
 
     const hello = [_]u8{ core.wire.POD_HANDSHAKE_AUX_READ, core.wire.PROTOCOL_VERSION };
     try core.wire.writeAll(client.fd, &hello);
-    const req: core.wire.PodReadRequest = .{ .mode = @intFromEnum(mode), .count = count };
+    const req = core.wire.PodReadRequest.init(mode, format, count);
     try core.wire.writeAll(client.fd, std.mem.asBytes(&req));
 
     var reply: core.wire.PodReadReply = undefined;

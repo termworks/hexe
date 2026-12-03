@@ -249,8 +249,30 @@ fn forwardPasteToFocusedPane(state: *State, txt: []const u8) void {
     }
 }
 
+pub fn requestHostClipboard(state: *State) bool {
+    const stdout = std.Io.File.stdout();
+    var buf: [64]u8 = undefined;
+    var writer = stdout.writerStreaming(core.compat.io(), &buf);
+    state.pending_clipboard_refresh = true;
+    state.renderer.vx.requestSystemClipboard(&writer.interface) catch {
+        state.pending_clipboard_refresh = false;
+        return false;
+    };
+    return true;
+}
+
 fn sendEncodedPasteToPane(state: *State, pane: *Pane, txt: []const u8) void {
     if (txt.len == 0) return;
+    core.vt.setHostClipboard(txt);
+
+    if (pane.vt.pasteViaMode5522(txt)) {
+        const replies = pane.vt.takePtyResponses();
+        if (replies.len > 0) {
+            defer pane.vt.allocator.free(replies);
+            state.writePaneInput(pane, replies);
+        }
+        return;
+    }
 
     const opts = ghostty.input.PasteOptions.fromTerminal(&pane.vt.terminal);
     if (!ghostty.input.isSafePasteWith(txt, opts)) {
@@ -1026,6 +1048,11 @@ fn handleParsedNonKeyEvent(state: *State, ev: vaxis.Event) bool {
         },
         .paste => |txt| {
             defer state.allocator.free(txt);
+            core.vt.setHostClipboard(txt);
+            if (state.pending_clipboard_refresh) {
+                state.pending_clipboard_refresh = false;
+                return true;
+            }
             forwardPasteToFocusedPane(state, txt);
             return true;
         },
@@ -1036,7 +1063,31 @@ fn handleParsedNonKeyEvent(state: *State, ev: vaxis.Event) bool {
             applyInBandWinsize(state, ws);
             return true;
         },
-        .color_scheme => {
+        .color_scheme => |scheme| {
+            const gs: ghostty.device_status.ColorScheme = switch (scheme) {
+                .dark => .dark,
+                .light => .light,
+            };
+            const changed = core.vt.setHostColorScheme(gs);
+            if (changed) {
+                const seq: []const u8 = switch (gs) {
+                    .dark => "\x1b[?997;1n",
+                    .light => "\x1b[?997;2n",
+                };
+                for (state.view.tab_views.items) |*tab| {
+                    var it = tab.layout.splitIterator();
+                    while (it.next()) |pane| {
+                        if (pane.*.vt.terminal.modes.get(.report_color_scheme)) {
+                            pane.*.write(seq) catch {};
+                        }
+                    }
+                }
+                for (state.view.float_views.items) |fpane| {
+                    if (fpane.vt.terminal.modes.get(.report_color_scheme)) {
+                        fpane.write(seq) catch {};
+                    }
+                }
+            }
             refreshAllHostColors(state);
             state.renderer.invalidate();
             state.needs_render = true;

@@ -1554,9 +1554,14 @@ const Pod = struct {
             return;
         };
 
-        const mode = std.enums.fromInt(wire.PodReadMode, req.mode) orelse {
+        const mode = req.readMode() orelse {
             self.replyRead(ctl.fd, .unreadable, false, "");
             return;
+        };
+        const fmt: core.vt.ghostty.formatter.Format = switch (req.readFormat() orelse .plain) {
+            .plain => .plain,
+            .vt => .vt,
+            .html => .html,
         };
         const truncated = self.scrollback_truncated;
 
@@ -1570,8 +1575,8 @@ const Pod = struct {
 
         const count: usize = req.count;
         const text = switch (mode) {
-            .lines => core.prompt_marks.lastLinesAlloc(self.allocator, self.vt, count),
-            .commands => core.prompt_marks.lastCommandsAlloc(self.allocator, self.vt, count),
+            .lines => core.prompt_marks.lastLinesFormattedAlloc(self.allocator, self.vt, count, fmt),
+            .commands => core.prompt_marks.lastCommandsFormattedAlloc(self.allocator, self.vt, count, fmt),
         } catch |err| {
             debugLog("read control: extract failed: {s}", .{@errorName(err)});
             self.replyRead(ctl.fd, .unreadable, false, "");

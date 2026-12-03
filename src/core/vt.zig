@@ -30,6 +30,23 @@ const DEFAULT_SCROLLBACK_BYTES: usize = 16 * 1024 * 1024;
 const KITTY_IMAGE_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 pub const SNAPSHOT_MAX_CONTINUATION_BYTES: usize = 64 * 1024;
 
+pub const VtEvent = union(enum) {
+    bell,
+    reset,
+    prompt_start,
+    input_start,
+    output_start: struct {
+        cmd_buf: [256]u8 = undefined,
+        cmd_len: usize = 0,
+        pub fn command(self: *const @This()) []const u8 {
+            return self.cmd_buf[0..self.cmd_len];
+        }
+    },
+    command_end: struct {
+        exit_code: ?i32 = null,
+    },
+};
+
 pub const InitOptions = struct {
     max_scrollback_bytes: usize = DEFAULT_SCROLLBACK_BYTES,
     kitty_image_storage_limit: usize = KITTY_IMAGE_LIMIT_BYTES,
@@ -57,6 +74,26 @@ const ReadonlyStream = @TypeOf((@as(*Terminal, undefined)).vtStream());
 /// fallback would be telling it the cell is 8x16 when hexe has no idea. Zero
 /// means "unknown" in that protocol, and unknown is the honest answer.
 pub var cell_px: struct { w: u16 = 8, h: u16 = 16, known: bool = false } = .{};
+pub var host_color_scheme: ?ghostty.device_status.ColorScheme = null;
+
+var host_clipboard_buf: [64 * 1024]u8 = undefined;
+var host_clipboard_len: usize = 0;
+
+pub fn setHostClipboard(bytes: []const u8) void {
+    const n = @min(bytes.len, host_clipboard_buf.len);
+    if (n > 0) @memcpy(host_clipboard_buf[0..n], bytes[0..n]);
+    host_clipboard_len = n;
+}
+
+pub fn getHostClipboard() []const u8 {
+    return host_clipboard_buf[0..host_clipboard_len];
+}
+
+pub fn setHostColorScheme(scheme: ghostty.device_status.ColorScheme) bool {
+    if (host_color_scheme == scheme) return false;
+    host_color_scheme = scheme;
+    return true;
+}
 
 /// Record the host's cell size. Zero in either axis means the terminal reported
 /// none, which leaves the fallback standing rather than reintroducing the
@@ -118,6 +155,17 @@ pub const VT = struct {
     /// Edge-triggered synchronized output hold (mode 2026).
     render_hold: bool = false,
     render_hold_since_ms: i64 = 0,
+    /// Command lifecycle tracked via Ghostty's semantic_prompt effect (OSC 133).
+    command_running: bool = false,
+    last_exit_code: ?i32 = null,
+    vt_events: [32]VtEvent = undefined,
+    vt_event_len: u8 = 0,
+    /// When true, unsolicited OSC 52/5522 clipboard reads are served from cache.
+    /// Granted reads (mode 5522 paste events / remembered passwords) always work.
+    allow_unsolicited_clipboard_read: bool = false,
+    /// Kitty OSC 72 drag-and-drop registration and in-flight URI-list payload.
+    dnd_accepting: bool = false,
+    dnd_drop_payload: std.ArrayList(u8) = .empty,
 
     fn vtFromHandler(handler: *ReadonlyStream.Handler) *VT {
         const stream: *ReadonlyStream = @alignCast(@fieldParentPtr("handler", handler));
@@ -132,6 +180,10 @@ pub const VT = struct {
 
     fn onXtVersion(_: *ReadonlyStream.Handler) []const u8 {
         return "hexe(" ++ build_options.version ++ ")";
+    }
+
+    fn onColorScheme(_: *ReadonlyStream.Handler) ?ghostty.device_status.ColorScheme {
+        return host_color_scheme;
     }
 
     fn onSize(handler: *ReadonlyStream.Handler) ?ghostty.size_report.Size {
@@ -165,6 +217,7 @@ pub const VT = struct {
         };
         for (req.contents) |content| {
             if (!ghostty.clipboard.isTextMime(content.mime)) continue;
+            setHostClipboard(content.data);
             const enc_len = std.base64.standard.Encoder.calcSize(content.data.len);
             const enc_buf = self.allocator.alloc(u8, enc_len) catch {
                 req.reply(.io_error);
@@ -183,6 +236,189 @@ pub const VT = struct {
         req.reply(.unsupported);
     }
 
+    fn onClipboardRead(handler: *ReadonlyStream.Handler, req: ghostty.clipboard.Read) void {
+        const self = vtFromHandler(handler);
+        const avail = [_][]const u8{"text/plain"};
+        if (req.mimes.len == 0 and req.list) {
+            req.reply(.{ .success = .{ .available = &avail } });
+            return;
+        }
+        if (!req.granted and !self.allow_unsolicited_clipboard_read) {
+            req.reply(.denied);
+            return;
+        }
+        const data = getHostClipboard();
+        for (req.mimes) |mime| {
+            if (!ghostty.clipboard.isTextMime(mime)) continue;
+            const items = [_]ghostty.clipboard.Content{.{ .mime = mime, .data = data }};
+            req.reply(.{ .success = .{
+                .contents = &items,
+                .available = if (req.list) &avail else &.{},
+            } });
+            return;
+        }
+        req.reply(.{ .success = .{
+            .contents = &.{},
+            .available = if (req.list) &avail else &.{},
+        } });
+    }
+
+    const DropEvent = @typeInfo(@typeInfo(@TypeOf(ghostty.kitty.dnd.dropEvent)).@"fn".return_type.?).optional.child;
+
+    fn onDrop(handler: *ReadonlyStream.Handler, ev: DropEvent) void {
+        const self = vtFromHandler(handler);
+        switch (ev) {
+            .registration => |reg| {
+                self.dnd_accepting = reg.accepting;
+                if (!reg.accepting) self.dnd_drop_payload.clearRetainingCapacity();
+            },
+            .acceptance => {},
+            .data_request => |req| {
+                const dnd_state = self.terminal.kitty_dnd orelse return;
+                var out: std.Io.Writer.Allocating = .init(self.allocator);
+                defer out.deinit();
+                if (self.dnd_drop_payload.items.len > 0) {
+                    _ = ghostty.kitty.dnd.dropInput(dnd_state, self.allocator, &out.writer, .{
+                        .data = .{ .id = req.id, .bytes = self.dnd_drop_payload.items },
+                    }) catch {};
+                    _ = ghostty.kitty.dnd.dropInput(dnd_state, self.allocator, &out.writer, .{
+                        .end = req.id,
+                    }) catch {};
+                } else {
+                    _ = ghostty.kitty.dnd.dropInput(dnd_state, self.allocator, &out.writer, .{
+                        .fail = .{ .id = req.id, .reason = .not_found },
+                    }) catch {};
+                }
+                if (out.written().len > 0) {
+                    self.image_responses.appendSlice(self.allocator, out.written()) catch {};
+                }
+            },
+            .concluded => {
+                self.dnd_drop_payload.clearRetainingCapacity();
+            },
+        }
+    }
+
+    /// Deliver pasted text via Ghostty's paste handler when Kitty mode 5522
+    /// paste events are active. Returns true if handled via mode 5522.
+    pub fn pasteViaMode5522(self: *VT, text: []const u8) bool {
+        if (!self.stream_effects_enabled) return false;
+        if (!self.terminal.modes.get(.kitty_paste_events)) return false;
+        setHostClipboard(text);
+        const contents = [_]ghostty.clipboard.Content{.{ .mime = "text/plain", .data = text }};
+        return self.stream.handler.paste(.{
+            .source = .{ .clipboard = .standard },
+            .contents = .{ .memory = &contents },
+            .allow_unsafe = true,
+        }) catch false;
+    }
+
+    /// Deliver file paths to an OSC 72 DnD-registered pane (`text/uri-list`).
+    /// Returns false if the pane has not registered to accept drops.
+    pub fn dropPaths(self: *VT, paths: []const []const u8, cell_x: u32, cell_y: u32) !bool {
+        if (!self.dnd_accepting) return false;
+        const dnd_state = self.terminal.kitty_dnd orelse return false;
+        if (paths.len == 0) return false;
+
+        self.dnd_drop_payload.clearRetainingCapacity();
+        for (paths) |p| {
+            if (p.len == 0) continue;
+            if (!std.mem.startsWith(u8, p, "file://")) {
+                try self.dnd_drop_payload.appendSlice(self.allocator, "file://");
+            }
+            try self.dnd_drop_payload.appendSlice(self.allocator, p);
+            try self.dnd_drop_payload.appendSlice(self.allocator, "\r\n");
+        }
+        if (self.dnd_drop_payload.items.len == 0) return false;
+
+        const mimes = [_][]const u8{"text/uri-list"};
+        var out: std.Io.Writer.Allocating = .init(self.allocator);
+        defer out.deinit();
+        _ = ghostty.kitty.dnd.dropInput(dnd_state, self.allocator, &out.writer, .{
+            .move = .{
+                .position = .{
+                    .cell_x = cell_x,
+                    .cell_y = cell_y,
+                    .pixel_x = @as(i32, @intCast(cell_x)) * @as(i32, cell_px.w),
+                    .pixel_y = @as(i32, @intCast(cell_y)) * @as(i32, cell_px.h),
+                },
+                .operations = .{ .copy = true },
+                .mimes = &mimes,
+            },
+        }) catch return false;
+        _ = ghostty.kitty.dnd.dropInput(dnd_state, self.allocator, &out.writer, .{
+            .drop = .{
+                .position = .{
+                    .cell_x = cell_x,
+                    .cell_y = cell_y,
+                    .pixel_x = @as(i32, @intCast(cell_x)) * @as(i32, cell_px.w),
+                    .pixel_y = @as(i32, @intCast(cell_y)) * @as(i32, cell_px.h),
+                },
+                .operations = .{ .copy = true },
+                .mimes = &mimes,
+            },
+        }) catch return false;
+        if (out.written().len > 0) {
+            try self.image_responses.appendSlice(self.allocator, out.written());
+        }
+        return true;
+    }
+
+    fn pushVtEvent(self: *VT, ev: VtEvent) void {
+        if (self.vt_event_len < self.vt_events.len) {
+            self.vt_events[self.vt_event_len] = ev;
+            self.vt_event_len += 1;
+        }
+    }
+
+    fn onBell(handler: *ReadonlyStream.Handler) void {
+        const self = vtFromHandler(handler);
+        self.pushVtEvent(.bell);
+    }
+
+    fn onReset(handler: *ReadonlyStream.Handler) void {
+        const self = vtFromHandler(handler);
+        self.command_running = false;
+        self.blend_state = .{};
+        self.stretch = .{};
+        self.pushVtEvent(.reset);
+    }
+
+    fn onSemanticPrompt(handler: *ReadonlyStream.Handler, sp: ghostty.SemanticPrompt) void {
+        const self = vtFromHandler(handler);
+        switch (sp.kind) {
+            .prompt_start => {
+                self.command_running = false;
+                self.pushVtEvent(.prompt_start);
+            },
+            .input_start => {
+                self.pushVtEvent(.input_start);
+            },
+            .output_start => {
+                self.command_running = true;
+                var ev: VtEvent = .{ .output_start = .{} };
+                const n = @min(sp.command.len, ev.output_start.cmd_buf.len);
+                if (n > 0) @memcpy(ev.output_start.cmd_buf[0..n], sp.command[0..n]);
+                ev.output_start.cmd_len = n;
+                self.pushVtEvent(ev);
+            },
+            .command_end => {
+                self.command_running = false;
+                if (sp.exit_code) |code| self.last_exit_code = code;
+                self.pushVtEvent(.{ .command_end = .{ .exit_code = sp.exit_code } });
+            },
+            .invalid => {},
+        }
+    }
+
+    /// Drain queued semantic-prompt, bell, and reset events into `out`.
+    pub fn takeVtEvents(self: *VT, out: []VtEvent) []VtEvent {
+        const n = @min(@as(usize, self.vt_event_len), out.len);
+        if (n > 0) @memcpy(out[0..n], self.vt_events[0..n]);
+        self.vt_event_len = 0;
+        return out[0..n];
+    }
+
     /// Enable full Ghostty TerminalStream effects for live panes.
     /// Headless VTs (pod/tests) stay readonly unless this is called.
     pub fn enableStreamEffects(self: *VT) void {
@@ -190,9 +426,15 @@ pub const VT = struct {
         self.stream.handler.terminfo_name = "xterm-256color";
         self.stream.handler.effects.write_pty = &onWritePty;
         self.stream.handler.effects.xtversion = &onXtVersion;
+        self.stream.handler.effects.color_scheme = &onColorScheme;
         self.stream.handler.effects.size = &onSize;
         self.stream.handler.effects.render_hold = &onRenderHold;
         self.stream.handler.effects.clipboard_write = &onClipboardWrite;
+        self.stream.handler.effects.clipboard_read = &onClipboardRead;
+        self.stream.handler.effects.drop = &onDrop;
+        self.stream.handler.effects.bell = &onBell;
+        self.stream.handler.effects.reset = &onReset;
+        self.stream.handler.effects.semantic_prompt = &onSemanticPrompt;
     }
 
     /// Initialize the VT in-place with default interactive options.
@@ -237,6 +479,7 @@ pub const VT = struct {
     }
 
     pub fn deinit(self: *VT) void {
+        self.dnd_drop_payload.deinit(self.allocator);
         self.clipboard_writes.deinit(self.allocator);
         self.image_responses.deinit(self.allocator);
         self.images.deinit(self.allocator);
@@ -695,4 +938,65 @@ test "VT decodes f=100 PNG Kitty graphics via wuffs" {
     try testing.expectEqual(@as(u8, 0), pixels[1]);
     try testing.expectEqual(@as(u8, 0), pixels[2]);
     try testing.expectEqual(@as(u8, 255), pixels[3]);
+}
+
+test "VT effects: color scheme ?996n, semantic_prompt, bell, reset, mode 5522, and OSC 72 DnD" {
+    const testing = std.testing;
+    var vt: VT = undefined;
+    try vt.init(testing.allocator, 40, 8);
+    defer vt.deinit();
+    vt.enableStreamEffects();
+
+    // 1. Color scheme query CSI ? 996 n
+    const prev_scheme = host_color_scheme;
+    defer host_color_scheme = prev_scheme;
+    _ = setHostColorScheme(.dark);
+    try vt.feed("\x1b[?996n");
+    const dark_reply = vt.takePtyResponses();
+    defer testing.allocator.free(dark_reply);
+    try testing.expectEqualStrings("\x1b[?997;1n", dark_reply);
+
+    _ = setHostColorScheme(.light);
+    try vt.feed("\x1b[?996n");
+    const light_reply = vt.takePtyResponses();
+    defer testing.allocator.free(light_reply);
+    try testing.expectEqualStrings("\x1b[?997;2n", light_reply);
+
+    // 2. Semantic prompt lifecycle + bell + reset
+    try vt.feed("\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07out\x07\x1b]133;D;42\x07");
+    try testing.expect(!vt.command_running);
+    try testing.expectEqual(@as(?i32, 42), vt.last_exit_code);
+    var ev_buf: [16]VtEvent = undefined;
+    const evs = vt.takeVtEvents(&ev_buf);
+    try testing.expect(evs.len >= 4);
+
+    try vt.feed("\x1bc");
+    const reset_evs = vt.takeVtEvents(&ev_buf);
+    var saw_reset = false;
+    for (reset_evs) |ev| {
+        if (ev == .reset) saw_reset = true;
+    }
+    try testing.expect(saw_reset);
+
+    // 3. Kitty mode 5522 paste event grant
+    try vt.feed("\x1b[?5522h");
+    try testing.expect(vt.pasteViaMode5522("hello-5522"));
+    const paste_evt = vt.takePtyResponses();
+    defer testing.allocator.free(paste_evt);
+    try testing.expect(std.mem.indexOf(u8, paste_evt, "\x1b]5522;") != null);
+
+    // 4. Kitty OSC 72 DnD registration, dropPaths, and data request round-trip
+    try vt.feed("\x1b]72;t=a;text/uri-list\x1b\\");
+    try testing.expect(vt.dnd_accepting);
+    const drop_paths = [_][]const u8{"/tmp/demo.txt"};
+    try testing.expect(try vt.dropPaths(&drop_paths, 2, 1));
+    const dnd_out = vt.takePtyResponses();
+    defer testing.allocator.free(dnd_out);
+    try testing.expect(std.mem.indexOf(u8, dnd_out, "\x1b]72;t=M:") != null);
+
+    // Client requests MIME index 1 (text/uri-list) and receives our URI payload.
+    try vt.feed("\x1b]72;t=r:x=1\x1b\\");
+    const dnd_data = vt.takePtyResponses();
+    defer testing.allocator.free(dnd_data);
+    try testing.expect(std.mem.indexOf(u8, dnd_data, "\x1b]72;t=r:x=1") != null);
 }

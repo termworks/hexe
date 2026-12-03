@@ -785,6 +785,7 @@ pub fn main(init: std.process.Init) !void {
     try addPaneTargetArgs(&mux_read);
     try mux_read.addArg(Arg.singleValueOption("lines", 'n', "The last N rows that have anything on them"));
     try mux_read.addArg(Arg.singleValueOption("commands", 'c', "The output of the last N commands (needs OSC 133)"));
+    try mux_read.addArg(Arg.singleValueOption("format", 'f', "Output format: plain (default), vt, or html"));
     try addProfileArgs(&mux_read);
 
     var mux_info = app.createCommand("info", "Show information about a pane");
@@ -1619,6 +1620,7 @@ pub fn main(init: std.process.Init) !void {
                 try paneTargetOf(m),
                 try parseCountArg(m.getSingleValue("lines"), "lines"),
                 try parseCountArg(m.getSingleValue("commands"), "commands"),
+                m.getSingleValue("format") orelse "plain",
             );
             return;
         }

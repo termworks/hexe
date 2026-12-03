@@ -51,9 +51,38 @@ fn rowIsBlank(pin: ghostty.PageList.Pin) bool {
     return true;
 }
 
-/// The last `n` rows that have something on them, as text.
-pub fn lastLinesAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?[:0]const u8 {
-    if (n == 0) return try allocator.dupeSentinel(u8, "", 0);
+fn formatSelectionAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    sel: ghostty.Selection,
+    emit: ghostty.formatter.Format,
+) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    errdefer out.deinit();
+
+    var fmt: ghostty.formatter.TerminalFormatter = .init(&vt.terminal, .{
+        .emit = emit,
+        .trim = true,
+    });
+    fmt.content = .{ .selection = sel };
+    fmt.extra = switch (emit) {
+        .plain => .none,
+        .vt => .{
+            .palette = false,
+            .modes = false,
+            .scrolling_region = false,
+            .tabstops = false,
+            .pwd = false,
+            .keyboard = false,
+            .screen = .styles,
+        },
+        .html => .styles,
+    };
+    try fmt.format(&out.writer);
+    return out.toOwnedSlice();
+}
+
+fn lastLinesSelection(vt: *vt_mod.VT, n: usize) ?ghostty.Selection {
     const screen = vt.terminal.screens.active;
     const screen_bottom = screen.pages.getBottomRight(.screen) orelse return null;
 
@@ -66,8 +95,6 @@ pub fn lastLinesAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?
         }
     }
 
-    // Then up n-1 more rows, stopping at the top: asking for more rows than
-    // exist is not an error, it is the whole history.
     var top = bottom;
     var iterator = bottom.rowIterator(.left_up, null);
     var seen: usize = 0;
@@ -77,13 +104,33 @@ pub fn lastLinesAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?
         if (seen >= n) break;
     }
 
-    // The iterator hands out pins at column 0, so the end pin has to be pushed
-    // to the last column or the final row is cut after one character.
     var end = bottom;
     if (vt.terminal.cols > 0) end.x = @intCast(vt.terminal.cols - 1);
+    return ghostty.Selection.init(top, end, false);
+}
 
-    const sel = ghostty.Selection.init(top, end, false);
-    return try screen.selectionString(allocator, .{ .sel = sel, .trim = true });
+/// The last `n` rows that have something on them, as plain text.
+pub fn lastLinesAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?[:0]const u8 {
+    if (n == 0) return try allocator.dupeSentinel(u8, "", 0);
+    const sel = lastLinesSelection(vt, n) orelse return null;
+    return try vt.terminal.screens.active.selectionString(allocator, .{ .sel = sel, .trim = true });
+}
+
+/// The last `n` rows formatted as `.plain`, `.vt`, or `.html`.
+pub fn lastLinesFormattedAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    n: usize,
+    emit: ghostty.formatter.Format,
+) !?[]u8 {
+    if (n == 0) return try allocator.alloc(u8, 0);
+    const sel = lastLinesSelection(vt, n) orelse return null;
+    if (emit == .plain) {
+        const z = try vt.terminal.screens.active.selectionString(allocator, .{ .sel = sel, .trim = true });
+        defer allocator.free(z);
+        return try allocator.dupe(u8, std.mem.sliceTo(z, 0));
+    }
+    return try formatSelectionAlloc(allocator, vt, sel, emit);
 }
 
 /// The output of the last `n` commands, oldest first.
@@ -102,14 +149,26 @@ fn promptHasInput(screen: anytype, prompt_pin: ghostty.PageList.Pin) bool {
     return screen.pages.highlightSemanticContent(prompt_pin, .input) != null;
 }
 
-pub fn lastCommandsAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?[:0]const u8 {
-    if (n <= 1) return lastOutputAlloc(allocator, vt);
-    if (!hasMarks(vt)) return null;
+const CommandSelection = union(enum) {
+    none,
+    empty,
+    selection: ghostty.Selection,
+};
 
+fn lastCommandsSelection(vt: *vt_mod.VT, n: usize) CommandSelection {
     const screen = vt.terminal.screens.active;
-    const bottom = screen.pages.getBottomRight(.screen) orelse return null;
-    var it = bottom.promptIterator(.left_up, null);
+    const bottom = screen.pages.getBottomRight(.screen) orelse return .none;
+    if (n <= 1) {
+        var it = bottom.promptIterator(.left_up, null);
+        while (it.next()) |prompt_pin| {
+            if (promptOutputSelection(screen, prompt_pin)) |sel| return .{ .selection = sel };
+            if (promptHasInput(screen, prompt_pin)) return .empty;
+        }
+        return .none;
+    }
+    if (!hasMarks(vt)) return .none;
 
+    var it = bottom.promptIterator(.left_up, null);
     var newest_sel: ?ghostty.Selection = null;
     var oldest_sel: ?ghostty.Selection = null;
     var blocks: usize = 0;
@@ -125,26 +184,38 @@ pub fn lastCommandsAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize)
         if (blocks >= n) break;
     }
 
-    const newest = newest_sel orelse return try allocator.dupeSentinel(u8, "", 0);
+    const newest = newest_sel orelse return .empty;
     const oldest = oldest_sel orelse newest;
-    const sel = ghostty.Selection.init(oldest.start(), newest.end(), false);
-    return try screen.selectionString(allocator, .{ .sel = sel, .trim = true });
+    return .{ .selection = ghostty.Selection.init(oldest.start(), newest.end(), false) };
+}
+
+pub fn lastCommandsAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?[:0]const u8 {
+    return switch (lastCommandsSelection(vt, n)) {
+        .none => null,
+        .empty => try allocator.dupeSentinel(u8, "", 0),
+        .selection => |sel| try vt.terminal.screens.active.selectionString(allocator, .{ .sel = sel, .trim = true }),
+    };
+}
+
+pub fn lastCommandsFormattedAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    n: usize,
+    emit: ghostty.formatter.Format,
+) !?[]u8 {
+    return switch (lastCommandsSelection(vt, n)) {
+        .none => null,
+        .empty => try allocator.alloc(u8, 0),
+        .selection => |sel| if (emit == .plain) blk: {
+            const z = try vt.terminal.screens.active.selectionString(allocator, .{ .sel = sel, .trim = true });
+            defer allocator.free(z);
+            break :blk try allocator.dupe(u8, std.mem.sliceTo(z, 0));
+        } else try formatSelectionAlloc(allocator, vt, sel, emit),
+    };
 }
 
 pub fn lastOutputAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT) !?[:0]const u8 {
-    const screen = vt.terminal.screens.active;
-    const bottom = screen.pages.getBottomRight(.screen) orelse return null;
-    var it = bottom.promptIterator(.left_up, null);
-
-    while (it.next()) |prompt_pin| {
-        if (promptOutputSelection(screen, prompt_pin)) |selection| {
-            return try screen.selectionString(allocator, .{ .sel = selection, .trim = true });
-        }
-        if (promptHasInput(screen, prompt_pin)) {
-            return try allocator.dupeSentinel(u8, "", 0);
-        }
-    }
-    return null;
+    return lastCommandsAlloc(allocator, vt, 1);
 }
 
 /// How many rows above the cursor this pane's prompt block begins, `+ 1`.
@@ -345,4 +416,26 @@ test "lastCommandsAlloc is null on a screen with no marks" {
     defer vt.deinit();
     try vt.feed("just output\r\nnothing marked\r\n");
     try std.testing.expect((try lastCommandsAlloc(std.testing.allocator, &vt, 3)) == null);
+}
+
+test "lastLinesFormattedAlloc emits plain, styled VT, and self-contained HTML" {
+    var vt: vt_mod.VT = .{};
+    try vt.init(std.testing.allocator, 24, 6);
+    defer vt.deinit();
+    try vt.feed("\x1b[1;31mRED_BOLD\x1b[0m\r\nplain\r\n");
+
+    const plain = (try lastLinesFormattedAlloc(std.testing.allocator, &vt, 2, .plain)).?;
+    defer std.testing.allocator.free(plain);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "RED_BOLD") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "\x1b[") == null);
+
+    const vt_out = (try lastLinesFormattedAlloc(std.testing.allocator, &vt, 2, .vt)).?;
+    defer std.testing.allocator.free(vt_out);
+    try std.testing.expect(std.mem.indexOf(u8, vt_out, "RED_BOLD") != null);
+    try std.testing.expect(std.mem.indexOf(u8, vt_out, "\x1b[") != null);
+
+    const html = (try lastLinesFormattedAlloc(std.testing.allocator, &vt, 2, .html)).?;
+    defer std.testing.allocator.free(html);
+    try std.testing.expect(std.mem.indexOf(u8, html, "<style>:root{") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "RED_BOLD") != null);
 }
