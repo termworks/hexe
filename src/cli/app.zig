@@ -350,6 +350,39 @@ fn addProfileArgs(command: *yazap.Command) !void {
     try command.addArg(Arg.singleValueOption("profile", 'P', "Profile to act on: a separate daemon and sessions"));
 }
 
+fn addRemoteCliArgs(command: *yazap.Command) !void {
+    try command.addArg(Arg.singleValueOption("remote", null, "Connect to remote host[:port] over liblink"));
+    try command.addArg(Arg.singleValueOption("remote-user", null, "Remote SSH user (default: $USER)"));
+    try command.addArg(Arg.singleValueOption("identity", null, "SSH private key path (default: ~/.ssh/id_ed25519)"));
+}
+
+fn applyCliRemote(m: anytype) void {
+    const raw = m.getSingleValue("remote") orelse "";
+    if (raw.len == 0) {
+        cli_cmds.setCliRemote(null);
+        return;
+    }
+    var host: []const u8 = raw;
+    var port: u16 = core.frontend_liblink_transport.default_port;
+    if (std.mem.lastIndexOfScalar(u8, raw, ':')) |ci| {
+        host = raw[0..ci];
+        port = std.fmt.parseInt(u16, raw[ci + 1 ..], 10) catch core.frontend_liblink_transport.default_port;
+    }
+    const user_opt = m.getSingleValue("remote-user") orelse core.compat.getenv("USER") orelse "";
+    var identity: []const u8 = m.getSingleValue("identity") orelse "";
+    if (identity.len == 0) {
+        if (core.compat.getenv("HOME")) |home| {
+            identity = std.fmt.bufPrint(&remote_identity_buf, "{s}/.ssh/id_ed25519", .{home}) catch "";
+        }
+    }
+    cli_cmds.setCliRemote(.{
+        .host = host,
+        .port = port,
+        .user = user_opt,
+        .identity = identity,
+    });
+}
+
 /// How a command names the pane it acts on: session → pane, or a uuid.
 ///
 /// `--uuid` is absolute and needs nothing else. A pane NAME is unique only
@@ -515,6 +548,7 @@ pub fn main(init: std.process.Init) !void {
     var top_detach = app.createCommand("detach", "Detach an attached session (alias: d; defaults to current or picker)");
     try top_detach.addArg(Arg.positional("target", "Session name or UUID prefix (omit for current/picker)", null));
     try addProfileArgs(&top_detach);
+    try addRemoteCliArgs(&top_detach);
 
     var top_new = app.createCommand("new", "Create a new terminal session");
     try top_new.addArg(Arg.singleValueOption("name", 'n', "Custom session name (default: random name)"));
@@ -532,11 +566,13 @@ pub fn main(init: std.process.Init) !void {
     try top_list.addArg(Arg.positional("dir", "Filter to sessions rooted at this directory (e.g. '.')", null));
     try top_list.addArg(Arg.booleanOption("details", 'd', "Show tab, split, and float tree details"));
     try addProfileArgs(&top_list);
+    try addRemoteCliArgs(&top_list);
     try top_list.addArg(Arg.booleanOption("json", 'j', "Emit machine-readable JSON"));
 
     var top_kill = app.createCommand("kill", "Kill a session (attached or detached) or a single pane/float");
     try top_kill.addArg(Arg.positional("id", "Session name, pane name, or UUID prefix", null));
     try addProfileArgs(&top_kill);
+    try addRemoteCliArgs(&top_kill);
 
     // SES subcommands
     var ses_daemon = app.createCommand("daemon", "Start the session daemon");
@@ -553,15 +589,18 @@ pub fn main(init: std.process.Init) !void {
     try ses_list.addArg(Arg.positional("dir", "Filter to sessions rooted at this directory (e.g. '.')", null));
     try ses_list.addArg(Arg.booleanOption("details", 'd', "Show tab, split, and float tree details"));
     try addProfileArgs(&ses_list);
+    try addRemoteCliArgs(&ses_list);
     try ses_list.addArg(Arg.booleanOption("json", 'j', "Emit machine-readable JSON"));
 
     var ses_detach = app.createCommand("detach", "Detach an attached session");
     try ses_detach.addArg(Arg.positional("target", "Session name or UUID prefix (omit for current/picker)", null));
     try addProfileArgs(&ses_detach);
+    try addRemoteCliArgs(&ses_detach);
 
     var ses_kill = app.createCommand("kill", "Kill a detached session");
     try ses_kill.addArg(Arg.positional("target", "Session name or UUID prefix", null));
     try addProfileArgs(&ses_kill);
+    try addRemoteCliArgs(&ses_kill);
 
     var ses_clear = app.createCommand("clear", "Kill all detached sessions (--orphans: orphaned/sticky panes instead)");
     try addProfileArgs(&ses_clear);
@@ -767,20 +806,24 @@ pub fn main(init: std.process.Init) !void {
     var mux_detach = app.createCommand("detach", "Detach an attached session (defaults to current or picker)");
     try mux_detach.addArg(Arg.positional("target", "Session name or UUID prefix (omit for current/picker)", null));
     try addProfileArgs(&mux_detach);
+    try addRemoteCliArgs(&mux_detach);
 
     var mux_list = app.createCommand("list", "List sessions and panes (alias of session list)");
     try mux_list.addArg(Arg.positional("dir", "Filter to sessions rooted at this directory (e.g. '.')", null));
     try mux_list.addArg(Arg.booleanOption("details", 'd', "Show tab, split, and float tree details"));
     try addProfileArgs(&mux_list);
+    try addRemoteCliArgs(&mux_list);
     try mux_list.addArg(Arg.booleanOption("json", 'j', "Emit machine-readable JSON"));
 
     var mux_kill = app.createCommand("kill", "Kill a session (attached or detached) or a single pane/float by name or uuid prefix");
     try mux_kill.addArg(Arg.positional("id", "Session name, pane name, or UUID prefix", null));
     try addProfileArgs(&mux_kill);
+    try addRemoteCliArgs(&mux_kill);
 
     var mux_close = app.createCommand("close", "Alias of kill");
     try mux_close.addArg(Arg.positional("id", "Session name, pane name, or UUID prefix", null));
     try addProfileArgs(&mux_close);
+    try addRemoteCliArgs(&mux_close);
 
     var mux_record = app.createCommand("record", "Attach to a session and record it as asciicast");
     try mux_record.addArg(Arg.positional("session", "Session name or UUID prefix", null));
@@ -824,6 +867,7 @@ pub fn main(init: std.process.Init) !void {
     try mux_send.addArg(Arg.booleanOption("stdin", null, "Read payload bytes from stdin"));
     try mux_send.addArg(Arg.positional("text", "Text to type into the target pane", null));
     try addProfileArgs(&mux_send);
+    try addRemoteCliArgs(&mux_send);
 
     var mux_read = app.createCommand("read", "Print a pane's rows, viewport, scrollback, or OSC 133 prompts");
     try mux_read.addArg(Arg.singleValueOption("uuid", 'u', "Target pane UUID or unique prefix"));
@@ -839,6 +883,7 @@ pub fn main(init: std.process.Init) !void {
     try mux_read.addArg(Arg.singleValueOption("format", 'f', "Output format: plain (default), vt, or html"));
     try mux_read.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON with metadata"));
     try addProfileArgs(&mux_read);
+    try addRemoteCliArgs(&mux_read);
 
     var mux_run = app.createCommand("run", "Send a command to a pane, wait for completion, and print its output");
     try mux_run.addArg(Arg.singleValueOption("uuid", 'u', "Target pane UUID or unique prefix"));
@@ -851,6 +896,7 @@ pub fn main(init: std.process.Init) !void {
     try mux_run.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON with command, output, and exit_code"));
     try mux_run.addArg(Arg.positional("command", "Command line to execute in the target pane", null));
     try addProfileArgs(&mux_run);
+    try addRemoteCliArgs(&mux_run);
 
     var mux_info = app.createCommand("info", "Show information about a pane");
     try mux_info.addArg(Arg.singleValueOption("uuid", 'u', "Target pane UUID or unique prefix"));
@@ -858,6 +904,7 @@ pub fn main(init: std.process.Init) !void {
     try mux_info.addArg(Arg.booleanOption("creator", 'c', "Target the pane that created this one"));
     try mux_info.addArg(Arg.booleanOption("last", 'l', "Target the previously focused pane"));
     try addProfileArgs(&mux_info);
+    try addRemoteCliArgs(&mux_info);
 
     var mux_status = app.createCommand("status", "Read or set pane lifecycle status (idle|working|blocked|done)");
     try mux_status.addArg(Arg.singleValueOption("uuid", 'u', "Target pane UUID or unique prefix"));
@@ -886,6 +933,7 @@ pub fn main(init: std.process.Init) !void {
     try mux_wait.addArg(Arg.booleanOption("print", null, "Print recent pane text (or status note) once condition is met"));
     try mux_wait.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON result"));
     try addProfileArgs(&mux_wait);
+    try addRemoteCliArgs(&mux_wait);
 
     var mux_layout = app.createCommand("layout", "Save and restore layouts");
     mux_layout.setProperty(.help_on_empty_args);
@@ -1263,6 +1311,7 @@ pub fn main(init: std.process.Init) !void {
     if (matches.subcommandMatches("detach")) |m| {
         const instance = profileArg(m);
         if (instance.len > 0) setInstanceFromCli(instance);
+        applyCliRemote(m);
         try cli_cmds.runDetach(allocator, m.getSingleValue("target") orelse "");
         return;
     }
@@ -1295,6 +1344,7 @@ pub fn main(init: std.process.Init) !void {
     if (matches.subcommandMatches("list")) |m| {
         const instance = profileArg(m);
         if (instance.len > 0) setInstanceFromCli(instance);
+        applyCliRemote(m);
         try cli_cmds.runList(allocator, m.containsArg("details"), m.containsArg("json"), m.getSingleValue("dir") orelse "");
         return;
     }
@@ -1302,6 +1352,7 @@ pub fn main(init: std.process.Init) !void {
     if (matches.subcommandMatches("kill")) |m| {
         const instance = profileArg(m);
         if (instance.len > 0) setInstanceFromCli(instance);
+        applyCliRemote(m);
         try cli_cmds.runTerminalKill(allocator, m.getSingleValue("id") orelse "");
         return;
     }
@@ -1330,18 +1381,21 @@ pub fn main(init: std.process.Init) !void {
         if (ses_matches.subcommandMatches("list")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runList(allocator, m.containsArg("details"), m.containsArg("json"), m.getSingleValue("dir") orelse "");
             return;
         }
         if (ses_matches.subcommandMatches("detach")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runDetach(allocator, m.getSingleValue("target") orelse "");
             return;
         }
         if (ses_matches.subcommandMatches("kill")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runSesKill(allocator, m.getSingleValue("target") orelse "");
             return;
         }
@@ -1658,12 +1712,14 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("kill")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runTerminalKill(allocator, m.getSingleValue("id") orelse "");
             return;
         }
         if (mux_matches.subcommandMatches("close")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runTerminalKill(allocator, m.getSingleValue("id") orelse "");
             return;
         }
@@ -1688,12 +1744,14 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("detach")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runDetach(allocator, m.getSingleValue("target") orelse "");
             return;
         }
         if (mux_matches.subcommandMatches("list")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runList(allocator, m.containsArg("details"), m.containsArg("json"), m.getSingleValue("dir") orelse "");
             return;
         }
@@ -1748,6 +1806,7 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("send")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runSend(
                 allocator,
                 try paneTargetOf(m),
@@ -1784,6 +1843,7 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("read")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runRead(
                 allocator,
                 try paneTargetOf(m),
@@ -1805,6 +1865,7 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("run")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             const lines_val = try parseCountArg(m.getSingleValue("lines"), "lines");
             const timeout_ms: u64 = if (m.getSingleValue("timeout")) |raw|
                 std.fmt.parseInt(u64, raw, 10) catch {
@@ -1833,6 +1894,7 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("info")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runInfo(allocator, try paneTargetOf(m));
             return;
         }
@@ -1852,6 +1914,7 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("wait")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             const lines_val = try parseCountArg(m.getSingleValue("lines"), "lines");
             const idle_ms: u64 = if (m.getSingleValue("idle-ms")) |raw|
                 std.fmt.parseInt(u64, raw, 10) catch {

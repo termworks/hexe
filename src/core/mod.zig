@@ -54,6 +54,7 @@ pub const frontend_attach_state = @import("frontend_attach_state.zig");
 pub const frontend_attach = @import("frontend_attach.zig");
 pub const frontend_runtime = @import("frontend_runtime.zig");
 pub const frontend_transport_helpers = @import("frontend_transport_helpers.zig");
+pub const frontend_liblink_transport = @import("frontend_liblink_transport.zig");
 pub const frontend_client = @import("frontend_client.zig");
 pub const recording = @import("recording/mod.zig");
 
@@ -122,6 +123,7 @@ test {
     _ = @import("blend.zig");
     _ = @import("stretch.zig");
     _ = @import("pane_status.zig");
+    _ = @import("prompt_marks.zig");
     _ = @import("config.zig");
     _ = @import("logging.zig");
     _ = @import("config_v2.zig");

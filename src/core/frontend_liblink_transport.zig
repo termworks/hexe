@@ -68,6 +68,83 @@ const WorkerArgs = struct {
     kind: ChannelKind,
 };
 
+pub const SingleConnectResult = struct {
+    fd: posix.fd_t,
+};
+
+const SingleWorkerArgs = struct {
+    allocator: std.mem.Allocator,
+    host: []u8,
+    user: []u8,
+    identity_path: []u8,
+    remote_hexe_path: []u8,
+    remote_ses_socket: ?[]u8,
+    port: u16,
+    trust: TrustMode,
+    local_fd: posix.fd_t,
+
+    fn deinit(self: *SingleWorkerArgs) void {
+        if (self.local_fd >= 0) compat.closeFd(self.local_fd);
+        self.allocator.free(self.host);
+        self.allocator.free(self.user);
+        self.allocator.free(self.identity_path);
+        self.allocator.free(self.remote_hexe_path);
+        if (self.remote_ses_socket) |v| self.allocator.free(v);
+        const alloc = self.allocator;
+        self.* = undefined;
+        alloc.destroy(self);
+    }
+};
+
+/// Open a single liblink exec channel to `hexe session pipe` backed by a local socketpair fd.
+pub fn connectSingle(allocator: std.mem.Allocator, config: Config) !SingleConnectResult {
+    const pair = try makeSocketPair();
+    errdefer {
+        compat.closeFd(pair[0]);
+        compat.closeFd(pair[1]);
+    }
+    const args = try allocator.create(SingleWorkerArgs);
+    errdefer allocator.destroy(args);
+    args.* = .{
+        .allocator = allocator,
+        .host = try allocator.dupe(u8, config.host),
+        .user = try allocator.dupe(u8, config.user),
+        .identity_path = try allocator.dupe(u8, config.identity_path),
+        .remote_hexe_path = try allocator.dupe(u8, if (config.remote_hexe_path.len > 0) config.remote_hexe_path else "hexe"),
+        .remote_ses_socket = if (config.remote_ses_socket) |v| try allocator.dupe(u8, v) else null,
+        .port = config.port,
+        .trust = config.trust,
+        .local_fd = pair[1],
+    };
+    const thread = std.Thread.spawn(.{}, singleWorkerMain, .{args}) catch |err| {
+        args.deinit();
+        compat.closeFd(pair[0]);
+        return err;
+    };
+    thread.detach();
+    return .{ .fd = pair[0] };
+}
+
+fn singleWorkerMain(args: *SingleWorkerArgs) void {
+    defer args.deinit();
+    var tmp_bridge = Bridge{
+        .allocator = args.allocator,
+        .host = args.host,
+        .user = args.user,
+        .identity_path = args.identity_path,
+        .remote_hexe_path = args.remote_hexe_path,
+        .remote_ses_socket = args.remote_ses_socket,
+        .port = args.port,
+        .trust = args.trust,
+        .ctl_bridge_fd = args.local_fd,
+        .vt_bridge_fd = -1,
+    };
+    bridgeSession(&tmp_bridge, .ctl) catch |err| {
+        log.warn("single liblink bridge failed: {}", .{err});
+    };
+    args.local_fd = tmp_bridge.ctl_bridge_fd;
+}
+
 pub fn connect(allocator: std.mem.Allocator, config: Config) !ConnectResult {
     const bridge = try allocator.create(Bridge);
     errdefer allocator.destroy(bridge);
