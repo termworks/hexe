@@ -423,7 +423,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         if (state.currentLayout().getFocusedPane()) |fp| {
             // All on-screen matches get a yellow tint; the current one is drawn
             // last with reverse-video so it stands out.
-            for (state.search_mode.visible[0..state.search_mode.visible_count]) |m| {
+            for (state.search_mode.visible.items) |m| {
                 highlightSearchMatch(renderer, fp, m, false);
             }
             if (state.search_mode.currentMatchViewport(fp)) |m| {

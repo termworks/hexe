@@ -147,6 +147,15 @@ fn tickPaneAnimations(state: *State, now_ms: i64) void {
             if (pane.vt.tickAnimations(now_u64)) changed = true;
         }
     }
+    if (state.search_mode.active and !state.search_mode.complete) {
+        if (state.view.tab_views.items.len > 0) {
+            if (state.currentLayout().getFocusedPane()) |fp| {
+                if (state.search_mode.step(state.allocator, fp, 2)) {
+                    state.needs_render = true;
+                }
+            }
+        }
+    }
     if (changed) state.needs_render = true;
 }
 

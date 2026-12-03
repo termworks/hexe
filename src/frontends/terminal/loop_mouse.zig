@@ -1032,6 +1032,7 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
                 }
 
                 state.mouse_selection.begin(state.activeTabIndex(), t.pane.uuid, t.pane, local.x, local.y);
+                state.mouse_selection.rectangle = ev.raw.mods.alt;
                 state.needs_render = true;
             } else if (forward_to_app) {
                 forwardMouseToPane(t.pane, ev);
