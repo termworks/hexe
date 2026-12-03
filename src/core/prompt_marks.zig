@@ -1,5 +1,6 @@
 const std = @import("std");
 const vt_mod = @import("vt.zig");
+const stretch_mod = @import("stretch.zig");
 const ghostty = @import("ghostty-vt");
 
 pub const Direction = enum { previous, next };
@@ -79,7 +80,42 @@ fn formatSelectionAlloc(
         .html => .styles,
     };
     try fmt.format(&out.writer);
-    return out.toOwnedSlice();
+    const raw = try out.toOwnedSlice();
+    if (emit == .html and vt.stretch.count > 0) {
+        defer allocator.free(raw);
+        return stretch_mod.expandHtml(allocator, raw, &vt.stretch, vt.terminal.cols);
+    }
+    return raw;
+}
+
+pub fn formatScreenHtmlAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    full_scrollback: bool,
+) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    errdefer out.deinit();
+
+    var fmt: ghostty.formatter.TerminalFormatter = .init(&vt.terminal, .{
+        .emit = .html,
+        .trim = full_scrollback,
+    });
+    if (full_scrollback) {
+        fmt.content = .{ .selection = null };
+    } else {
+        const screen = vt.terminal.screens.active;
+        const top = screen.pages.getTopLeft(.viewport);
+        const bottom = screen.pages.getBottomRight(.viewport) orelse top;
+        fmt.content = .{ .selection = ghostty.Selection.init(top, bottom, false) };
+    }
+    fmt.extra = .styles;
+    try fmt.format(&out.writer);
+    const raw = try out.toOwnedSlice();
+    if (vt.stretch.count > 0) {
+        defer allocator.free(raw);
+        return stretch_mod.expandHtml(allocator, raw, &vt.stretch, vt.terminal.cols);
+    }
+    return raw;
 }
 
 fn lastLinesSelection(vt: *vt_mod.VT, n: usize) ?ghostty.Selection {

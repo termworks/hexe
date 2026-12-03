@@ -48,6 +48,9 @@ fn tickDelayMs(state: *const State) u64 {
     if (state.held_escape_deadline_ms != 0) {
         delay = @min(delay, @as(u64, @intCast(@max(state.held_escape_deadline_ms - now_ms, 16))));
     }
+    if (state.html_server.isRunning()) {
+        delay = @min(delay, if (state.html_server.hasActiveConns()) @as(u64, 16) else @as(u64, 50));
+    }
     return delay;
 }
 
@@ -439,6 +442,7 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         // property of the door rather than of what the caller claims.
         state.syncPaneServers();
         serviceApiServers(state);
+        state.html_server.service(state);
 
         const dbg_t2 = core.compat.milliTimestamp();
         hooks.renderIfDue(state, &last_render);

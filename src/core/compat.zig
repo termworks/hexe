@@ -413,11 +413,16 @@ pub fn bindFd(sock: posix.socket_t, addr: *const posix.sockaddr, len: posix.sock
     if (rc != 0) {
         return switch (posix.errno(rc)) {
             .ADDRINUSE => error.AddressInUse,
+            .ADDRNOTAVAIL => error.AddressNotAvailable,
             .ACCES, .PERM => error.AccessDenied,
             .NOENT => error.FileNotFound,
             else => error.Unexpected,
         };
     }
+}
+
+pub fn getsocknameFd(sock: posix.socket_t, addr: *posix.sockaddr, len: *posix.socklen_t) !void {
+    if (c.getsockname(sock, addr, len) != 0) return error.Unexpected;
 }
 
 pub fn listenFd(sock: posix.socket_t, backlog: u31) !void {

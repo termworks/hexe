@@ -795,6 +795,7 @@ pub const Config = struct {
         pane_attention_next,
         pane_attention_list,
         pane_status_clear,
+        pane_serve_html,
         config_reload,
         copy_enter,
         search_enter,
@@ -846,6 +847,7 @@ pub const Config = struct {
         pane_attention_next, // jump to the next pane needing attention
         pane_attention_list, // open picker of panes needing attention
         pane_status_clear, // reset focused pane status/attention to idle
+        pane_serve_html, // serve focused pane or float over HTTP as live HTML
         config_reload, // re-read the Lua config and hot-swap it
         copy_enter, // enter keyboard copy-mode
         search_enter, // enter scrollback text search
@@ -1159,6 +1161,7 @@ fn parseAction(runtime: *LuaRuntime, action_type: []const u8) ?Config.BindAction
     if (std.mem.eql(u8, action_type, "pane.attention_next")) return .pane_attention_next;
     if (std.mem.eql(u8, action_type, "pane.attention_list")) return .pane_attention_list;
     if (std.mem.eql(u8, action_type, "pane.status_clear")) return .pane_status_clear;
+    if (std.mem.eql(u8, action_type, "pane.serve_html")) return .pane_serve_html;
     if (std.mem.eql(u8, action_type, "config.reload")) return .config_reload;
     if (std.mem.eql(u8, action_type, "copy.enter")) return .copy_enter;
     if (std.mem.eql(u8, action_type, "search.enter")) return .search_enter;
@@ -1228,6 +1231,7 @@ fn parseSimpleAction(action: []const u8) ?Config.BindAction {
     if (std.mem.eql(u8, action, "pane.attention_next")) return .pane_attention_next;
     if (std.mem.eql(u8, action, "pane.attention_list")) return .pane_attention_list;
     if (std.mem.eql(u8, action, "pane.status_clear")) return .pane_status_clear;
+    if (std.mem.eql(u8, action, "pane.serve_html")) return .pane_serve_html;
     if (std.mem.eql(u8, action, "config.reload")) return .config_reload;
     if (std.mem.eql(u8, action, "copy.enter")) return .copy_enter;
     if (std.mem.eql(u8, action, "search.enter")) return .search_enter;

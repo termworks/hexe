@@ -25,6 +25,9 @@ pub const PendingAction = enum {
     layout_load_choose, // Choosing replace/detach for selected saved layout
     layout_delete_confirm, // Confirming removal of a saved layout in-mux
     attention_choose, // Choosing a pane needing attention to jump to or clear
+    html_serve_scope, // Choosing focused pane/float vs whole tab to serve
+    html_serve_input, // Entering IP:port for live HTML preview server
+    html_serve_menu, // Controlling an already running HTML preview server
     /// Bare `hexe` startup, level 1: exactly one session rooted at this cwd.
     startup_attach_confirm,
     /// Bare `hexe` startup, level 1: several sessions rooted at this cwd (or all).

@@ -155,6 +155,193 @@ pub fn expandText(allocator: std.mem.Allocator, text: []const u8, state: *const 
     return out.toOwnedSlice(allocator);
 }
 
+fn appendHtmlEscapedCp(allocator: std.mem.Allocator, out: *std.ArrayList(u8), cp: u21) !void {
+    switch (cp) {
+        '&' => try out.appendSlice(allocator, "&amp;"),
+        '<' => try out.appendSlice(allocator, "&lt;"),
+        '>' => try out.appendSlice(allocator, "&gt;"),
+        '"' => try out.appendSlice(allocator, "&quot;"),
+        else => {
+            var buf: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(cp, &buf) catch return;
+            try out.appendSlice(allocator, buf[0..n]);
+        },
+    }
+}
+
+fn parseEntityFillId(entity: []const u8) ?u8 {
+    if (entity.len < 2 or entity[0] != '#') return null;
+    const cp = if (entity[1] == 'x' or entity[1] == 'X')
+        std.fmt.parseInt(u21, entity[2..], 16) catch return null
+    else
+        std.fmt.parseInt(u21, entity[1..], 10) catch return null;
+    return fillId(cp);
+}
+
+fn scanHtmlLine(line: []const u8) struct { content: usize, fills: usize, trim_after: usize } {
+    var content: usize = 0;
+    var trimmed_content: usize = 0;
+    var fills: usize = 0;
+    var trim_after: usize = 0;
+    var i: usize = 0;
+    while (i < line.len) {
+        if (line[i] == '<') {
+            if (std.mem.startsWith(u8, line[i..], "<style")) {
+                if (std.mem.indexOfPos(u8, line, i, "</style>")) |end_style| {
+                    i = end_style + "</style>".len;
+                    continue;
+                }
+            }
+            if (std.mem.indexOfScalarPos(u8, line, i, '>')) |gt| {
+                i = gt + 1;
+                continue;
+            }
+            break;
+        }
+        if (line[i] == '&') {
+            if (std.mem.indexOfScalarPos(u8, line, i, ';')) |semi| {
+                if (semi - i <= 12) {
+                    if (parseEntityFillId(line[i + 1 .. semi]) != null) {
+                        fills += 1;
+                    } else {
+                        content += 1;
+                    }
+                    trimmed_content = content;
+                    trim_after = semi + 1;
+                    i = semi + 1;
+                    continue;
+                }
+            }
+        }
+        const cp_len = std.unicode.utf8ByteSequenceLength(line[i]) catch {
+            content += 1;
+            trimmed_content = content;
+            trim_after = i + 1;
+            i += 1;
+            continue;
+        };
+        if (i + cp_len > line.len) break;
+        const cp = std.unicode.utf8Decode(line[i .. i + cp_len]) catch {
+            content += 1;
+            trimmed_content = content;
+            trim_after = i + 1;
+            i += 1;
+            continue;
+        };
+        if (fillId(cp) != null) {
+            fills += 1;
+            trimmed_content = content;
+            trim_after = i + cp_len;
+        } else {
+            content += 1;
+            if (cp != ' ') {
+                trimmed_content = content;
+                trim_after = i + cp_len;
+            }
+        }
+        i += cp_len;
+    }
+    return .{ .content = trimmed_content, .fills = fills, .trim_after = trim_after };
+}
+
+/// Expand OSC 1332 fill placeholders inside HTML lines without disturbing tags,
+/// `<style>` blocks, or HTML entities.
+pub fn expandHtml(allocator: std.mem.Allocator, html: []const u8, state: *const State, width: usize) ![]u8 {
+    if (state.count == 0) return allocator.dupe(u8, html);
+
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    var lines = std.mem.splitScalar(u8, html, '\n');
+    var first = true;
+    while (lines.next()) |line| {
+        if (!first) try out.append(allocator, '\n');
+        first = false;
+
+        const counts = scanHtmlLine(line);
+        if (counts.fills == 0) {
+            try out.appendSlice(allocator, line);
+            continue;
+        }
+
+        const free = width -| counts.content;
+        var nth: usize = 0;
+        var i: usize = 0;
+        while (i < line.len) {
+            if (line[i] == '<') {
+                if (std.mem.startsWith(u8, line[i..], "<style")) {
+                    if (std.mem.indexOfPos(u8, line, i, "</style>")) |end_style| {
+                        const next_i = end_style + "</style>".len;
+                        try out.appendSlice(allocator, line[i..next_i]);
+                        i = next_i;
+                        continue;
+                    }
+                }
+                if (std.mem.indexOfScalarPos(u8, line, i, '>')) |gt| {
+                    try out.appendSlice(allocator, line[i .. gt + 1]);
+                    i = gt + 1;
+                    continue;
+                }
+                try out.appendSlice(allocator, line[i..]);
+                break;
+            }
+            if (i >= counts.trim_after) {
+                if (line[i] == ' ') {
+                    i += 1;
+                    continue;
+                }
+            }
+            if (line[i] == '&') {
+                if (std.mem.indexOfScalarPos(u8, line, i, ';')) |semi| {
+                    if (semi - i <= 12) {
+                        if (parseEntityFillId(line[i + 1 .. semi])) |id| {
+                            const w = fillWidth(free, counts.fills, nth);
+                            nth += 1;
+                            if (state.pattern(id)) |p| {
+                                for (0..w) |k| {
+                                    try appendHtmlEscapedCp(allocator, &out, p.at(k));
+                                }
+                            }
+                        } else {
+                            try out.appendSlice(allocator, line[i .. semi + 1]);
+                        }
+                        i = semi + 1;
+                        continue;
+                    }
+                }
+            }
+            const cp_len = std.unicode.utf8ByteSequenceLength(line[i]) catch {
+                try out.append(allocator, line[i]);
+                i += 1;
+                continue;
+            };
+            if (i + cp_len > line.len) {
+                try out.appendSlice(allocator, line[i..]);
+                break;
+            }
+            const cp = std.unicode.utf8Decode(line[i .. i + cp_len]) catch {
+                try out.append(allocator, line[i]);
+                i += 1;
+                continue;
+            };
+            const id = fillId(cp) orelse {
+                try out.appendSlice(allocator, line[i .. i + cp_len]);
+                i += cp_len;
+                continue;
+            };
+            const w = fillWidth(free, counts.fills, nth);
+            nth += 1;
+            if (state.pattern(id)) |p| {
+                for (0..w) |k| {
+                    try appendHtmlEscapedCp(allocator, &out, p.at(k));
+                }
+            }
+            i += cp_len;
+        }
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 /// Decode `text` as 1..MAX_PATTERN_CELLS single-cell glyphs.
 fn parsePattern(text: []const u8, out: *Pattern) bool {
     const view = std.unicode.Utf8View.init(text) catch return false;
@@ -272,4 +459,33 @@ test "a pattern repeats from its start" {
     try testing.expectEqual(@as(u21, '-'), p.at(0));
     try testing.expectEqual(@as(u21, '='), p.at(1));
     try testing.expectEqual(@as(u21, '-'), p.at(4));
+}
+
+test "expandHtml expands stretch placeholders while ignoring style blocks and tags" {
+    var s: State = .{ .in_line = true };
+    const dash = s.apply("fill;-").fill;
+
+    var ph_buf: [4]u8 = undefined;
+    const ph_len = try std.unicode.utf8Encode(placeholder(dash), &ph_buf);
+    const html = try std.fmt.allocPrint(
+        testing.allocator,
+        "<style>:root{{--vt-palette-0:#000}}</style><span>---[ ls ]{s}[ 12:00 ]---      </span>   ",
+        .{ph_buf[0..ph_len]},
+    );
+    defer testing.allocator.free(html);
+
+    const expanded = try expandHtml(testing.allocator, html, &s, 26);
+    defer testing.allocator.free(expanded);
+    try testing.expectEqualStrings(
+        "<style>:root{--vt-palette-0:#000}</style><span>---[ ls ]-----[ 12:00 ]---</span>",
+        expanded,
+    );
+
+    const entity_html = "<div>---[ ls ]&#1110016;[ 12:00 ]---</div>\n<div>a&#x10f000;b</div>";
+    const entity_expanded = try expandHtml(testing.allocator, entity_html, &s, 26);
+    defer testing.allocator.free(entity_expanded);
+    try testing.expectEqualStrings(
+        "<div>---[ ls ]-----[ 12:00 ]---</div>\n<div>a------------------------b</div>",
+        entity_expanded,
+    );
 }

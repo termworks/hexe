@@ -573,6 +573,12 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
             }
             return true;
         },
+        .pane_serve_html => {
+            if (focusedPane(state)) |pane| {
+                @import("html_server.zig").openServeMenuOrPrompt(state, pane);
+            }
+            return true;
+        },
         .config_reload => {
             performConfigReload(state);
             return true;
