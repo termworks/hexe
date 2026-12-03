@@ -752,7 +752,7 @@ fn hexe_ui(lstate: ?*LuaState) callconv(.c) c_int {
     setBool(lua, "sync_input", state.sync_input);
     setBool(lua, "popup_blocked", state.popups.isBlocked());
     if (state.html_server.isRunning()) {
-        var url_buf: [64]u8 = undefined;
+        var url_buf: [128]u8 = undefined;
         setStr(lua, "html_server_url", state.html_server.formatUrl(&url_buf));
     } else {
         setStr(lua, "html_server_url", "");
@@ -1148,15 +1148,24 @@ fn hexe_serve_html(lstate: ?*LuaState) callconv(.c) c_int {
         if (focusedPane(state)) |pane| target = .{ .pane = pane.uuid };
     }
 
+    var opts: html_srv.StartOptions = .{};
+    const opt_idx: ?i32 = if (lua.typeOf(3) == .table) 3 else if (lua.typeOf(2) == .table) 2 else if (lua.typeOf(1) == .table) 1 else null;
+    if (opt_idx) |oi| {
+        if (lua.getField(oi, "read_only") == .boolean) opts.read_only = lua.toBoolean(-1);
+        lua.pop(1);
+        if (lua.getField(oi, "no_auth") == .boolean) opts.auth_enabled = !lua.toBoolean(-1);
+        lua.pop(1);
+    }
+
     const tgt = target orelse {
         lua.pushNil();
         return 1;
     };
-    if (!html_srv.startFromInput(state, tgt, addr)) {
+    if (!html_srv.startFromInputWithOptions(state, tgt, addr, opts)) {
         lua.pushNil();
         return 1;
     }
-    var url_buf: [64]u8 = undefined;
+    var url_buf: [128]u8 = undefined;
     const url = state.html_server.formatUrl(&url_buf);
     _ = lua.pushString(url);
     return 1;
@@ -2561,8 +2570,8 @@ const ENTRIES = [_]Entry{
     .{ .name = "notify", .func = hexe_notify, .about = "put a line in front of the user", .needs = .popup },
     .{ .name = "request_clipboard", .func = hexe_request_clipboard, .about = "request host system clipboard via OSC 52", .needs = .screen },
     .{ .name = "drop_files", .func = hexe_drop_files, .about = "drop file paths onto a pane (OSC 72 DnD or paste fallback)", .needs = .typing, .pane_local = true },
-    .{ .name = "serve_html", .func = hexe_serve_html, .about = "serve a pane or float as live HTML over HTTP", .needs = .screen },
-    .{ .name = "stop_html_server", .func = hexe_stop_html_server, .about = "stop the in-mux HTML preview server", .needs = .screen },
+    .{ .name = "serve_html", .func = hexe_serve_html, .about = "serve a pane or float as live HTML over HTTP", .needs = .control },
+    .{ .name = "stop_html_server", .func = hexe_stop_html_server, .about = "stop the in-mux HTML preview server", .needs = .control },
     .{ .name = "draw", .func = hexe_draw, .about = "put something on the screen and leave it there", .needs = .popup },
     .{ .name = "undraw", .func = hexe_undraw, .about = "take a drawing back off the screen", .needs = .popup },
     .{ .name = "send", .func = hexe_send, .about = "write bytes into a pane, uninterpreted", .needs = .typing, .pane_local = true },

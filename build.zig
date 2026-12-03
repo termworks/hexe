@@ -506,6 +506,9 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     html_server_test_module.addImport("core", core_module);
+    if (ghostty_vt_mod) |vt| {
+        html_server_test_module.addImport("ghostty-vt", vt);
+    }
     const html_server_tests = b.addTest(.{ .root_module = html_server_test_module });
     const run_html_server_tests = b.addRunArtifact(html_server_tests);
 
