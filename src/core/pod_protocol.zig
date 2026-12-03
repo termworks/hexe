@@ -1,5 +1,6 @@
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 const ipc = @import("ipc.zig");
 const wire = @import("wire.zig");
 
@@ -23,6 +24,8 @@ pub const FrameType = enum(u8) {
     /// then turns "stop sharing" into a reconnect loop that quietly defeats it.
     /// One byte is enough to tell "give up" from "try again later".
     refused = 6,
+    /// Chunked ghostty.snapshot binary payload sent before `backlog_end`.
+    snapshot = 7,
 };
 
 /// Why the pod refused an observer. The distinction a client actually needs is
@@ -135,7 +138,7 @@ pub const Reader = struct {
                 i += take;
 
                 if (self.header_len == self.header.len) {
-                    self.frame_type = std.meta.intToEnum(FrameType, self.header[0]) catch {
+                    self.frame_type = std.enums.fromInt(FrameType, self.header[0]) orelse {
                         // Unknown frame type: skip its declared payload rather
                         // than desyncing the stream by reparsing the payload
                         // bytes as the next header (the length is already in
@@ -333,8 +336,8 @@ test "writeFrameBounded: wedged peer yields Timeout, not a hang" {
     var fds: [2]posix.fd_t = undefined;
     const rc = std.os.linux.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds);
     try std.testing.expect(rc == 0);
-    defer posix.close(fds[0]);
-    defer posix.close(fds[1]);
+    defer compat.closeFd(fds[0]);
+    defer compat.closeFd(fds[1]);
 
     // Simulate a wedged SES: tiny send buffer, nobody reading the peer end.
     const sndbuf: c_int = 4096;
@@ -345,13 +348,13 @@ test "writeFrameBounded: wedged peer yields Timeout, not a hang" {
     var big: [256 * 1024]u8 = undefined;
     @memset(&big, 'x');
 
-    const started = std.time.milliTimestamp();
+    const started = compat.milliTimestamp();
     // Must fail with Timeout within roughly the budget — never block forever.
     try std.testing.expectError(
         error.Timeout,
         writeFrameBounded(&conn, .output, &big, 100),
     );
-    const elapsed = std.time.milliTimestamp() - started;
+    const elapsed = compat.milliTimestamp() - started;
     try std.testing.expect(elapsed < 5_000);
 }
 

@@ -80,13 +80,13 @@ pub const Defaults = struct {
 };
 
 pub const Palette = struct {
-    entries: [256]RGB = .{RGB{ .r = 0, .g = 0, .b = 0 }} ** 256,
+    entries: [256]RGB = @splat(RGB{ .r = 0, .g = 0, .b = 0 }),
     /// Which entries `set` has actually patched. Decision #4 makes `set` a
     /// patch, so an untouched index must resolve as if the namespace did not
     /// claim it — otherwise enabling a fresh namespace paints its rows black.
     /// A flat [256]bool rather than [256]?RGB keeps the hot path one indexed
     /// load and a branch instead of an optional unwrap.
-    patched: [256]bool = .{false} ** 256,
+    patched: [256]bool = @splat(false),
     /// null = inherit slot 0.
     fg: ?RGB = null,
     bg: ?RGB = null,
@@ -99,8 +99,8 @@ pub const NamespaceTable = struct {
     allocator: std.mem.Allocator,
     /// Lazily allocated: a populated namespace is 256*3 B, and a typical pane
     /// holds a handful.
-    palettes: [MAX_NS]?*Palette = .{null} ** MAX_NS,
-    stack: [STACK_DEPTH]StackEntry = .{StackEntry{}} ** STACK_DEPTH,
+    palettes: [MAX_NS]?*Palette = @splat(null),
+    stack: [STACK_DEPTH]StackEntry = @splat(StackEntry{}),
     stack_len: u8 = 0,
     current: u8 = 0,
     /// Feature flag (PLAN.md §10): when false, `current` is forced to 0 and
@@ -270,11 +270,10 @@ pub const NamespaceTable = struct {
     pub fn serialize(self: *const NamespaceTable, allocator: std.mem.Allocator) ![]u8 {
         var out = std.ArrayList(u8).empty;
         errdefer out.deinit(allocator);
-        var w = out.writer(allocator);
 
-        try w.writeByte(BLOB_VERSION);
+        try out.append(allocator, BLOB_VERSION);
         const count_at = out.items.len;
-        try w.writeByte(0); // namespace count, patched up below
+        try out.append(allocator, 0); // namespace count, patched up below
 
         var written: u8 = 0;
         for (self.palettes, 0..) |maybe, slot| {
@@ -301,16 +300,18 @@ pub const NamespaceTable = struct {
             // The slot IS the identity. Nothing to re-derive on the way back in,
             // so a restored blob cannot land a colour on a different namespace
             // than the one that set it.
-            try w.writeByte(@intCast(slot));
-            try w.writeInt(u16, patched, .big);
+            try out.append(allocator, @intCast(slot));
+            var count_be: [2]u8 = undefined;
+            std.mem.writeInt(u16, &count_be, patched, .big);
+            try out.appendSlice(allocator, &count_be);
             for (palette.patched, 0..) |p, idx| {
                 if (!p) continue;
                 const c = palette.entries[idx];
-                try w.writeAll(&[_]u8{ @intCast(idx), c.r, c.g, c.b });
+                try out.appendSlice(allocator, &[_]u8{ @intCast(idx), c.r, c.g, c.b });
             }
-            try writeOptionalRgb(&w, palette.fg);
-            try writeOptionalRgb(&w, palette.bg);
-            try writeOptionalRgb(&w, palette.cursor);
+            try writeOptionalRgb(&out, allocator, palette.fg);
+            try writeOptionalRgb(&out, allocator, palette.bg);
+            try writeOptionalRgb(&out, allocator, palette.cursor);
             written += 1;
         }
 
@@ -445,11 +446,11 @@ pub const MAX_BLOB_LEN: usize = 56 * 1024;
 
 const OptionalRgb = struct { present: bool, value: RGB };
 
-fn writeOptionalRgb(w: anytype, value: ?RGB) !void {
+fn writeOptionalRgb(out: *std.ArrayList(u8), allocator: std.mem.Allocator, value: ?RGB) !void {
     if (value) |c| {
-        try w.writeAll(&[_]u8{ 1, c.r, c.g, c.b });
+        try out.appendSlice(allocator, &[_]u8{ 1, c.r, c.g, c.b });
     } else {
-        try w.writeAll(&[_]u8{ 0, 0, 0, 0 });
+        try out.appendSlice(allocator, &[_]u8{ 0, 0, 0, 0 });
     }
 }
 

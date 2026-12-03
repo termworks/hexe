@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
+const compat = core.compat;
 const ipc = core.ipc;
 const state = @import("state.zig");
 const server = @import("server.zig");
@@ -203,13 +204,13 @@ pub fn run(args: SesArgs) !void {
         log_file_path orelse "(none)",
     });
     traceLog("env HEXE_INSTANCE={s} HEXE_TEST_ONLY={s}", .{
-        std.posix.getenv("HEXE_INSTANCE") orelse "(none)",
-        std.posix.getenv("HEXE_TEST_ONLY") orelse "(none)",
+        compat.getenv("HEXE_INSTANCE") orelse "(none)",
+        compat.getenv("HEXE_TEST_ONLY") orelse "(none)",
     });
 
     // Now create GPA AFTER fork - this ensures clean allocator state
     // Note: GPA still has issues after fork, so we use page_allocator for most operations
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: std.heap.DebugAllocator(.{}) = .init;
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
@@ -260,20 +261,20 @@ pub fn run(args: SesArgs) !void {
 
 fn daemonize(log_file: ?[]const u8) !void {
     // First fork
-    const pid1 = try posix.fork();
+    const pid1 = try compat.forkProcess();
     if (pid1 != 0) {
         // Parent exits
-        posix.exit(0);
+        compat.exitNow(0);
     }
 
     // Create new session
-    _ = try posix.setsid();
+    _ = try compat.setsid();
 
     // Second fork (prevent reacquiring terminal)
-    const pid2 = try posix.fork();
+    const pid2 = try compat.forkProcess();
     if (pid2 != 0) {
         // First child exits
-        posix.exit(0);
+        compat.exitNow(0);
     }
 
     // We are now the daemon process
@@ -291,27 +292,27 @@ fn daemonize(log_file: ?[]const u8) !void {
     // Redirect stdin/stdout/stderr away from the controlling terminal.
     // If stderr isn't redirected too, some terminals will still keep the PTY
     // alive and can deliver a HUP/teardown in surprising ways.
-    const devnull = try posix.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
-    try posix.dup2(devnull, posix.STDIN_FILENO);
-    try posix.dup2(devnull, posix.STDOUT_FILENO);
+    const devnull = try compat.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+    try compat.dup2(devnull, posix.STDIN_FILENO);
+    try compat.dup2(devnull, posix.STDOUT_FILENO);
 
     if (log_file) |log_path| {
         if (log_path.len > 0) {
-            const logfd = try posix.open(log_path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o644);
-            try posix.dup2(logfd, posix.STDERR_FILENO);
-            if (logfd > 2) posix.close(logfd);
+            const logfd = try compat.open(log_path, .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true }, 0o644);
+            try compat.dup2(logfd, posix.STDERR_FILENO);
+            if (logfd > 2) compat.closeFd(logfd);
         } else {
-            try posix.dup2(devnull, posix.STDERR_FILENO);
+            try compat.dup2(devnull, posix.STDERR_FILENO);
         }
     } else {
         // Default: no noisy logfile. If user wants logs, they pass --logfile.
-        try posix.dup2(devnull, posix.STDERR_FILENO);
+        try compat.dup2(devnull, posix.STDERR_FILENO);
     }
 
-    if (devnull > 2) posix.close(devnull);
+    if (devnull > 2) compat.closeFd(devnull);
 
     // Change to root directory
-    try std.posix.chdir("/");
+    try compat.chdir("/");
 }
 
 var global_server: std.atomic.Value(?*server.Server) = std.atomic.Value(?*server.Server).init(null);
@@ -333,27 +334,27 @@ fn acquireInstanceLock() bool {
     defer alloc.free(lock_path);
 
     // Ensure the runtime dir exists (mirrors ipc.Server socket dir creation).
-    if (std.fs.path.dirname(lock_path)) |dir| std.fs.cwd().makePath(dir) catch {};
+    if (std.fs.path.dirname(lock_path)) |dir| compat.makePath(dir) catch {};
 
     // CLOEXEC is load-bearing: a flock is owned by the open file DESCRIPTION,
     // which fork+exec'd children share. Without it every spawned pod inherits
     // the lock fd, so after a daemon crash the pods keep the instance lock
     // held and no replacement daemon can ever start (silent exit here) until
     // every pod dies — "hexe won't start" after any crash with live panes.
-    const fd = posix.open(lock_path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600) catch |err| {
+    const fd = compat.open(lock_path, .{ .ACCMODE = .RDWR, .CREAT = true, .CLOEXEC = true }, 0o600) catch |err| {
         debugLog("acquireInstanceLock: open '{s}' failed: {s} (allowing start)", .{ lock_path, @errorName(err) });
         return true;
     };
 
-    posix.flock(fd, posix.LOCK.EX | posix.LOCK.NB) catch |err| switch (err) {
+    compat.flockFd(fd, posix.LOCK.EX | posix.LOCK.NB) catch |err| switch (err) {
         error.WouldBlock => {
             // Another live daemon owns the instance.
-            posix.close(fd);
+            compat.closeFd(fd);
             return false;
         },
         else => {
             debugLog("acquireInstanceLock: flock failed: {s} (allowing start)", .{@errorName(err)});
-            posix.close(fd);
+            compat.closeFd(fd);
             return true;
         },
     };
@@ -371,8 +372,8 @@ fn acquireInstanceLock() bool {
 fn writeLockPid(fd: posix.fd_t) void {
     var buf: [16]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, "{d}\n", .{std.os.linux.getpid()}) catch return;
-    posix.ftruncate(fd, 0) catch return;
-    _ = posix.pwrite(fd, text, 0) catch return;
+    compat.ftruncate(fd, 0) catch return;
+    _ = compat.pwriteFd(fd, text, 0) catch return;
 }
 
 fn setupSignalHandlers(srv: *server.Server) void {
@@ -397,14 +398,14 @@ fn setupSignalHandlers(srv: *server.Server) void {
     _ = std.os.linux.sigaction(posix.SIG.INT, &sigterm_action, null);
 }
 
-fn signalHandler(sig: c_int) callconv(.c) void {
+fn signalHandler(sig: std.os.linux.SIG) callconv(.c) void {
     // Write directly to stderr (fd=2) since debugLog may not be safe in signal context
     const msg = switch (sig) {
-        std.posix.SIG.TERM => "ses: received SIGTERM, stopping\n",
-        std.posix.SIG.INT => "ses: received SIGINT, stopping\n",
+        .TERM => "ses: received SIGTERM, stopping\n",
+        .INT => "ses: received SIGINT, stopping\n",
         else => "ses: received unknown signal, stopping\n",
     };
-    _ = std.posix.write(std.posix.STDERR_FILENO, msg) catch 0;
+    _ = compat.writeFd(posix.STDERR_FILENO, msg) catch 0;
     if (global_server.load(.acquire)) |srv| {
         srv.stop();
     }

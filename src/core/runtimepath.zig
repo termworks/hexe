@@ -32,6 +32,7 @@
 
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 
 /// The subdirectory whose files are run, and the one that is only required.
 pub const RUN_DIR = "plugin";
@@ -55,18 +56,18 @@ pub fn deinitRoots(allocator: std.mem.Allocator, list: []Root) void {
 }
 
 fn configHome(allocator: std.mem.Allocator) ![]u8 {
-    if (posix.getenv("XDG_CONFIG_HOME")) |xdg| {
+    if (compat.getenv("XDG_CONFIG_HOME")) |xdg| {
         if (xdg.len > 0) return std.fmt.allocPrint(allocator, "{s}/hexe", .{xdg});
     }
-    const home = posix.getenv("HOME") orelse return error.NoHome;
+    const home = compat.getenv("HOME") orelse return error.NoHome;
     return std.fmt.allocPrint(allocator, "{s}/.config/hexe", .{home});
 }
 
 fn dataHome(allocator: std.mem.Allocator) ![]u8 {
-    if (posix.getenv("XDG_DATA_HOME")) |xdg| {
+    if (compat.getenv("XDG_DATA_HOME")) |xdg| {
         if (xdg.len > 0) return std.fmt.allocPrint(allocator, "{s}/hexe", .{xdg});
     }
-    const home = posix.getenv("HOME") orelse return error.NoHome;
+    const home = compat.getenv("HOME") orelse return error.NoHome;
     return std.fmt.allocPrint(allocator, "{s}/.local/share/hexe", .{home});
 }
 
@@ -165,18 +166,18 @@ fn lessThan(_: void, a: []u8, b: []u8) bool {
 /// file, or a whole directory -- into a root is how people develop one, and a
 /// walk that skipped links would work everywhere except on the machine the
 /// plugin is being written on.
-fn sortedEntries(allocator: std.mem.Allocator, path: []const u8, kind: std.fs.Dir.Entry.Kind) ![][]u8 {
-    var dir = try std.fs.cwd().openDir(path, .{ .iterate = true });
-    defer dir.close();
+fn sortedEntries(allocator: std.mem.Allocator, path: []const u8, kind: std.Io.File.Kind) ![][]u8 {
+    var dir = try compat.openDir(path, .{ .iterate = true });
+    defer dir.close(compat.io());
 
     var out: std.ArrayList([]u8) = .empty;
     errdefer freeNames(allocator, out.toOwnedSlice(allocator) catch &.{});
 
     var it = dir.iterate();
-    while (it.next() catch null) |entry| {
+    while (it.next(compat.io()) catch null) |entry| {
         if (entry.name.len > 0 and entry.name[0] == '.') continue;
         const actual = if (entry.kind == .sym_link)
-            (if (dir.statFile(entry.name)) |st| st.kind else |_| continue)
+            (if (dir.statFile(compat.io(), entry.name, .{})) |st| st.kind else |_| continue)
         else
             entry.kind;
         if (actual != kind) continue;
@@ -311,13 +312,13 @@ test "plugin files come out sorted, and a subdirectory follows its parent" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("plugin/sub");
-    try tmp.dir.writeFile(.{ .sub_path = "plugin/b.lua", .data = "" });
-    try tmp.dir.writeFile(.{ .sub_path = "plugin/a.lua", .data = "" });
-    try tmp.dir.writeFile(.{ .sub_path = "plugin/skip.txt", .data = "" });
-    try tmp.dir.writeFile(.{ .sub_path = "plugin/sub/c.lua", .data = "" });
+    try tmp.dir.createDirPath(compat.io(), "plugin/sub");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "plugin/b.lua", .data = "" });
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "plugin/a.lua", .data = "" });
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "plugin/skip.txt", .data = "" });
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "plugin/sub/c.lua", .data = "" });
 
-    const base = try tmp.dir.realpathAlloc(allocator, ".");
+    const base = try tmp.dir.realPathFileAlloc(compat.io(), ".", allocator);
     defer allocator.free(base);
 
     const list = [_]Root{.{ .path = @constCast(base) }};
@@ -335,16 +336,16 @@ test "a symlinked plugin is walked like a real one" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.makePath("elsewhere");
-    try tmp.dir.makePath("root/plugin");
-    try tmp.dir.writeFile(.{ .sub_path = "elsewhere/dev.lua", .data = "" });
+    try tmp.dir.createDirPath(compat.io(), "elsewhere");
+    try tmp.dir.createDirPath(compat.io(), "root/plugin");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "elsewhere/dev.lua", .data = "" });
 
-    const base = try tmp.dir.realpathAlloc(allocator, ".");
+    const base = try tmp.dir.realPathFileAlloc(compat.io(), ".", allocator);
     defer allocator.free(base);
     const target = try std.fmt.allocPrint(allocator, "{s}/elsewhere/dev.lua", .{base});
     defer allocator.free(target);
     // Developing a plugin means linking it in rather than copying it each save.
-    tmp.dir.symLink(target, "root/plugin/dev.lua", .{}) catch return;
+    tmp.dir.symLink(compat.io(), target, "root/plugin/dev.lua", .{}) catch return;
 
     const root = try std.fmt.allocPrint(allocator, "{s}/root", .{base});
     defer allocator.free(root);

@@ -1,6 +1,7 @@
 // Core - built entirely on ghostty-vt
 const std = @import("std");
 pub const build_options = @import("build_options");
+pub const compat = @import("compat.zig");
 const logging_mod = @import("logging.zig");
 
 pub const std_options: std.Options = .{

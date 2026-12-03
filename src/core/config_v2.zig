@@ -166,7 +166,7 @@ test "LuaShapeSummary reads hexe.setup return shape" {
         "  ses = { layouts = { hexe.layout('unit', { tabs = { hexe.tab('main', { root = hexe.pane() }) } }) } },\n" ++
         "})\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 1 });
@@ -324,7 +324,7 @@ test "validateLoaded rejects status.zones that is not a table" {
     defer runtime.deinit();
 
     const code = "return { status = { zones = 'left' } }\n";
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 1 });
@@ -340,7 +340,7 @@ test "validateLoaded rejects a mistyped status field" {
     defer runtime.deinit();
 
     const code = "return { status = { view = 42 } }\n";
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 1 });
@@ -357,7 +357,7 @@ test "validateLoaded rejects an out-of-range refresh" {
     defer runtime.deinit();
 
     const code = "return { status = { refresh_ms = 5 } }\n";
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 1 });
@@ -375,7 +375,7 @@ test "validateLoaded accepts a real config" {
     const code =
         "return { status = { enabled = true, view = 'status', refresh_ms = 250 },\n" ++
         "         mux = {}, ses = {}, keys = {} }\n";
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 1 });

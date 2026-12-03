@@ -35,7 +35,7 @@ fn adoptPaneWithRetry(self: anytype, uuid: [32]u8) !core.FrontendRuntime.PaneAtt
             }
             if (attempt >= 3) return err;
             terminal_main.debugLogUuid(&uuid, "adoptPaneWithRetry: attempt {d} failed: {s}; retrying", .{ attempt, @errorName(err) });
-            std.Thread.sleep(50 * std.time.ns_per_ms);
+            core.compat.sleepNs(50 * std.time.ns_per_ms);
             continue;
         };
     }
@@ -879,7 +879,7 @@ pub fn reattachSessionDetailed(self: anytype, session_id_prefix: []const u8) Rea
     defer self.runtime.endReattach();
 
     // Track reattach start time for timeout detection
-    const reattach_start = std.time.milliTimestamp();
+    const reattach_start = core.compat.milliTimestamp();
 
     if (!self.runtime.isConnected()) {
         terminal_main.debugLog("reattachSession: runtime not connected, aborting", .{});
@@ -898,7 +898,7 @@ pub fn reattachSessionDetailed(self: anytype, session_id_prefix: []const u8) Rea
             if (e == error.SessionBusy and busy_attempts < 8) {
                 busy_attempts += 1;
                 terminal_main.debugLog("reattachSession: session busy, retry {d}", .{busy_attempts});
-                std.Thread.sleep(400 * std.time.ns_per_ms);
+                core.compat.sleepNs(400 * std.time.ns_per_ms);
                 continue;
             }
             if (e == error.SessionAmbiguous) return .ambiguous;
@@ -922,7 +922,7 @@ pub fn reattachSessionDetailed(self: anytype, session_id_prefix: []const u8) Rea
 
     // Check timeout after JSON parsing
     {
-        const elapsed = std.time.milliTimestamp() - reattach_start;
+        const elapsed = core.compat.milliTimestamp() - reattach_start;
         if (elapsed > 30000) {
             terminal_main.debugLog("reattachSession: timeout after JSON parse ({d}ms > 30s), aborting", .{elapsed});
             self.notifications.showFor("Reattach timeout: JSON parsing took too long", 5000);
@@ -999,7 +999,7 @@ pub fn reattachSessionDetailed(self: anytype, session_id_prefix: []const u8) Rea
 
     // Check timeout after pane adoption
     {
-        const elapsed = std.time.milliTimestamp() - reattach_start;
+        const elapsed = core.compat.milliTimestamp() - reattach_start;
         if (elapsed > 30000) {
             terminal_main.debugLog("reattachSession: timeout after pane adoption ({d}ms > 30s), aborting", .{elapsed});
             self.notifications.showFor("Reattach timeout: pane adoption took too long", 5000);
@@ -1219,7 +1219,7 @@ pub fn reattachSessionDetailed(self: anytype, session_id_prefix: []const u8) Rea
 
     // Check timeout after layout restoration
     {
-        const elapsed = std.time.milliTimestamp() - reattach_start;
+        const elapsed = core.compat.milliTimestamp() - reattach_start;
         if (elapsed > 30000) {
             terminal_main.debugLog("reattachSession: timeout after layout restore ({d}ms > 30s), continuing to finalize restored session", .{elapsed});
             self.notifications.showFor("Reattach slow: finalizing restored session", 5000);
@@ -1269,7 +1269,7 @@ pub fn reattachSessionDetailed(self: anytype, session_id_prefix: []const u8) Rea
 
     // Final timeout check after backlog replay
     {
-        const elapsed = std.time.milliTimestamp() - reattach_start;
+        const elapsed = core.compat.milliTimestamp() - reattach_start;
         terminal_main.debugLog("reattachSession: total elapsed time: {d}ms", .{elapsed});
         if (elapsed > 30000) {
             terminal_main.debugLog("reattachSession: timeout after backlog replay ({d}ms > 30s), aborting", .{elapsed});

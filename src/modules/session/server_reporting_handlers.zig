@@ -133,8 +133,8 @@ pub fn handleBinaryPaneInfo(self: *Server, fd: posix.fd_t, uuid: [32]u8) void {
         .created_at = pane.created_at,
         .sticky_key = pane.sticky_key orelse 0,
         .has_sticky_key = @intFromBool(pane.sticky_key != null),
-        .created_from = .{0} ** 32,
-        .focused_from = .{0} ** 32,
+        .created_from = @splat(0),
+        .focused_from = @splat(0),
         .has_created_from = 0,
         .has_focused_from = 0,
         .name_len = 0,
@@ -292,7 +292,7 @@ pub fn handleBinaryStatus(self: *Server, fd: posix.fd_t, full_mode: bool) void {
     for (self.ses_state.store.clients.items) |client| {
         var sc: wire.StatusClient = .{
             .id = @intCast(client.id),
-            .session_id = .{0} ** 32,
+            .session_id = @splat(0),
             .has_session_id = 0,
             .name_len = 0,
             .pane_count = @intCast(client.pane_uuids.items.len),

@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("compat.zig");
 
 /// Convert 16 binary bytes to 32 hex characters.
 pub fn binToHex(uuid_bin: [16]u8) [32]u8 {
@@ -35,7 +36,7 @@ pub fn hexVal(c: u8) ?u4 {
 /// Generate a new random UUID (16 bytes).
 pub fn generate() [16]u8 {
     var uuid: [16]u8 = undefined;
-    std.crypto.random.bytes(&uuid);
+    compat.randomBytes(&uuid);
     return uuid;
 }
 
@@ -50,8 +51,8 @@ pub fn eql(a: [32]u8, b: [32]u8) bool {
 }
 
 /// Zero UUID constant for comparison.
-pub const zero: [32]u8 = .{0} ** 32;
-pub const zero_bin: [16]u8 = .{0} ** 16;
+pub const zero: [32]u8 = @splat(0);
+pub const zero_bin: [16]u8 = @splat(0);
 
 test "binToHex roundtrip" {
     const bin = [16]u8{ 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef };

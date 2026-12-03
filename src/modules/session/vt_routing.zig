@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
+const compat = core.compat;
 const wire = core.wire;
 const ses = @import("main.zig");
 const polling_mod = @import("polling.zig");
@@ -40,28 +41,28 @@ pub fn connectPodVt(
 
     core.ipc.setNonBlocking(fd) catch |err| {
         core.logging.logError("ses", "failed to set POD VT fd nonblocking", err);
-        posix.close(fd);
+        compat.closeFd(fd);
         return false;
     };
 
     wire.sendHandshake(fd, wire.POD_HANDSHAKE_SES_VT) catch {
-        posix.close(fd);
+        compat.closeFd(fd);
         return false;
     };
 
     const ack_hdr = wire.readControlHeaderTimeout(fd, POD_VT_ACK_TIMEOUT_MS) catch {
-        posix.close(fd);
+        compat.closeFd(fd);
         return false;
     };
     const ack_type: wire.MsgType = @enumFromInt(ack_hdr.msg_type);
     if (ack_type != .ok) {
         ses.debugLog("connectPodVt: unexpected ack {x}, closing", .{ack_hdr.msg_type});
-        posix.close(fd);
+        compat.closeFd(fd);
         return false;
     }
 
     const pane = store.panes.getPtr(uuid) orelse {
-        posix.close(fd);
+        compat.closeFd(fd);
         return false;
     };
     if (pane.pod_vt_fd) |old_fd| {
@@ -71,21 +72,21 @@ pub fn connectPodVt(
             core.logging.logError("ses", "failed to queue old POD VT fd removal", err);
         };
         store.noteClosedFd(old_fd);
-        posix.close(old_fd);
+        compat.closeFd(old_fd);
     }
     pane.pod_vt_fd = fd;
 
     store.pane_id_to_pod_vt.put(pane_id, fd) catch |err| {
         core.logging.logError("ses", "failed to route pane id to POD VT fd", err);
         pane.pod_vt_fd = null;
-        posix.close(fd);
+        compat.closeFd(fd);
         return false;
     };
     store.pod_vt_to_pane_id.put(fd, pane_id) catch |err| {
         core.logging.logError("ses", "failed to route POD VT fd to pane id", err);
         _ = store.pane_id_to_pod_vt.remove(pane_id);
         pane.pod_vt_fd = null;
-        posix.close(fd);
+        compat.closeFd(fd);
         return false;
     };
     // Best-effort fast-path index for pod→mux output routing; lookups
@@ -99,7 +100,7 @@ pub fn connectPodVt(
         _ = store.pane_id_to_pod_vt.remove(pane_id);
         _ = store.pod_vt_to_pane_id.remove(fd);
         pane.pod_vt_fd = null;
-        posix.close(fd);
+        compat.closeFd(fd);
         return false;
     };
 

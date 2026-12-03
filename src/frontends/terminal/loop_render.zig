@@ -20,6 +20,7 @@ const vt_bridge = @import("vt_bridge.zig");
 const region_render = @import("region_render.zig");
 const decor = @import("decor.zig");
 const float_util = @import("float_util.zig");
+const loop_mouse = @import("loop_mouse.zig");
 const sanitizeLabelUtf8 = @import("text_width.zig").sanitizeLabelUtf8;
 const Pane = @import("pane.zig").Pane;
 
@@ -138,20 +139,68 @@ fn spritePositionName(pos: anytype) []const u8 {
 /// over panes, over chrome, over the bar. A drawing that has timed out is
 /// dropped here rather than on a timer: one nobody is drawing does not need
 /// collecting on schedule.
-fn drawDrawings(state: *State, renderer: *Renderer, stdout: std.fs.File) void {
+fn drawDrawings(state: *State, renderer: *Renderer, stdout: std.Io.File) void {
     if (state.drawings.count() == 0) return;
-    const cache = region_render.active orelse return;
-    state.drawings.sweep(std.time.milliTimestamp());
+    state.drawings.sweep(core.compat.milliTimestamp());
 
     var it = state.drawings.iterator();
     while (it.next()) |d| {
-        if (d.width == 0 or d.height == 0 or d.content.len == 0) continue;
+        if (d.width == 0 or d.height == 0) continue;
         const at = d.origin(state.term_width, state.term_height, state.status_height);
+
+        if (d.image_path != null or d.image_b64 != null) {
+            if (!renderer.vx.caps.kitty_graphics) continue;
+            const vfmt: vaxis.Image.TransmitFormat = switch (d.image_format) {
+                .png => .png,
+                .rgb => .rgb,
+                .rgba => .rgba,
+            };
+            const img_id = d.vaxis_image_id orelse blk: {
+                var tty_buf: [4096]u8 = undefined;
+                var writer = stdout.writerStreaming(core.compat.io(), &tty_buf);
+                const uploaded = if (d.image_path) |path|
+                    renderer.vx.transmitLocalImagePath(
+                        renderer.frame_arena.allocator(),
+                        &writer.interface,
+                        path,
+                        d.image_px_w,
+                        d.image_px_h,
+                        .file,
+                        vfmt,
+                    )
+                else
+                    renderer.vx.transmitPreEncodedImage(
+                        &writer.interface,
+                        d.image_b64.?,
+                        d.image_px_w,
+                        d.image_px_h,
+                        vfmt,
+                    );
+                const img = uploaded catch |err| {
+                    core.logging.logError("terminal", "failed to transmit direct drawing image", err);
+                    continue;
+                };
+                d.vaxis_image_id = img.id;
+                break :blk img.id;
+            };
+            const win = renderer.vx.window().child(.{
+                .x_off = @intCast(at.x),
+                .y_off = @intCast(at.y),
+                .width = d.width,
+                .height = d.height,
+            });
+            const vimg: vaxis.Image = .{ .id = img_id, .width = d.image_px_w, .height = d.image_px_h };
+            vimg.draw(win, .{ .scale = .fit }) catch {};
+            continue;
+        }
+
+        if (d.content.len == 0) continue;
+        const cache = region_render.active orelse continue;
         _ = region_render.drawSurface(renderer, cache, d.name, d.content, at.x, at.y, d.width, d.height, stdout);
     }
 }
 
-fn drawPaneSprite(state: *State, renderer: *Renderer, pane: *Pane, stdout: std.fs.File) void {
+fn drawPaneSprite(state: *State, renderer: *Renderer, pane: *Pane, stdout: std.Io.File) void {
     const cache = region_render.active orelse return;
     const name = pane.pokemon_state.sprite_name orelse state.paneName(pane.uuid) orelse return;
     region_render.drawPaneSprite(
@@ -178,7 +227,7 @@ fn drawPaneRenderState(
     y: u16,
     width: u16,
     height: u16,
-    stdout: std.fs.File,
+    stdout: std.Io.File,
     occluders: []const vt_bridge.Rect,
 ) void {
     const root = renderer.vx.window();
@@ -318,7 +367,7 @@ fn applyCursorColor(state: *State, want: ?core.palette.RGB) void {
             return;
         } else "\x1b]112\x07";
 
-    std.fs.File.stdout().writeAll(seq) catch |err| {
+    core.compat.stdoutWriteAll(seq) catch |err| {
         core.logging.logError("terminal", "failed to set cursor colour", err);
         return;
     };
@@ -326,7 +375,7 @@ fn applyCursorColor(state: *State, want: ?core.palette.RGB) void {
     if (want != null) state.cursor_color_set = true;
 }
 
-pub fn renderTo(state: *State, stdout: std.fs.File) !void {
+pub fn renderTo(state: *State, stdout: std.Io.File) !void {
     const renderer = &state.renderer;
 
     // Begin a new frame.
@@ -423,7 +472,7 @@ pub fn renderTo(state: *State, stdout: std.fs.File) !void {
         if (state.currentLayout().getFocusedPane()) |fp| {
             // All on-screen matches get a yellow tint; the current one is drawn
             // last with reverse-video so it stands out.
-            for (state.search_mode.visible[0..state.search_mode.visible_count]) |m| {
+            for (state.search_mode.visible.items) |m| {
                 highlightSearchMatch(renderer, fp, m, false);
             }
             if (state.search_mode.currentMatchViewport(fp)) |m| {
@@ -634,9 +683,15 @@ pub fn renderTo(state: *State, stdout: std.fs.File) !void {
         cursor.y = pos.y;
         cursor.style = pane.getCursorStyle();
         cursor.visible = pane.isCursorVisible();
-        cursor_palette = pane.vt.ns_table.cursorFor(pane.vt.cursorNamespace());
+        cursor_palette = pane.vt.ns_table.cursorFor(pane.vt.cursorNamespace()) orelse blk: {
+            const osc12 = pane.vt.terminal.colors.cursor.get() orelse break :blk null;
+            break :blk .{ .r = osc12.r, .g = osc12.g, .b = osc12.b };
+        };
+        syncOuterCwd(state, stdout, pane);
     }
     applyCursorColor(state, cursor_palette);
+    syncSecondaryCursors(state, renderer, cursor_pane);
+    loop_mouse.syncHoveredMouseShape(state);
 
     // Explicit one-shot cursor restore (position + style + visibility) captured
     // before opening a transient CLI float.
@@ -687,5 +742,75 @@ pub fn renderTo(state: *State, stdout: std.fs.File) !void {
         _ = renderer.frame_arena.reset(.retain_capacity);
         state.force_full_render = true;
         state.needs_render = true;
+    }
+}
+
+fn extractAbsPath(raw: []const u8) ?[]const u8 {
+    if (raw.len == 0) return null;
+    if (raw[0] == '/') return raw;
+    if (std.mem.startsWith(u8, raw, "file://")) {
+        const after_scheme = raw[7..];
+        const slash = std.mem.indexOfScalar(u8, after_scheme, '/') orelse return null;
+        return after_scheme[slash..];
+    }
+    return null;
+}
+
+fn syncOuterCwd(state: *State, stdout: std.Io.File, pane: *Pane) void {
+    const raw = blk: {
+        if (pane.vt.getPwd()) |vt_pwd| {
+            if (vt_pwd.len > 0) break :blk vt_pwd;
+        }
+        break :blk state.paneRealCwd(pane) orelse return;
+    };
+    const path = extractAbsPath(raw) orelse return;
+    if (path.len > state.outer_cwd.len) return;
+    if (state.outer_cwd_len == path.len and std.mem.eql(u8, state.outer_cwd[0..state.outer_cwd_len], path)) return;
+
+    const hostname = core.compat.getenv("HOSTNAME") orelse "localhost";
+    const uri: std.Uri = .{
+        .scheme = "file",
+        .host = .{ .raw = hostname },
+        .path = .{ .raw = path },
+    };
+    var buf: [512]u8 = undefined;
+    var writer = stdout.writerStreaming(core.compat.io(), &buf);
+    writer.interface.print("\x1b]7;{f}\x1b\\", .{uri.fmt(.{ .scheme = true, .authority = true, .path = true })}) catch return;
+    writer.interface.flush() catch return;
+    @memcpy(state.outer_cwd[0..path.len], path);
+    state.outer_cwd_len = path.len;
+}
+
+fn pointOccludedByFloats(state: *State, x: u16, y: u16) bool {
+    const active_tab = state.activeTabIndex();
+    for (state.view.float_views.items) |fp| {
+        if (!float_util.isFloatRenderableOnTab(state, fp, active_tab)) continue;
+        const bx = state.paneBorderX(fp);
+        const by = state.paneBorderY(fp);
+        const bw = state.paneBorderW(fp);
+        const bh = state.paneBorderH(fp);
+        if (x >= bx and x < bx + bw and y >= by and y < by + bh) return true;
+    }
+    return false;
+}
+
+fn syncSecondaryCursors(state: *State, renderer: *Renderer, primary_pane: ?*Pane) void {
+    if (!renderer.vx.caps.multi_cursor) return;
+    renderer.vx.resetAllTerminalSecondaryCursors(state.allocator) catch return;
+    const active_tab = state.activeTabIndex();
+    if (state.popups.getActivePopup() != null or
+        (active_tab < state.view.tab_views.items.len and state.view.tab_views.items[active_tab].popups.getActivePopup() != null)) return;
+
+    var it = state.currentLayout().splitIterator();
+    while (it.next()) |pane_ptr| {
+        const pane = pane_ptr.*;
+        if (primary_pane != null and pane == primary_pane.?) continue;
+        if (!pane.isCursorVisible()) continue;
+        const pos = pane.getCursorPos();
+        const cx = stretchedCursorX(pane, pos.x, pos.y);
+        const cy = pos.y;
+        if (cx >= state.term_width or cy >= state.term_height) continue;
+        if (pointOccludedByFloats(state, cx, cy)) continue;
+        renderer.vx.addTerminalSecondaryCursor(state.allocator, cy, cx) catch break;
     }
 }

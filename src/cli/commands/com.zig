@@ -96,7 +96,7 @@ fn sessionStateBaseRoot(allocator: std.mem.Allocator, session_state: []const u8)
 /// matched by string.
 fn resolveDirFilter(allocator: std.mem.Allocator, arg: []const u8) ?[]u8 {
     if (arg.len == 0) return null;
-    if (std.fs.cwd().realpathAlloc(allocator, arg)) |abs| {
+    if (std.Io.Dir.cwd().realPathFileAlloc(core.compat.io(), arg, allocator)) |abs| {
         return abs;
     } else |_| {
         return allocator.dupe(u8, arg) catch null;
@@ -110,7 +110,7 @@ fn resolveDirFilter(allocator: std.mem.Allocator, arg: []const u8) ?[]u8 {
 fn dirFilterMatches(allocator: std.mem.Allocator, filter_abs: []const u8, base_root: []const u8) bool {
     if (base_root.len == 0) return false;
     if (std.mem.eql(u8, filter_abs, base_root)) return true;
-    if (std.fs.cwd().realpathAlloc(allocator, base_root)) |abs| {
+    if (std.Io.Dir.cwd().realPathFileAlloc(core.compat.io(), base_root, allocator)) |abs| {
         defer allocator.free(abs);
         return std.mem.eql(u8, filter_abs, abs);
     } else |_| {
@@ -128,7 +128,7 @@ pub fn runList(allocator: std.mem.Allocator, details: bool, json_output: bool, d
     defer if (filter_abs) |f| allocator.free(f);
 
     const fd = connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     // Always request full mode when listing for humans too, so attached and
     // detached sessions both show their root directory consistently.
@@ -175,13 +175,16 @@ pub fn runList(allocator: std.mem.Allocator, details: bool, json_output: bool, d
         return;
     }
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = core.cli_ui.Palette.forStdout();
-    const is_tty = posix.isatty(posix.STDOUT_FILENO);
+    const is_tty = core.compat.isatty(posix.STDOUT_FILENO);
     const filtering = filter_abs != null;
 
     // Header: profile + optional directory filter
-    const inst = posix.getenv("HEXE_INSTANCE");
+    const inst = core.compat.getenv("HEXE_INSTANCE");
     const inst_name: []const u8 = if (inst) |n| (if (n.len > 0) n else "default") else "default";
     try out.print("{s}Profile:{s} {s}{s}{s}", .{ p.dim, p.reset, p.bold, inst_name, p.reset });
     if (filter_abs) |f| {
@@ -421,11 +424,14 @@ pub fn runSessionLayoutList(allocator: std.mem.Allocator, json_output: bool) !vo
         }
     }.lessThan);
 
-    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const cwd = std.posix.getcwd(&cwd_buf) catch "";
+    var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd = core.compat.getcwd(&cwd_buf) catch "";
 
     if (json_output) {
-        const stdout = std.fs.File.stdout();
+        var out_buf: [4096]u8 = undefined;
+        var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+        const stdout = &out_w.interface;
+        defer stdout.flush() catch {};
         try stdout.writeAll("[");
         for (registry.entries, 0..) |entry, i| {
             if (i > 0) try stdout.writeAll(",");
@@ -463,7 +469,10 @@ pub fn runSessionLayoutList(allocator: std.mem.Allocator, json_output: bool) !vo
         return;
     }
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = core.cli_ui.Palette.forStdout();
 
     if (registry.entries.len == 0) {
@@ -507,7 +516,10 @@ pub fn runSessionLayoutDelete(allocator: std.mem.Allocator, name: []const u8) !v
         cli_ui.printErr("saved layout '{s}' not found", .{name});
         std.process.exit(1);
     }
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = core.cli_ui.Palette.forStdout();
     try out.print("{s}✓{s} Removed saved layout: {s}{s}{s}\n", .{ p.success, p.reset, p.bold, name, p.reset });
 }
@@ -521,7 +533,7 @@ pub fn runInfo(allocator: std.mem.Allocator, target: shared.PaneTarget) !void {
 
     // Query SES for pane info via binary protocol
     const fd = connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     var pu: wire.PaneUuid = undefined;
     pu.uuid = target_uuid;
@@ -629,9 +641,12 @@ pub fn runInfo(allocator: std.mem.Allocator, target: shared.PaneTarget) !void {
     // The report goes to stdout: `hexe terminal info | grep Name` is a
     // reasonable thing to do, and the errors above are on stderr because
     // they are not the answer.
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = cli_ui.Palette.forStdout();
-    const is_tty = posix.isatty(posix.STDOUT_FILENO);
+    const is_tty = core.compat.isatty(posix.STDOUT_FILENO);
 
     try out.print("{s}Pane Info:{s}\n", .{ p.bold, p.reset });
     try out.print("  {s}UUID:{s} {s}{s}{s}\n", .{ p.dim, p.reset, p.muted, &target_uuid, p.reset });
@@ -701,7 +716,6 @@ pub fn runInfo(allocator: std.mem.Allocator, target: shared.PaneTarget) !void {
 
 pub fn runNotify(allocator: std.mem.Allocator, target: shared.PaneTarget, broadcast: bool, message: []const u8) !void {
     const wire = core.wire;
-    const posix = std.posix;
 
     if (message.len == 0) {
         // A bare `return` exits 0, so a script could not tell that the notify
@@ -719,7 +733,7 @@ pub fn runNotify(allocator: std.mem.Allocator, target: shared.PaneTarget, broadc
     }
 
     const fd = connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     if (has_target) {
         const tn = wire.TargetedNotify{
@@ -777,7 +791,7 @@ pub fn resolvePaneTarget(
             const hit = askSesToResolve(allocator, target.session, target.pane, false) catch |err| return err;
             resolved_buf = hit.uuid;
             break :blk resolved_buf[0..];
-        } else std.posix.getenv("HEXE_PANE_UUID") orelse {
+        } else core.compat.getenv("HEXE_PANE_UUID") orelse {
             cli_ui.printErr("--chip addresses this float's family, so it needs a pane", .{});
             cli_ui.printErrHint("Run it inside a float, or name the family with --uuid or --pane.", .{});
             return shared.ResolveError.NoTarget;
@@ -816,7 +830,7 @@ pub fn resolvePaneTarget(
     }
 
     // Inside a pane, the pane itself is the default target.
-    const env_uuid = std.posix.getenv("HEXE_PANE_UUID") orelse return shared.ResolveError.NoTarget;
+    const env_uuid = core.compat.getenv("HEXE_PANE_UUID") orelse return shared.ResolveError.NoTarget;
     const u = parseUuid32Hex(env_uuid) orelse return shared.ResolveError.NoTarget;
     return .{ .uuid = u, .attached = true };
 }
@@ -828,10 +842,9 @@ fn askSesToResolve(
     pane_is_uuid: bool,
 ) shared.ResolveError!shared.ResolvedPane {
     const wire = core.wire;
-    const posix = std.posix;
 
     const fd = connectSesCliChannel(allocator) orelse return shared.ResolveError.Unreachable;
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     const req = wire.ResolvePaneTarget{
         .session_len = @intCast(session.len),
@@ -905,18 +918,30 @@ pub fn runRead(
     target: shared.PaneTarget,
     lines: u32,
     commands: u32,
+    format_str: []const u8,
 ) !void {
     if (lines > 0 and commands > 0) {
         cli_ui.printErr("give -n or -c, not both", .{});
         std.process.exit(1);
     }
 
+    const format: core.wire.PodReadFormat = if (format_str.len == 0 or std.mem.eql(u8, format_str, "plain"))
+        .plain
+    else if (std.mem.eql(u8, format_str, "vt"))
+        .vt
+    else if (std.mem.eql(u8, format_str, "html"))
+        .html
+    else {
+        cli_ui.printErr("invalid --format '{s}' (expected plain, vt, or html)", .{format_str});
+        std.process.exit(1);
+    };
+
     const resolved = resolvePaneTarget(allocator, target) catch |err| exitUnresolved(err, target);
 
     const mode: core.wire.PodReadMode = if (lines > 0) .lines else .commands;
     const count: u32 = if (lines > 0) lines else if (commands > 0) commands else 1;
 
-    const got = shared.readPod(allocator, resolved.uuid, mode, count) catch |err| {
+    const got = shared.readPodFormatted(allocator, resolved.uuid, mode, format, count) catch |err| {
         switch (err) {
             error.PodNotRunning => {
                 cli_ui.printErr("that pane's pod is not running", .{});
@@ -940,10 +965,19 @@ pub fn runRead(
     };
     defer allocator.free(got.text);
 
-    // stdout, so `hexe terminal read … | grep` is the point of the command.
-    var out = std.fs.File.stdout().deprecatedWriter();
-    try out.writeAll(got.text);
-    if (got.text.len > 0 and got.text[got.text.len - 1] != '\n') try out.writeAll("\n");
+    if (format == .html) {
+        try core.compat.stdoutWriteAll(
+            "<!doctype html><meta charset=\"utf-8\">" ++
+                "<style>body{margin:0;background:#111;color:#eee}" ++
+                "pre{margin:0;padding:12px;font-family:monospace;white-space:pre;line-height:1.25}</style>" ++
+                "<pre>",
+        );
+        try core.compat.stdoutWriteAll(got.text);
+        try core.compat.stdoutWriteAll("</pre>\n");
+    } else {
+        try core.compat.stdoutWriteAll(got.text);
+        if (got.text.len > 0 and got.text[got.text.len - 1] != '\n') try core.compat.stdoutWriteAll("\n");
+    }
 
     // On stderr so it cannot corrupt what a pipeline is reading, but is still
     // seen by a person: an answer that silently began mid-history would be
@@ -1035,16 +1069,15 @@ pub fn connectSesCliChannel(allocator: std.mem.Allocator) ?std.posix.fd_t {
 /// If `want_creator` is true, returns created_from; otherwise focused_from.
 fn resolveRelatedPane(allocator: std.mem.Allocator, want_creator: bool) ?[32]u8 {
     const wire = core.wire;
-    const posix = std.posix;
 
-    const current_uuid = std.posix.getenv("HEXE_PANE_UUID") orelse {
+    const current_uuid = core.compat.getenv("HEXE_PANE_UUID") orelse {
         cli_ui.printErr("--creator/--last requires running inside hexe terminal", .{});
         return null;
     };
     const parsed_current = parseUuid32Hex(current_uuid) orelse return null;
 
     const fd = connectSesCliChannel(allocator) orelse return null;
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     var pu: wire.PaneUuid = undefined;
     pu.uuid = parsed_current;
@@ -1225,7 +1258,6 @@ pub fn printSessionTree(
 
 pub fn runSend(allocator: std.mem.Allocator, target: shared.PaneTarget, broadcast: bool, enter: bool, ctrl: []const u8, text: []const u8) !void {
     const wire = core.wire;
-    const posix = std.posix;
 
     // Build the data to send.
     var data_buf: [4096]u8 = undefined;
@@ -1278,10 +1310,10 @@ pub fn runSend(allocator: std.mem.Allocator, target: shared.PaneTarget, broadcas
     }
 
     const fd = connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     const sk = wire.SendKeys{
-        .uuid = .{0} ** 32,
+        .uuid = @splat(0),
         .data_len = @intCast(data_len),
     };
     wire.writeControlWithTrail(fd, .send_keys, std.mem.asBytes(&sk), data_buf[0..data_len]) catch |err| {
@@ -1326,7 +1358,7 @@ pub fn runFocusMove(allocator: std.mem.Allocator, dir: []const u8) !void {
     defer client.close();
     const fd = client.fd;
 
-    const pane_uuid = std.posix.getenv("HEXE_PANE_UUID") orelse {
+    const pane_uuid = core.compat.getenv("HEXE_PANE_UUID") orelse {
         cli_ui.printErr("HEXE_PANE_UUID not set (not running inside mux?)", .{});
         std.process.exit(1);
     };
@@ -1371,13 +1403,13 @@ extern var environ: [*:null]?[*:0]u8;
 /// what makes the helper trivial and shell-agnostic — the same one line in all
 /// four integrations, replacing four different spellings of `env -0 >`.
 pub fn runEnvSave() !void {
-    const text = std.posix.getenv("HEXE_ENV_FD") orelse return;
+    const text = core.compat.getenv("HEXE_ENV_FD") orelse return;
     const fd = std.fmt.parseInt(i32, text, 10) catch return;
     if (fd < 3) return;
 
     // Rewritten in place from the start, not appended: this file is the current
     // environment, not a log of every prompt.
-    std.posix.ftruncate(fd, 0) catch |err| {
+    core.compat.ftruncate(fd, 0) catch |err| {
         core.logging.logError("shell", "failed to truncate pane env descriptor", err);
         return;
     };
@@ -1397,7 +1429,7 @@ pub fn runEnvSave() !void {
         // pwrite, so the offset is ours: the descriptor is shared with SES and
         // with every other `env-save` this shell has run, and a shared file
         // offset would have them writing over each other.
-        const n = std.posix.pwrite(fd, buf.items[off..], off) catch |err| {
+        const n = core.compat.pwriteFd(fd, buf.items[off..], off) catch |err| {
             core.logging.logError("shell", "failed to write pane environment", err);
             return;
         };
@@ -1409,7 +1441,7 @@ pub fn runEnvSave() !void {
 pub fn runExitIntent(allocator: std.mem.Allocator) !void {
     const wire = core.wire;
 
-    const pane_uuid = std.posix.getenv("HEXE_PANE_UUID") orelse {
+    const pane_uuid = core.compat.getenv("HEXE_PANE_UUID") orelse {
         std.process.exit(0);
     };
     const pane_uuid_arr = parseUuid32Hex(pane_uuid) orelse {
@@ -1469,7 +1501,7 @@ pub fn runShellEvent(
     running: bool,
     started_at_ms: i64,
 ) !void {
-    const pod_socket = std.posix.getenv("HEXE_POD_SOCKET") orelse return;
+    const pod_socket = core.compat.getenv("HEXE_POD_SOCKET") orelse return;
 
     if (status < std.math.minInt(i32) or status > std.math.maxInt(i32)) {
         cli_ui.printErr("status out of range for shell event", .{});
@@ -1520,7 +1552,10 @@ pub fn runShellEvent(
 
 fn outputListJson(allocator: std.mem.Allocator, payload: []const u8, start_off: usize, status_hdr: core.wire.StatusResp, filter_abs: ?[]const u8) !void {
     const wire = core.wire;
-    const stdout = std.fs.File.stdout();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const stdout = &out_w.interface;
+    defer stdout.flush() catch {};
     var off = start_off;
     var buf: [256]u8 = undefined;
     const filtering = filter_abs != null;
@@ -1528,7 +1563,7 @@ fn outputListJson(allocator: std.mem.Allocator, payload: []const u8, start_off: 
     try stdout.writeAll("{");
 
     // Instance
-    const inst = std.posix.getenv("HEXE_INSTANCE");
+    const inst = core.compat.getenv("HEXE_INSTANCE");
     try stdout.writeAll("\"instance\":\"");
     if (inst) |name| {
         if (name.len > 0) try writeJsonStr(stdout, name) else try stdout.writeAll("default");
@@ -1694,7 +1729,7 @@ fn outputListJson(allocator: std.mem.Allocator, payload: []const u8, start_off: 
     try stdout.writeAll("}\n");
 }
 
-fn writeJsonStr(stdout: std.fs.File, s: []const u8) !void {
+fn writeJsonStr(stdout: *std.Io.Writer, s: []const u8) !void {
     for (s) |c| {
         switch (c) {
             '"' => try stdout.writeAll("\\\""),
@@ -1712,7 +1747,6 @@ fn writeJsonStr(stdout: std.fs.File, s: []const u8) !void {
 
 pub fn runSesKill(allocator: std.mem.Allocator, target: []const u8) !void {
     const wire = core.wire;
-    const posix = std.posix;
 
     if (target.len == 0) {
         cli_ui.printErr("session name or UUID prefix required", .{});
@@ -1720,7 +1754,7 @@ pub fn runSesKill(allocator: std.mem.Allocator, target: []const u8) !void {
     }
 
     const fd = connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     // Send kill_session request.
     const ks = wire.KillSession{ .id_len = @intCast(target.len) };
@@ -1746,7 +1780,10 @@ pub fn runSesKill(allocator: std.mem.Allocator, target: []const u8) !void {
     };
 
     if (result.success != 0) {
-        var out = std.fs.File.stdout().deprecatedWriter();
+        var out_buf: [4096]u8 = undefined;
+        var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+        const out = &out_w.interface;
+        defer out.flush() catch {};
         const p = core.cli_ui.Palette.forStdout();
         try out.print("{s}✓{s} Killed session ({d} panes)\n", .{ p.success, p.reset, result.killed_panes });
     } else {
@@ -1772,7 +1809,7 @@ pub fn runSesClear(allocator: std.mem.Allocator, force: bool) !void {
     const posix = std.posix;
 
     if (!force) {
-        if (posix.isatty(posix.STDIN_FILENO) and posix.isatty(posix.STDOUT_FILENO)) {
+        if (core.compat.isatty(posix.STDIN_FILENO) and core.compat.isatty(posix.STDOUT_FILENO)) {
             const confirmed = (try terminal.runStandaloneConfirm(allocator, "Kill ALL detached sessions?", .{
                 .default = .no,
                 .yes_label = "Kill all",
@@ -1787,7 +1824,7 @@ pub fn runSesClear(allocator: std.mem.Allocator, force: bool) !void {
     }
 
     const fd = connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     // Send clear_sessions request (no payload).
     wire.writeControl(fd, .clear_sessions, &.{}) catch {
@@ -1811,7 +1848,10 @@ pub fn runSesClear(allocator: std.mem.Allocator, force: bool) !void {
         std.process.exit(1);
     };
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = core.cli_ui.Palette.forStdout();
     try out.print("{s}✓{s} Killed {d} sessions ({d} panes)\n", .{ p.success, p.reset, result.killed_sessions, result.killed_panes });
 }
@@ -1823,7 +1863,7 @@ pub fn runSesClearOrphans(allocator: std.mem.Allocator, force: bool) !void {
     const posix = std.posix;
 
     if (!force) {
-        if (posix.isatty(posix.STDIN_FILENO) and posix.isatty(posix.STDOUT_FILENO)) {
+        if (core.compat.isatty(posix.STDIN_FILENO) and core.compat.isatty(posix.STDOUT_FILENO)) {
             const confirmed = (try terminal.runStandaloneConfirm(allocator, "Kill ALL orphaned and sticky panes?", .{
                 .default = .no,
                 .yes_label = "Kill all",
@@ -1838,7 +1878,7 @@ pub fn runSesClearOrphans(allocator: std.mem.Allocator, force: bool) !void {
     }
 
     const fd = connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     wire.writeControl(fd, .clear_orphaned_panes, &.{}) catch {
         cli_ui.printErr("failed to send request", .{});
@@ -1860,7 +1900,10 @@ pub fn runSesClearOrphans(allocator: std.mem.Allocator, force: bool) !void {
         std.process.exit(1);
     };
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = core.cli_ui.Palette.forStdout();
     try out.print("{s}✓{s} Killed {d} orphaned panes\n", .{ p.success, p.reset, result.killed_panes });
 }
@@ -1881,12 +1924,12 @@ pub fn runDetach(allocator: std.mem.Allocator, target_arg: []const u8) !void {
 
     var target: []const u8 = target_arg;
     if (target.len == 0) {
-        if (posix.getenv("HEXE_SESSION")) |env_sid| {
+        if (core.compat.getenv("HEXE_SESSION")) |env_sid| {
             if (env_sid.len >= 8) target = env_sid;
         }
     }
 
-    if (target.len == 0 and posix.isatty(posix.STDIN_FILENO) and posix.isatty(posix.STDOUT_FILENO)) {
+    if (target.len == 0 and core.compat.isatty(posix.STDIN_FILENO) and core.compat.isatty(posix.STDOUT_FILENO)) {
         if (try pickAttachedSessionToDetach(allocator)) |picked| {
             owned_target = picked;
             target = picked;
@@ -1897,7 +1940,7 @@ pub fn runDetach(allocator: std.mem.Allocator, target_arg: []const u8) !void {
     }
 
     const fd = connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     const req = wire.DetachSession{ .id_len = @intCast(target.len) };
     wire.writeControlWithTrail(fd, .detach_session, std.mem.asBytes(&req), target) catch {
@@ -1928,7 +1971,7 @@ pub fn runDetach(allocator: std.mem.Allocator, target_arg: []const u8) !void {
 
     if (result.success != 0) {
         const color = core.cli_ui.useColor(posix.STDOUT_FILENO);
-        const profile = posix.getenv("HEXE_INSTANCE");
+        const profile = core.compat.getenv("HEXE_INSTANCE");
         const banner = try core.cli_ui.formatDetachBanner(
             allocator,
             color,
@@ -1938,7 +1981,7 @@ pub fn runDetach(allocator: std.mem.Allocator, target_arg: []const u8) !void {
             profile,
         );
         defer allocator.free(banner);
-        try std.fs.File.stdout().writeAll(banner);
+        try core.compat.stdoutWriteAll(banner);
     } else {
         cli_ui.printErr("{s}", .{if (elen > 0) err_buf[0..elen] else "detach failed"});
         std.process.exit(1);
@@ -1947,10 +1990,9 @@ pub fn runDetach(allocator: std.mem.Allocator, target_arg: []const u8) !void {
 
 fn pickAttachedSessionToDetach(allocator: std.mem.Allocator) !?[]u8 {
     const wire = core.wire;
-    const posix = std.posix;
 
     const fd = connectSesCliChannel(allocator) orelse return null;
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     wire.writeControl(fd, .list_sessions, &.{}) catch return null;
     const hdr = wire.readControlHeader(fd) catch return null;
@@ -2039,7 +2081,6 @@ fn pickAttachedSessionToDetach(allocator: std.mem.Allocator) !?[]u8 {
 /// attached) or a single pane/float, by name or uuid prefix.
 pub fn runTerminalKill(allocator: std.mem.Allocator, target: []const u8) !void {
     const wire = core.wire;
-    const posix = std.posix;
 
     if (target.len == 0) {
         cli_ui.printErr("session name, pane uuid, or uuid prefix required", .{});
@@ -2048,7 +2089,7 @@ pub fn runTerminalKill(allocator: std.mem.Allocator, target: []const u8) !void {
     }
 
     const fd = connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     const kt = wire.KillTarget{ .id_len = @intCast(target.len) };
     wire.writeControlWithTrail(fd, .kill_target, std.mem.asBytes(&kt), target) catch {
@@ -2072,7 +2113,10 @@ pub fn runTerminalKill(allocator: std.mem.Allocator, target: []const u8) !void {
     };
 
     if (result.success != 0) {
-        var out = std.fs.File.stdout().deprecatedWriter();
+        var out_buf: [4096]u8 = undefined;
+        var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+        const out = &out_w.interface;
+        defer out.flush() catch {};
         const p = core.cli_ui.Palette.forStdout();
         const kind: wire.KillTargetKind = @enumFromInt(result.kind);
         switch (kind) {

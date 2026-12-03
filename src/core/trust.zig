@@ -19,25 +19,26 @@
 //! overridable with `$HEXE_TRUST_LEDGER` (used by tests).
 
 const std = @import("std");
+const compat = @import("compat.zig");
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 pub const HASH_HEX_LEN = Sha256.digest_length * 2;
 
 /// Resolve the trust-ledger file path (caller frees).
 pub fn ledgerPath(allocator: std.mem.Allocator) ![]u8 {
-    if (std.posix.getenv("HEXE_TRUST_LEDGER")) |override| {
+    if (compat.getenv("HEXE_TRUST_LEDGER")) |override| {
         return allocator.dupe(u8, override);
     }
-    if (std.posix.getenv("XDG_STATE_HOME")) |state_home| {
+    if (compat.getenv("XDG_STATE_HOME")) |state_home| {
         if (state_home.len > 0) return std.fmt.allocPrint(allocator, "{s}/hexe/trust", .{state_home});
     }
-    const home = std.posix.getenv("HOME") orelse return error.NoHomeDir;
+    const home = compat.getenv("HOME") orelse return error.NoHomeDir;
     return std.fmt.allocPrint(allocator, "{s}/.local/state/hexe/trust", .{home});
 }
 
 /// Compute the lowercase-hex SHA-256 of a file's contents.
 pub fn hashFile(allocator: std.mem.Allocator, path: []const u8) ![HASH_HEX_LEN]u8 {
-    const bytes = try std.fs.cwd().readFileAlloc(allocator, path, 8 * 1024 * 1024);
+    const bytes = try compat.readFileAlloc(allocator, path, 8 * 1024 * 1024);
     defer allocator.free(bytes);
     var digest: [Sha256.digest_length]u8 = undefined;
     Sha256.hash(bytes, &digest, .{});
@@ -54,7 +55,7 @@ pub fn hashBytes(bytes: []const u8) [HASH_HEX_LEN]u8 {
 /// Canonical absolute path, so the same file cannot be bound twice under
 /// different spellings (`./x`, `../dir/x`, a symlink). Caller frees.
 fn realPathAlloc(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
-    return std.fs.cwd().realpathAlloc(allocator, path);
+    return compat.realpathAlloc(allocator, path);
 }
 
 /// Does `line` grant trust for (hash, real_path)?
@@ -88,7 +89,7 @@ fn lookup(allocator: std.mem.Allocator, hash: []const u8, path: []const u8) bool
 
     const ledger = ledgerPath(allocator) catch return false;
     defer allocator.free(ledger);
-    const contents = std.fs.cwd().readFileAlloc(allocator, ledger, 4 * 1024 * 1024) catch return false;
+    const contents = compat.readFileAlloc(allocator, ledger, 4 * 1024 * 1024) catch return false;
     defer allocator.free(contents);
 
     var saw_legacy = false;
@@ -150,7 +151,7 @@ fn recordHash(allocator: std.mem.Allocator, path: []const u8, hash: []const u8) 
     const ledger = try ledgerPath(allocator);
     defer allocator.free(ledger);
     if (std.fs.path.dirname(ledger)) |dir| {
-        std.fs.cwd().makePath(dir) catch |err| switch (err) {
+        compat.makePath(dir) catch |err| switch (err) {
             error.PathAlreadyExists => {},
             else => return err,
         };
@@ -159,13 +160,13 @@ fn recordHash(allocator: std.mem.Allocator, path: []const u8, hash: []const u8) 
     const real_path = try realPathAlloc(allocator, path);
     defer allocator.free(real_path);
 
-    var file = try std.fs.cwd().createFile(ledger, .{ .truncate = false, .read = false, .mode = 0o600 });
-    defer file.close();
-    try file.seekFromEnd(0);
-    try file.writeAll(hash);
-    try file.writeAll("\t");
-    try file.writeAll(real_path);
-    try file.writeAll("\n");
+    const file = try compat.createFile(ledger, .{ .truncate = false, .read = false, .permissions = .fromMode(0o600) });
+    defer file.close(compat.io());
+    try compat.fileSeekFromEnd(file, 0);
+    try compat.fileWriteAll(file, hash);
+    try compat.fileWriteAll(file, "\t");
+    try compat.fileWriteAll(file, real_path);
+    try compat.fileWriteAll(file, "\n");
 }
 
 test "trust ledger: trust does not follow identical content to another path" {
@@ -173,12 +174,12 @@ test "trust ledger: trust does not follow identical content to another path" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const base = try tmp.dir.realpathAlloc(testing.allocator, ".");
+    const base = try tmp.dir.realPathFileAlloc(compat.io(), ".", testing.allocator);
     defer testing.allocator.free(base);
 
     const ledger = try std.fmt.allocPrint(testing.allocator, "{s}/trust", .{base});
     defer testing.allocator.free(ledger);
-    const prev_ledger = std.posix.getenv("HEXE_TRUST_LEDGER");
+    const prev_ledger = compat.getenv("HEXE_TRUST_LEDGER");
     setenvForTest("HEXE_TRUST_LEDGER", ledger);
     defer restoreEnvForTest("HEXE_TRUST_LEDGER", prev_ledger);
 
@@ -187,8 +188,8 @@ test "trust ledger: trust does not follow identical content to another path" {
     defer testing.allocator.free(allowed);
     const copy = try std.fmt.allocPrint(testing.allocator, "{s}/copy.lua", .{base});
     defer testing.allocator.free(copy);
-    try tmp.dir.writeFile(.{ .sub_path = "allowed.lua", .data = body });
-    try tmp.dir.writeFile(.{ .sub_path = "copy.lua", .data = body });
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "allowed.lua", .data = body });
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "copy.lua", .data = body });
 
     try allow(testing.allocator, allowed);
 
@@ -207,17 +208,17 @@ test "trust ledger: a legacy path-less entry does not grant trust" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const base = try tmp.dir.realpathAlloc(testing.allocator, ".");
+    const base = try tmp.dir.realPathFileAlloc(compat.io(), ".", testing.allocator);
     defer testing.allocator.free(base);
 
     const ledger = try std.fmt.allocPrint(testing.allocator, "{s}/trust", .{base});
     defer testing.allocator.free(ledger);
-    const prev_ledger = std.posix.getenv("HEXE_TRUST_LEDGER");
+    const prev_ledger = compat.getenv("HEXE_TRUST_LEDGER");
     setenvForTest("HEXE_TRUST_LEDGER", ledger);
     defer restoreEnvForTest("HEXE_TRUST_LEDGER", prev_ledger);
 
     const body = "return {}\n";
-    try tmp.dir.writeFile(.{ .sub_path = "p.lua", .data = body });
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "p.lua", .data = body });
     const p_path = try std.fmt.allocPrint(testing.allocator, "{s}/p.lua", .{base});
     defer testing.allocator.free(p_path);
 
@@ -225,7 +226,7 @@ test "trust ledger: a legacy path-less entry does not grant trust" {
     const h = hashBytes(body);
     const legacy = try std.fmt.allocPrint(testing.allocator, "{s}\n", .{h});
     defer testing.allocator.free(legacy);
-    try tmp.dir.writeFile(.{ .sub_path = "trust", .data = legacy });
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "trust", .data = legacy });
 
     // Content matches, but the entry is not bound to this path: withhold trust
     // rather than grandfather the hole open.
@@ -243,15 +244,16 @@ test "trust ledger: allow makes a file trusted; edits invalidate it" {
 
     // Point the ledger at a temp path for this test.
     var ledger_buf: [512]u8 = undefined;
-    const real_ledger = try tmp.dir.realpath(".", &ledger_buf);
+    const real_len = try tmp.dir.realPathFile(compat.io(), ".", &ledger_buf);
+    const real_ledger = ledger_buf[0..real_len];
     const ledger_path = try std.fmt.allocPrint(testing.allocator, "{s}/trust", .{real_ledger});
     defer testing.allocator.free(ledger_path);
-    const prev = std.posix.getenv("HEXE_TRUST_LEDGER");
+    const prev = compat.getenv("HEXE_TRUST_LEDGER");
     setenvForTest("HEXE_TRUST_LEDGER", ledger_path);
     defer restoreEnvForTest("HEXE_TRUST_LEDGER", prev);
 
     // A project config file inside the temp dir.
-    try tmp.dir.writeFile(.{ .sub_path = "proj.lua", .data = "on_start = { 'echo hi' }\n" });
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "proj.lua", .data = "on_start = { 'echo hi' }\n" });
     const cfg_path = try std.fmt.allocPrint(testing.allocator, "{s}/proj.lua", .{real_ledger});
     defer testing.allocator.free(cfg_path);
 
@@ -261,7 +263,7 @@ test "trust ledger: allow makes a file trusted; edits invalidate it" {
     try allow(testing.allocator, cfg_path); // idempotent
 
     // Editing the file breaks trust (content hash changes).
-    try tmp.dir.writeFile(.{ .sub_path = "proj.lua", .data = "on_start = { 'rm -rf /' }\n" });
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "proj.lua", .data = "on_start = { 'rm -rf /' }\n" });
     try testing.expect(!isTrusted(testing.allocator, cfg_path));
 }
 
@@ -274,8 +276,10 @@ extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 
 pub fn setenvForTest(name: [*:0]const u8, value: []const u8) void {
     var buf: [512]u8 = undefined;
-    const z = std.fmt.bufPrintZ(&buf, "{s}", .{value}) catch return;
-    _ = setenv(name, z.ptr, 1);
+    if (value.len >= buf.len) return;
+    @memcpy(buf[0..value.len], value);
+    buf[value.len] = 0;
+    _ = setenv(name, buf[0..value.len :0].ptr, 1);
 }
 pub fn restoreEnvForTest(name: [*:0]const u8, prev: ?[]const u8) void {
     if (prev) |p| {

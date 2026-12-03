@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
+const compat = core.compat;
 const ipc = core.ipc;
 const wire = core.wire;
 const state = @import("state.zig");
@@ -150,12 +151,7 @@ fn muxVtPayloadLen(hdr: []const u8) u32 {
 }
 
 fn setNonBlocking(fd: posix.fd_t) void {
-    const O_NONBLOCK: usize = 0o4000;
-    const flags = posix.fcntl(fd, posix.F.GETFL, 0) catch |err| {
-        core.logging.logError("ses", "failed to read accepted fd flags", err);
-        return;
-    };
-    _ = posix.fcntl(fd, posix.F.SETFL, flags | O_NONBLOCK) catch |err| {
+    ipc.setNonBlocking(fd) catch |err| {
         core.logging.logError("ses", "failed to set accepted fd nonblocking", err);
     };
 }
@@ -167,9 +163,7 @@ const CtlWatcher = struct {
 };
 
 fn testSocketPair() !struct { a: posix.fd_t, b: posix.fd_t } {
-    var fds: [2]posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds);
-    if (rc != 0) return error.SocketpairFailed;
+    const fds = compat.socketPair(posix.AF.UNIX, posix.SOCK.STREAM, 0) catch return error.SocketpairFailed;
     return .{ .a = fds[0], .b = fds[1] };
 }
 
@@ -275,7 +269,7 @@ fn expectBinaryError(fd: posix.fd_t, expected: []const u8) !void {
 fn addSnapshotClient(ses_state: *state.SesState, fd: posix.fd_t) !usize {
     const client_id = try ses_state.addClient(fd);
     const client = ses_state.getClient(client_id).?;
-    const snapshot = try state.SessionSnapshot.initMinimal(ses_state.allocator, [_]u8{'s'} ** 32, "alpha");
+    const snapshot = try state.SessionSnapshot.initMinimal(ses_state.allocator, @splat('s'), "alpha");
     client.updateSessionSnapshot(snapshot);
     return client_id;
 }
@@ -283,29 +277,29 @@ fn addSnapshotClient(ses_state: *state.SesState, fd: posix.fd_t) !usize {
 test "Server.requireSnapshotPane rejects unknown pane with binary error" {
     const allocator = std.testing.allocator;
     const pair = try testSocketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var server = testServer(allocator);
     defer deinitTestServer(&server);
 
     var client = state.Client.init(allocator, 42, pair.a);
     defer client.deinit();
-    const snapshot = try state.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    const snapshot = try state.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     client.updateSessionSnapshot(snapshot);
 
-    try std.testing.expect(!server.requireSnapshotPane(pair.a, &client, [_]u8{'u'} ** 32, "test_op"));
+    try std.testing.expect(!server.requireSnapshotPane(pair.a, &client, @splat('u'), "test_op"));
     try expectBinaryError(pair.b, "unknown pane uuid");
 }
 
 test "Server replies echo request id only to current request fd" {
     const allocator = std.testing.allocator;
     const request_pair = try testSocketPair();
-    defer posix.close(request_pair.a);
-    defer posix.close(request_pair.b);
+    defer compat.closeFd(request_pair.a);
+    defer compat.closeFd(request_pair.b);
     const other_pair = try testSocketPair();
-    defer posix.close(other_pair.a);
-    defer posix.close(other_pair.b);
+    defer compat.closeFd(other_pair.a);
+    defer compat.closeFd(other_pair.b);
 
     var server = testServer(allocator);
     defer deinitTestServer(&server);
@@ -335,7 +329,7 @@ test "reapUnregisteredCtl reclaims a stale unregistered CTL fd but spares a fres
     // not touch the descriptors itself.
     const stale_fd: posix.fd_t = 4242;
     const fresh_fd: posix.fd_t = 4243;
-    const now = std.time.milliTimestamp();
+    const now = compat.milliTimestamp();
     try server.ctl_unregistered_since.put(stale_fd, now - UNREGISTERED_CTL_TIMEOUT_MS - 1_000);
     try server.ctl_unregistered_since.put(fresh_fd, now);
 
@@ -360,26 +354,26 @@ test "reapUnregisteredCtl reclaims a stale unregistered CTL fd but spares a fres
 test "Server.requireSnapshotTab rejects unknown tab with binary error" {
     const allocator = std.testing.allocator;
     const pair = try testSocketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var server = testServer(allocator);
     defer deinitTestServer(&server);
 
     var client = state.Client.init(allocator, 43, pair.a);
     defer client.deinit();
-    const snapshot = try state.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    const snapshot = try state.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     client.updateSessionSnapshot(snapshot);
 
-    try std.testing.expect(!server.requireSnapshotTab(pair.a, &client, [_]u8{'t'} ** 32, "test_op"));
+    try std.testing.expect(!server.requireSnapshotTab(pair.a, &client, @splat('t'), "test_op"));
     try expectBinaryError(pair.b, "unknown tab uuid");
 }
 
 test "Server.handleBinarySessionRemoveTab rejects unknown snapshot tab" {
     const allocator = std.testing.allocator;
     const pair = try testSocketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var ses_state = state.SesState.init(allocator);
     defer ses_state.deinit();
@@ -389,7 +383,7 @@ test "Server.handleBinarySessionRemoveTab rejects unknown snapshot tab" {
     defer deinitTestServer(&server);
 
     const msg = wire.SessionRemoveTab{
-        .tab_uuid = [_]u8{'t'} ** 32,
+        .tab_uuid = @splat('t'),
         .active_tab = 0,
         .has_active_tab = 0,
     };
@@ -403,8 +397,8 @@ test "Server.handleBinarySessionRemoveTab rejects unknown snapshot tab" {
 test "Server.handleBinarySessionRenameTab rejects unknown snapshot tab" {
     const allocator = std.testing.allocator;
     const pair = try testSocketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var ses_state = state.SesState.init(allocator);
     defer ses_state.deinit();
@@ -415,7 +409,7 @@ test "Server.handleBinarySessionRenameTab rejects unknown snapshot tab" {
 
     const new_name = "renamed";
     const msg = wire.SessionRenameTab{
-        .tab_uuid = [_]u8{'t'} ** 32,
+        .tab_uuid = @splat('t'),
         .name_len = @intCast(new_name.len),
     };
     setTestPayload(&server, &.{ std.mem.asBytes(&msg), new_name });
@@ -428,8 +422,8 @@ test "Server.handleBinarySessionRenameTab rejects unknown snapshot tab" {
 test "Server.handleBinarySessionRemoveFloat rejects unknown snapshot pane" {
     const allocator = std.testing.allocator;
     const pair = try testSocketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var ses_state = state.SesState.init(allocator);
     defer ses_state.deinit();
@@ -439,7 +433,7 @@ test "Server.handleBinarySessionRemoveFloat rejects unknown snapshot pane" {
     defer deinitTestServer(&server);
 
     const msg = wire.SessionRemoveFloat{
-        .pane_uuid = [_]u8{'p'} ** 32,
+        .pane_uuid = @splat('p'),
     };
     setTestPayload(&server, &.{std.mem.asBytes(&msg)});
 
@@ -451,8 +445,8 @@ test "Server.handleBinarySessionRemoveFloat rejects unknown snapshot pane" {
 test "Server.handleBinarySessionSplitPane rejects unknown snapshot tab" {
     const allocator = std.testing.allocator;
     const pair = try testSocketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var ses_state = state.SesState.init(allocator);
     defer ses_state.deinit();
@@ -462,10 +456,10 @@ test "Server.handleBinarySessionSplitPane rejects unknown snapshot tab" {
     defer deinitTestServer(&server);
 
     const msg = wire.SessionSplitPane{
-        .tab_uuid = [_]u8{'t'} ** 32,
-        .source_pane_uuid = [_]u8{'p'} ** 32,
-        .new_pane_uuid = [_]u8{'n'} ** 32,
-        .focused_pane_uuid = [_]u8{0} ** 32,
+        .tab_uuid = @splat('t'),
+        .source_pane_uuid = @splat('p'),
+        .new_pane_uuid = @splat('n'),
+        .focused_pane_uuid = @splat(0),
         .active_tab = 0,
         .dir = 0,
         .has_focused_pane = 0,
@@ -480,8 +474,8 @@ test "Server.handleBinarySessionSplitPane rejects unknown snapshot tab" {
 test "Server.handleBinarySessionReplaceSplitPane rejects unknown snapshot tab" {
     const allocator = std.testing.allocator;
     const pair = try testSocketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var ses_state = state.SesState.init(allocator);
     defer ses_state.deinit();
@@ -491,10 +485,10 @@ test "Server.handleBinarySessionReplaceSplitPane rejects unknown snapshot tab" {
     defer deinitTestServer(&server);
 
     const msg = wire.SessionReplaceSplitPane{
-        .tab_uuid = [_]u8{'t'} ** 32,
-        .old_pane_uuid = [_]u8{'o'} ** 32,
-        .new_pane_uuid = [_]u8{'n'} ** 32,
-        .focused_pane_uuid = [_]u8{0} ** 32,
+        .tab_uuid = @splat('t'),
+        .old_pane_uuid = @splat('o'),
+        .new_pane_uuid = @splat('n'),
+        .focused_pane_uuid = @splat(0),
         .active_tab = 0,
         .has_focused_pane = 0,
     };
@@ -508,8 +502,8 @@ test "Server.handleBinarySessionReplaceSplitPane rejects unknown snapshot tab" {
 test "Server.handleBinarySessionSetSplitRatio rejects unknown snapshot tab" {
     const allocator = std.testing.allocator;
     const pair = try testSocketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
 
     var ses_state = state.SesState.init(allocator);
     defer ses_state.deinit();
@@ -519,9 +513,9 @@ test "Server.handleBinarySessionSetSplitRatio rejects unknown snapshot tab" {
     defer deinitTestServer(&server);
 
     const msg = wire.SessionSetSplitRatio{
-        .tab_uuid = [_]u8{'t'} ** 32,
-        .first_anchor_uuid = [_]u8{'a'} ** 32,
-        .second_anchor_uuid = [_]u8{'b'} ** 32,
+        .tab_uuid = @splat('t'),
+        .first_anchor_uuid = @splat('a'),
+        .second_anchor_uuid = @splat('b'),
         .active_tab = 0,
         .ratio = 0.5,
     };
@@ -780,8 +774,8 @@ test "MuxVtQueue compacts consumed frames without freeing active frames" {
 test "enqueuePodVtFrame + flushPodVtQueue delivers pod_protocol frames in order" {
     const allocator = std.testing.allocator;
     const pair = try testSocketPair();
-    defer posix.close(pair.a);
-    defer posix.close(pair.b);
+    defer compat.closeFd(pair.a);
+    defer compat.closeFd(pair.b);
     // pair.a is the SES→POD write side; non-blocking as connectPodVt sets it.
     try core.ipc.setNonBlocking(pair.a);
 
@@ -839,7 +833,7 @@ test "enqueuePodVtFrame backpressures only once backlog exists" {
 /// the loop then re-errors on it forever, pinning a core at 100% with a
 /// daemon that no longer makes progress. Refuse the arm instead.
 fn fdIsPollable(fd: posix.fd_t) bool {
-    const st = posix.fstat(fd) catch return false;
+    const st = compat.fstat(fd) catch return false;
     const kind = st.mode & posix.S.IFMT;
     return kind == posix.S.IFSOCK or kind == posix.S.IFIFO or kind == posix.S.IFCHR;
 }
@@ -969,10 +963,10 @@ pub const Server = struct {
 
     pub fn deinit(self: *Server) void {
         var exit_it = self.pending_exit_intent_cli_fds.iterator();
-        while (exit_it.next()) |entry| posix.close(entry.value_ptr.cli_fd);
+        while (exit_it.next()) |entry| compat.closeFd(entry.value_ptr.cli_fd);
         self.pending_exit_intent_cli_fds.deinit();
         var float_it = self.pending_float_cli_fds.iterator();
-        while (float_it.next()) |entry| posix.close(entry.value_ptr.cli_fd);
+        while (float_it.next()) |entry| compat.closeFd(entry.value_ptr.cli_fd);
         self.pending_float_cli_fds.deinit();
         self.pending_pop_requests.deinit();
         var watch_it = self.ctl_watchers.iterator();
@@ -995,7 +989,7 @@ pub const Server = struct {
         self.ctl_out_queues.deinit();
         self.mux_vt_queues.deinit();
         self.paused_pod_vt_fds.deinit();
-        for (self.pending_handshakes.items) |ph| posix.close(ph.fd);
+        for (self.pending_handshakes.items) |ph| compat.closeFd(ph.fd);
         self.pending_handshakes.deinit(self.allocator);
         var vt_reader_it = self.vt_readers.valueIterator();
         while (vt_reader_it.next()) |r| r.deinit(self.allocator);
@@ -1038,11 +1032,11 @@ pub const Server = struct {
         var periodic_ctx = PeriodicContext{
             .server = self,
             .ticker = ticker,
-            .last_save = std.time.milliTimestamp(),
-            .last_stats_update = std.time.milliTimestamp(),
-            .last_cleanup = std.time.milliTimestamp(),
+            .last_save = compat.milliTimestamp(),
+            .last_stats_update = compat.milliTimestamp(),
+            .last_cleanup = compat.milliTimestamp(),
         };
-        periodic_ctx.last_fire = std.time.milliTimestamp();
+        periodic_ctx.last_fire = compat.milliTimestamp();
         ticker.run(&loop, &timer_completion, 100, PeriodicContext, &periodic_ctx, periodicCallback);
 
         var loop_err_burst: usize = 0;
@@ -1058,7 +1052,7 @@ pub const Server = struct {
             // queued closes; age them out (two-iteration lifetime) so a
             // reused fd number is not shielded forever.
             self.ses_state.store.rotateClosedFdLog();
-            const dbg_t0 = std.time.milliTimestamp();
+            const dbg_t0 = compat.milliTimestamp();
             var loop_ok = true;
             loop.run(.once) catch |err| {
                 loop_ok = false;
@@ -1066,7 +1060,7 @@ pub const Server = struct {
                 ses.debugLog("event loop error (continuing): {s}", .{@errorName(err)});
             };
             if (loop_ok) loop_err_burst = 0;
-            const dbg_t1 = std.time.milliTimestamp();
+            const dbg_t1 = compat.milliTimestamp();
             if (dbg_t1 - dbg_t0 > 300) ses.debugLog("SLOW ses loop.run: {d}ms", .{dbg_t1 - dbg_t0});
 
             // Spin guard: a completion the backend keeps rejecting (e.g. a
@@ -1080,7 +1074,7 @@ pub const Server = struct {
                 if (loop_err_burst % 1000 == 0) {
                     core.logging.warn("ses", "event loop erroring repeatedly ({d} in a row); backing off", .{loop_err_burst});
                 }
-                if (loop_err_burst > 8) std.Thread.sleep(20 * std.time.ns_per_ms);
+                if (loop_err_burst > 8) compat.sleepNs(20 * std.time.ns_per_ms);
             }
 
             // Ticker watchdog: the re-arm chain can die silently (xev
@@ -1163,7 +1157,7 @@ pub const Server = struct {
 
             if (self.pending_pop_requests.fetchRemove(pending.fd)) |kv| {
                 self.ses_state.store.noteClosedFd(kv.value);
-                posix.close(kv.value);
+                compat.closeFd(kv.value);
             }
 
             // If this was a POD CTL uplink, drop the pane's reference before
@@ -1179,7 +1173,7 @@ pub const Server = struct {
             }
 
             if (!closed_by_client_remove) {
-                posix.close(pending.fd);
+                compat.closeFd(pending.fd);
             }
         }
         self.pending_ctl_close_fds.clearRetainingCapacity();
@@ -1278,7 +1272,7 @@ pub const Server = struct {
             const result = wire.FloatResult{
                 // The waiter is keyed by request id now; the caller only cares
                 // about the non-zero exit code here.
-                .uuid = .{0} ** 32,
+                .uuid = @splat(0),
                 .exit_code = 1,
                 .output_len = 0,
             };
@@ -1298,7 +1292,7 @@ pub const Server = struct {
             self.disarmCtlWatcher(cfd);
             if (self.pending_pop_requests.fetchRemove(cfd)) |kv| {
                 self.ses_state.store.noteClosedFd(kv.value);
-                posix.close(kv.value);
+                compat.closeFd(kv.value);
             }
         }
         if (vt_fd) |vfd| {
@@ -1327,14 +1321,14 @@ pub const Server = struct {
         self.purgeMuxFdState(ctl_fd, vt_fd);
         if (vt_fd) |vfd| {
             self.ses_state.store.noteClosedFd(vfd);
-            posix.close(vfd);
+            compat.closeFd(vfd);
         }
         if (ctl_fd) |cfd| {
             // Guard the (not expected, but cheap to rule out) aliasing case so
             // a double close cannot land on a recycled fd number.
             if (vt_fd == null or vt_fd.? != cfd) {
                 self.ses_state.store.noteClosedFd(cfd);
-                posix.close(cfd);
+                compat.closeFd(cfd);
             }
         }
     }
@@ -1398,7 +1392,7 @@ pub const Server = struct {
                 queue.deinit(self.ses_state.store.allocator);
             }
 
-            posix.close(pending.fd);
+            compat.closeFd(pending.fd);
             ses.debugLog("processPendingVtCloses: fd={d} closed", .{pending.fd});
         }
         self.pending_vt_close_fds.clearRetainingCapacity();
@@ -1432,7 +1426,7 @@ pub const Server = struct {
     /// which a live pod looks unregistered.
     fn reapUnregisteredCtl(self: *Server) void {
         if (self.ctl_unregistered_since.count() == 0) return;
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
 
         var doomed: [16]posix.fd_t = undefined;
         var doomed_n: usize = 0;
@@ -1530,7 +1524,7 @@ pub const Server = struct {
     /// (PLAN.md 1.1).
     pub fn processPendingSpawns(self: *Server) void {
         if (self.pending_spawns.items.len == 0) return;
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
 
         var i: usize = 0;
         while (i < self.pending_spawns.items.len) {
@@ -1614,7 +1608,7 @@ pub const Server = struct {
         const queued = if (self.ctl_out_queues.getPtr(fd)) |q| q.pending() else 0;
         if (queued == 0) {
             while (off < bytes.len) {
-                const n = posix.write(fd, bytes[off..]) catch |err| switch (err) {
+                const n = compat.writeFd(fd, bytes[off..]) catch |err| switch (err) {
                     error.WouldBlock => break,
                     else => {
                         ses.debugLog("ctl reply: write failed fd={d}: {s}", .{ fd, @errorName(err) });
@@ -1662,7 +1656,7 @@ pub const Server = struct {
         defer queue.compact();
 
         while (queue.pending() > 0) {
-            const n = posix.write(fd, queue.unsent()) catch |err| switch (err) {
+            const n = compat.writeFd(fd, queue.unsent()) catch |err| switch (err) {
                 error.WouldBlock => break,
                 else => {
                     ses.debugLog("ctl reply: queued write failed fd={d}: {s}", .{ fd, @errorName(err) });
@@ -1913,7 +1907,7 @@ pub const Server = struct {
             if (!self.armVtWatcher(fd, .pod_to_mux)) {
                 core.logging.logError("ses", "failed to arm pending POD VT watcher", error.OutOfMemory);
                 self.removePodVtFd(fd);
-                posix.close(fd);
+                compat.closeFd(fd);
             }
         }
         self.ses_state.polling.pending_poll_fds.clearRetainingCapacity();
@@ -2179,7 +2173,7 @@ pub const Server = struct {
             return .disarm;
         };
 
-        const now_ms = std.time.milliTimestamp();
+        const now_ms = compat.milliTimestamp();
         periodic.last_fire = now_ms;
 
         // Advance connections whose handshake preamble has not fully arrived.
@@ -2281,12 +2275,12 @@ pub const Server = struct {
 
         // Accumulate the handshake preamble without blocking. The common case
         // (preamble already buffered) completes inside this call.
-        var pending = PendingHandshake{ .fd = conn.fd, .started_ms = std.time.milliTimestamp() };
+        var pending = PendingHandshake{ .fd = conn.fd, .started_ms = compat.milliTimestamp() };
         if (self.advanceHandshake(&pending) == .pending) {
             self.pending_handshakes.append(self.allocator, pending) catch |err| {
                 core.logging.logError("ses", "failed to track pending handshake", err);
                 self.ses_state.store.noteClosedFd(conn.fd);
-                posix.close(conn.fd);
+                compat.closeFd(conn.fd);
             };
         }
     }
@@ -2330,7 +2324,7 @@ pub const Server = struct {
 
     fn closeHandshakeFd(self: *Server, fd: posix.fd_t) void {
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     /// Drive handshakes that could not complete inline. Runs on the periodic
@@ -2338,7 +2332,7 @@ pub const Server = struct {
     /// freezing the loop.
     fn processPendingHandshakes(self: *Server) void {
         if (self.pending_handshakes.items.len == 0) return;
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         var i: usize = 0;
         while (i < self.pending_handshakes.items.len) {
             const ph = &self.pending_handshakes.items[i];
@@ -2432,7 +2426,7 @@ pub const Server = struct {
                 };
                 // Frontend binary control channel.
                 ses.debugLog("accept: frontend ctl channel fd={d}", .{conn.fd});
-                self.ctl_unregistered_since.put(conn.fd, std.time.milliTimestamp()) catch {};
+                self.ctl_unregistered_since.put(conn.fd, compat.milliTimestamp()) catch {};
                 self.binary_ctl_fds.put(conn.fd, {}) catch |err| {
                     core.logging.logError("ses", "failed to register frontend CTL fd", err);
                     var tmp = conn;
@@ -2608,7 +2602,7 @@ pub const Server = struct {
 
         while (queue.pendingLen() > 0) {
             var frame = &queue.frames.items[queue.head];
-            const n = posix.write(mux_vt_fd, frame.bytes[frame.written..frame.len]) catch |err| {
+            const n = compat.writeFd(mux_vt_fd, frame.bytes[frame.written..frame.len]) catch |err| {
                 switch (err) {
                     error.WouldBlock => {},
                     else => {
@@ -2761,7 +2755,7 @@ pub const Server = struct {
 
         while (queue.pendingLen() > 0) {
             var frame = &queue.frames.items[queue.head];
-            const n = posix.write(pod_vt_fd, frame.bytes[frame.written..frame.len]) catch |err| {
+            const n = compat.writeFd(pod_vt_fd, frame.bytes[frame.written..frame.len]) catch |err| {
                 switch (err) {
                     error.WouldBlock => {},
                     else => {
@@ -3351,9 +3345,9 @@ pub const Server = struct {
     /// Same trickle hazard as skipBytes: bound the WHOLE skip, not each chunk.
     pub fn skipBinaryPayload(self: *Server, fd: posix.fd_t, len: u32, buf: []u8) void {
         var remaining: usize = len;
-        const deadline = std.time.milliTimestamp() + SKIP_TOTAL_TIMEOUT_MS;
+        const deadline = compat.milliTimestamp() + SKIP_TOTAL_TIMEOUT_MS;
         while (remaining > 0) {
-            if (std.time.milliTimestamp() >= deadline) {
+            if (compat.milliTimestamp() >= deadline) {
                 core.logging.warn("ses", "giving up skipping CTL payload ({d} bytes left)", .{remaining});
                 self.ctlStreamDesynced(fd, "payload skip timed out");
                 return;
@@ -3559,7 +3553,7 @@ pub const Server = struct {
                     self.closeCliRequest(fd, "send_keys payload malformed");
                     return;
                 };
-                const zero_uuid: [32]u8 = .{0} ** 32;
+                const zero_uuid: [32]u8 = @splat(0);
                 const mux_fd = if (std.mem.eql(u8, &sk.uuid, &zero_uuid))
                     self.findAnyMuxCtl()
                 else
@@ -3591,7 +3585,7 @@ pub const Server = struct {
                     self.closeCliRequest(fd, "targeted_notify payload malformed");
                     return;
                 };
-                const tn_zero_uuid: [32]u8 = .{0} ** 32;
+                const tn_zero_uuid: [32]u8 = @splat(0);
                 const mux_fd = if (std.mem.eql(u8, &tn.uuid, &tn_zero_uuid))
                     self.findAnyMuxCtl()
                 else
@@ -3643,7 +3637,7 @@ pub const Server = struct {
                     self.closeCliRequest(fd, "pop_confirm payload malformed");
                     return;
                 };
-                const zero_uuid: [32]u8 = .{0} ** 32;
+                const zero_uuid: [32]u8 = @splat(0);
                 const mux_fd = if (std.mem.eql(u8, &pc.uuid, &zero_uuid))
                     self.findAnyMuxCtl()
                 else
@@ -3654,12 +3648,12 @@ pub const Server = struct {
                     self.replyOrClose(mfd, .pop_confirm, buf[0..hdr.payload_len]);
                     if (self.pending_pop_requests.fetchRemove(mfd)) |stale| {
                         self.ses_state.store.noteClosedFd(stale.value);
-                        posix.close(stale.value);
+                        compat.closeFd(stale.value);
                     }
                     self.pending_pop_requests.put(mfd, fd) catch |err| {
                         core.logging.logError("ses", "failed to track pending pop_confirm CLI request", err);
                         self.sendBinaryError(fd, "track_failed");
-                        posix.close(fd);
+                        compat.closeFd(fd);
                     };
                 } else {
                     self.closeCliRequest(fd, "pop_confirm target mux not found");
@@ -3684,7 +3678,7 @@ pub const Server = struct {
                     self.closeCliRequest(fd, "pop_choose payload malformed");
                     return;
                 };
-                const zero_uuid: [32]u8 = .{0} ** 32;
+                const zero_uuid: [32]u8 = @splat(0);
                 const mux_fd = if (std.mem.eql(u8, &pch.uuid, &zero_uuid))
                     self.findAnyMuxCtl()
                 else
@@ -3694,12 +3688,12 @@ pub const Server = struct {
                     self.replyOrClose(mfd, .pop_choose, buf[0..hdr.payload_len]);
                     if (self.pending_pop_requests.fetchRemove(mfd)) |stale| {
                         self.ses_state.store.noteClosedFd(stale.value);
-                        posix.close(stale.value);
+                        compat.closeFd(stale.value);
                     }
                     self.pending_pop_requests.put(mfd, fd) catch |err| {
                         core.logging.logError("ses", "failed to track pending pop_choose CLI request", err);
                         self.sendBinaryError(fd, "track_failed");
-                        posix.close(fd);
+                        compat.closeFd(fd);
                     };
                 } else {
                     self.closeCliRequest(fd, "pop_choose target mux not found");
@@ -3803,7 +3797,7 @@ pub const Server = struct {
     /// later against whatever connection reused the number.
     fn finishCliRequest(self: *Server, fd: posix.fd_t) void {
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     fn closeCliRequest(self: *Server, fd: posix.fd_t, comptime context: []const u8) void {
@@ -3812,7 +3806,7 @@ pub const Server = struct {
         // queue the same fd; the note stops the queued entry from closing a
         // reused fd number a second time.
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     pub fn appendStatusBytesOrClose(self: *Server, fd: posix.fd_t, buf: *std.ArrayListUnmanaged(u8), bytes: []const u8, comptime context: []const u8) bool {
@@ -3865,7 +3859,7 @@ pub const Server = struct {
     /// reattach can change the session uuid afterwards, so every long-lived
     /// shell can end up asking for a session that no longer matches.
     fn findMuxCtlForSessionId(self: *Server, session_hex: [32]u8) ?posix.fd_t {
-        const zero: [32]u8 = .{0} ** 32;
+        const zero: [32]u8 = @splat(0);
         if (std.mem.eql(u8, &session_hex, &zero)) return self.findAnyMuxCtl();
 
         // Convert 32-char hex to 16-byte binary for comparison with client.session_id.

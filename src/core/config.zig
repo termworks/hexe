@@ -2,13 +2,14 @@ const std = @import("std");
 pub const names_mod = @import("names.zig");
 pub const access_mod = @import("access.zig");
 const posix = std.posix;
+const compat = @import("compat.zig");
 const lua_runtime = @import("lua_runtime.zig");
 const LuaRuntime = lua_runtime.LuaRuntime;
 
 const log = std.log.scoped(.config);
 
 fn shouldLoadLocalConfig() bool {
-    if (std.posix.getenv("HEXE_SKIP_LOCAL_CONFIG")) |v| {
+    if (compat.getenv("HEXE_SKIP_LOCAL_CONFIG")) |v| {
         return !std.mem.eql(u8, v, "1");
     }
     return true;
@@ -614,7 +615,7 @@ pub const SesConfig = struct {
         defer freeSlice(allocator, local_path);
 
         // Check if local config exists
-        std.fs.cwd().access(local_path, .{}) catch {
+        compat.accessPath(local_path, .{}) catch {
             // No local config, use global only
             if (runtime.getBuilder()) |builder| {
                 if (builder.ses) |ses_builder| {
@@ -1027,7 +1028,7 @@ pub const Config = struct {
         log.debug("checking for local config: {s}", .{local_path});
 
         // Check if local config exists
-        std.fs.cwd().access(local_path, .{}) catch {
+        compat.accessPath(local_path, .{}) catch {
             // No local config, use global only
             log.debug("no local config found", .{});
             applyBuilderConfig(runtime, &config, allocator);
@@ -1280,7 +1281,7 @@ pub fn gitRootOf(dir: []const u8, buf: []u8) ?[]const u8 {
         const candidate = dir[0..end];
         var probe_buf: [std.fs.max_path_bytes]u8 = undefined;
         const probe = std.fmt.bufPrint(&probe_buf, "{s}/.git", .{candidate}) catch return null;
-        if (std.fs.cwd().statFile(probe)) |_| {
+        if (compat.statPath(probe)) |_| {
             if (candidate.len > buf.len) return null;
             @memcpy(buf[0..candidate.len], candidate);
             return buf[0..candidate.len];
@@ -1295,15 +1296,15 @@ pub fn gitRootOf(dir: []const u8, buf: []u8) ?[]const u8 {
 test "gitRootOf finds the tree from a nested directory, and a worktree's .git file" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const root = try tmp.dir.realPathFileAlloc(compat.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(root);
 
-    try tmp.dir.makePath("repo/.git");
-    try tmp.dir.makePath("repo/a/b/c");
-    try tmp.dir.makePath("plain/x");
+    try tmp.dir.createDirPath(compat.io(), "repo/.git");
+    try tmp.dir.createDirPath(compat.io(), "repo/a/b/c");
+    try tmp.dir.createDirPath(compat.io(), "plain/x");
     // A linked worktree keeps a `.git` FILE, not a directory.
-    try tmp.dir.makePath("linked/deep");
-    try tmp.dir.writeFile(.{ .sub_path = "linked/.git", .data = "gitdir: /elsewhere\n" });
+    try tmp.dir.createDirPath(compat.io(), "linked/deep");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "linked/.git", .data = "gitdir: /elsewhere\n" });
 
     var buf: [std.fs.max_path_bytes]u8 = undefined;
 
@@ -1347,8 +1348,8 @@ test "gitRootOf finds the tree from a nested directory, and a worktree's .git fi
 
     // A nested repository wins over the one containing it: the nearest `.git`
     // is the tree you are in, which is what `git` itself answers.
-    try tmp.dir.makePath("repo/inner/.git");
-    try tmp.dir.makePath("repo/inner/deep");
+    try tmp.dir.createDirPath(compat.io(), "repo/inner/.git");
+    try tmp.dir.createDirPath(compat.io(), "repo/inner/deep");
     const inner = try std.fmt.allocPrint(std.testing.allocator, "{s}/repo/inner/deep", .{root});
     defer std.testing.allocator.free(inner);
     const inner_want = try std.fmt.allocPrint(std.testing.allocator, "{s}/repo/inner", .{root});

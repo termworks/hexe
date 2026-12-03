@@ -19,6 +19,7 @@ const loop_mouse = @import("loop_mouse.zig");
 
 const tab_switch = @import("tab_switch.zig");
 const startup_chooser = @import("startup_chooser.zig");
+const state_sync = @import("state_sync.zig");
 
 // Mouse helpers moved to loop_mouse.zig.
 
@@ -31,6 +32,7 @@ const ParsedEventHead = struct {
 };
 
 fn parseEventHead(state: *State, bytes: []const u8) ?ParsedEventHead {
+    vaxis_parser.cursor_position_requests = &state.renderer.vx.cursor_position_requests;
     const parsed = input.parseEvent(&vaxis_parser, bytes, state.allocator) catch |err| {
         log.debug("failed to parse input event head: {}", .{err});
         return null;
@@ -39,20 +41,8 @@ fn parseEventHead(state: *State, bytes: []const u8) ?ParsedEventHead {
     return .{ .n = parsed.n, .event = parsed.event };
 }
 
-fn applyQueryProbeKeyFlags(state: *State, key: vaxis.Key) void {
-    if (!state.terminal_query_in_flight) return;
-    if (key.codepoint != vaxis.Key.f3) return;
-
-    // libvaxis probe path encodes explicit-width and scaled-text detection via
-    // modified F3 key parses while query mode is active.
-    if (key.mods.shift) state.renderer.vx.caps.explicit_width = true;
-    if (key.mods.alt) state.renderer.vx.caps.scaled_text = true;
-}
-
 fn applyInputFlagsForEvent(state: *State, event: vaxis.Event) void {
     switch (event) {
-        .key_press => |k| applyQueryProbeKeyFlags(state, k),
-        .key_release => |k| applyQueryProbeKeyFlags(state, k),
         .paste_start => state.in_bracketed_paste = true,
         .paste_end => state.in_bracketed_paste = false,
         .cap_kitty_keyboard => state.renderer.vx.caps.kitty_keyboard = true,
@@ -65,8 +55,10 @@ fn applyInputFlagsForEvent(state: *State, event: vaxis.Event) void {
         .cap_sgr_pixels => state.renderer.vx.caps.sgr_pixels = true,
         .cap_color_scheme_updates => state.renderer.vx.caps.color_scheme_updates = true,
         .cap_multi_cursor => state.renderer.vx.caps.multi_cursor = true,
+        .cap_program_status => state.renderer.vx.caps.program_status = true,
+        .terminal_version => |id| state.renderer.vx.setTerminalVersion(id),
         .cap_da1 => {
-            state.renderer.vx.queries_done.store(true, .unordered);
+            state.renderer.vx.finishQueries();
         },
         else => {},
     }
@@ -147,7 +139,7 @@ fn stashIncompleteParserTail(state: *State, inp: []const u8) []const u8 {
     var i: usize = 0;
     while (i < inp.len) {
         if (heldEscapeEndsRead(state, inp, i)) {
-            state.held_escape_deadline_ms = std.time.milliTimestamp() + HELD_ESCAPE_MS;
+            state.held_escape_deadline_ms = core.compat.milliTimestamp() + HELD_ESCAPE_MS;
             return stashFromIndex(state, inp, i);
         }
 
@@ -196,7 +188,7 @@ fn handleParsedScrollAction(state: *State, action: input.ScrollAction) bool {
     const p = pane.?;
     if (p.vt.inAltScreen()) return false;
 
-    const now = std.time.milliTimestamp();
+    const now = core.compat.milliTimestamp();
     const acceleration_timeout_ms: i64 = core.constants.Timing.mouse_acceleration_timeout;
 
     switch (action) {
@@ -257,10 +249,39 @@ fn forwardPasteToFocusedPane(state: *State, txt: []const u8) void {
     }
 }
 
+pub fn requestHostClipboard(state: *State) bool {
+    const stdout = std.Io.File.stdout();
+    var buf: [64]u8 = undefined;
+    var writer = stdout.writerStreaming(core.compat.io(), &buf);
+    state.pending_clipboard_refresh = true;
+    state.renderer.vx.requestSystemClipboard(&writer.interface) catch {
+        state.pending_clipboard_refresh = false;
+        return false;
+    };
+    return true;
+}
+
 fn sendEncodedPasteToPane(state: *State, pane: *Pane, txt: []const u8) void {
     if (txt.len == 0) return;
+    core.vt.setHostClipboard(txt);
+
+    if (pane.vt.pasteViaMode5522(txt)) {
+        const replies = pane.vt.takePtyResponses();
+        if (replies.len > 0) {
+            defer pane.vt.allocator.free(replies);
+            state.writePaneInput(pane, replies);
+        }
+        return;
+    }
 
     const opts = ghostty.input.PasteOptions.fromTerminal(&pane.vt.terminal);
+    if (!ghostty.input.isSafePasteWith(txt, opts)) {
+        if (std.mem.indexOf(u8, txt, "\x1b[201~") != null) {
+            log.warn("paste contained bracketed-paste terminator; sanitizing via encodePaste", .{});
+            state.notifications.show("Sanitized unsafe escape sequence in paste");
+            state.needs_render = true;
+        }
+    }
     const vecs = ghostty.input.encodePaste(txt, opts) catch |err| switch (err) {
         error.MutableRequired => {
             const copy = state.allocator.dupe(u8, txt) catch |alloc_err| {
@@ -432,7 +453,7 @@ fn handleHostColorReport(state: *State, report: vaxis.Color.Report, raw: []const
         .cursor => .cursor,
         .index => |index| .{ .palette = index },
     };
-    switch (state.host_colors.handleReport(.{ .key = key, .value = report.value }, std.time.milliTimestamp())) {
+    switch (state.host_colors.handleReport(.{ .key = key, .value = report.value }, core.compat.milliTimestamp())) {
         .unowned => return false,
         .cached => |changed| {
             if (changed) {
@@ -449,10 +470,10 @@ fn handleHostColorReport(state: *State, report: vaxis.Color.Report, raw: []const
 }
 
 fn refreshAllHostColors(state: *State) void {
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     var buffer: [1024]u8 = undefined;
-    var writer = stdout.writer(&buffer);
-    state.host_colors.queryAll(&writer.interface, std.time.milliTimestamp()) catch |err| {
+    var writer = stdout.writerStreaming(core.compat.io(), &buffer);
+    state.host_colors.queryAll(&writer.interface, core.compat.milliTimestamp()) catch |err| {
         core.logging.logError("terminal", "failed to refresh host colours", err);
     };
     writer.interface.flush() catch |err| {
@@ -698,7 +719,7 @@ fn handleMuxLevelPopup(state: *State, parsed_event: ?vaxis.Event) bool {
                                 .exit_intent => {
                                     // Shell will exit itself; we only approve.
                                     // Arm a short window to skip the later "Shell exited" confirm.
-                                    state.exit_intent_deadline_ms = std.time.milliTimestamp() + 5000;
+                                    state.exit_intent_deadline_ms = core.compat.milliTimestamp() + 5000;
                                 },
                                 .detach => actions.performDetach(state),
                                 .disown => actions.performDisown(state),
@@ -1027,6 +1048,11 @@ fn handleParsedNonKeyEvent(state: *State, ev: vaxis.Event) bool {
         },
         .paste => |txt| {
             defer state.allocator.free(txt);
+            core.vt.setHostClipboard(txt);
+            if (state.pending_clipboard_refresh) {
+                state.pending_clipboard_refresh = false;
+                return true;
+            }
             forwardPasteToFocusedPane(state, txt);
             return true;
         },
@@ -1037,7 +1063,31 @@ fn handleParsedNonKeyEvent(state: *State, ev: vaxis.Event) bool {
             applyInBandWinsize(state, ws);
             return true;
         },
-        .color_scheme => {
+        .color_scheme => |scheme| {
+            const gs: ghostty.device_status.ColorScheme = switch (scheme) {
+                .dark => .dark,
+                .light => .light,
+            };
+            const changed = core.vt.setHostColorScheme(gs);
+            if (changed) {
+                const seq: []const u8 = switch (gs) {
+                    .dark => "\x1b[?997;1n",
+                    .light => "\x1b[?997;2n",
+                };
+                for (state.view.tab_views.items) |*tab| {
+                    var it = tab.layout.splitIterator();
+                    while (it.next()) |pane| {
+                        if (pane.*.vt.terminal.modes.get(.report_color_scheme)) {
+                            pane.*.write(seq) catch {};
+                        }
+                    }
+                }
+                for (state.view.float_views.items) |fpane| {
+                    if (fpane.vt.terminal.modes.get(.report_color_scheme)) {
+                        fpane.write(seq) catch {};
+                    }
+                }
+            }
             refreshAllHostColors(state);
             state.renderer.invalidate();
             state.needs_render = true;
@@ -1045,9 +1095,21 @@ fn handleParsedNonKeyEvent(state: *State, ev: vaxis.Event) bool {
         },
         .key_press => |k| return isModifierOnlyKey(k.codepoint),
         .key_release => |k| return isModifierOnlyKey(k.codepoint),
+        .focus_in => {
+            if (resolveFocusedPaneForInput(state)) |pane| {
+                state_sync.sendFocusEventToPane(state, pane, .gained);
+            }
+            return true;
+        },
+        .focus_out => {
+            if (resolveFocusedPaneForInput(state)) |pane| {
+                state_sync.sendFocusEventToPane(state, pane, .lost);
+            }
+            return true;
+        },
         .color_report,
-        .focus_in,
-        .focus_out,
+        .cursor_position,
+        .terminal_version,
         .cap_kitty_keyboard,
         .cap_kitty_graphics,
         .cap_rgb,
@@ -1055,6 +1117,7 @@ fn handleParsedNonKeyEvent(state: *State, ev: vaxis.Event) bool {
         .cap_sgr_pixels,
         .cap_color_scheme_updates,
         .cap_multi_cursor,
+        .cap_program_status,
         .cap_da1,
         => return true,
     }
@@ -1098,6 +1161,13 @@ fn dispatchParsedEvent(state: *State, parsed: anytype) ParsedDispatchResult {
             // Never leak internal probe keys or bare modifier keys to panes.
             if ((state.terminal_query_in_flight and k.codepoint == vaxis.Key.f3) or isModifierOnlyKey(k.codepoint)) {
                 return .{ .consumed = true, .quit = false, .parsed_event = ev, .consumed_bytes = parsed.n };
+            }
+            if (keybinds.keyTargetPane(state)) |pane| {
+                var out: [64]u8 = undefined;
+                if (key_translate.encodeVaxisKey(&out, k, .press, &pane.vt.terminal)) |encoded| {
+                    keybinds.forwardInputToFocusedPaneWithEvent(state, encoded, null);
+                    return .{ .consumed = true, .quit = false, .parsed_event = ev, .consumed_bytes = parsed.n };
+                }
             }
             return .{ .consumed = false, .quit = false, .parsed_event = ev, .consumed_bytes = parsed.n };
         },
@@ -1499,7 +1569,7 @@ fn parseLikelyTerminalCsiReplyLen(inp: []const u8, start: usize) usize {
 /// the pane.
 pub fn flushHeldEscape(state: *State) void {
     if (state.held_escape_deadline_ms == 0) return;
-    if (std.time.milliTimestamp() < state.held_escape_deadline_ms) return;
+    if (core.compat.milliTimestamp() < state.held_escape_deadline_ms) return;
     state.held_escape_deadline_ms = 0;
     if (state.stdin_tail.items.len == 0) return;
 
@@ -1523,7 +1593,7 @@ pub fn handleInput(state: *State, input_bytes: []const u8) void {
     if (available_input.len == 0) return;
     var effective_input = available_input;
 
-    if (state.drop_input_until_ms != 0 and std.time.milliTimestamp() >= state.drop_input_until_ms) {
+    if (state.drop_input_until_ms != 0 and core.compat.milliTimestamp() >= state.drop_input_until_ms) {
         // The float's trigger-key window closed without any input arriving, so
         // this batch is genuine user input — deliver it. Without this expiry the
         // arm sat pending forever and ate whatever was typed next.

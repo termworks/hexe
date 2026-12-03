@@ -1,6 +1,7 @@
 const std = @import("std");
 const commands_mod = @import("cli_commands");
 const core = @import("core");
+const compat = core.compat;
 const cli_cmds = commands_mod.com;
 const cli_ui = core.cli_ui;
 
@@ -18,7 +19,6 @@ fn parseUuid32Hex(text: []const u8) ?[32]u8 {
 
 pub fn runPopNotify(allocator: std.mem.Allocator, uuid: []const u8, timeout: i32, message: []const u8) !void {
     const wire = core.wire;
-    const posix = std.posix;
 
     if (message.len == 0) {
         cli_ui.printErr("message is required", .{});
@@ -32,7 +32,7 @@ pub fn runPopNotify(allocator: std.mem.Allocator, uuid: []const u8, timeout: i32
             std.process.exit(1);
         };
     } else {
-        const env_uuid = std.posix.getenv("HEXE_PANE_UUID") orelse {
+        const env_uuid = compat.getenv("HEXE_PANE_UUID") orelse {
             cli_ui.printErr("--uuid required (or run inside hexe terminal)", .{});
             std.process.exit(1);
         };
@@ -43,7 +43,7 @@ pub fn runPopNotify(allocator: std.mem.Allocator, uuid: []const u8, timeout: i32
     }
 
     const fd = cli_cmds.connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer compat.closeFd(fd);
 
     const timeout_ms: i32 = if (timeout > 0) timeout else 3000;
     const tn = wire.TargetedNotify{
@@ -58,7 +58,6 @@ pub fn runPopNotify(allocator: std.mem.Allocator, uuid: []const u8, timeout: i32
 
 pub fn runPopConfirm(allocator: std.mem.Allocator, uuid: []const u8, timeout: i32, message: []const u8) !void {
     const wire = core.wire;
-    const posix = std.posix;
 
     if (message.len == 0) {
         // Must NOT be a plain `return`: main exits 0 on a normal return, and
@@ -77,7 +76,7 @@ pub fn runPopConfirm(allocator: std.mem.Allocator, uuid: []const u8, timeout: i3
             std.process.exit(1);
         };
     } else {
-        const env_uuid = std.posix.getenv("HEXE_PANE_UUID") orelse {
+        const env_uuid = compat.getenv("HEXE_PANE_UUID") orelse {
             cli_ui.printErr("--uuid required (or run inside hexe terminal)", .{});
             std.process.exit(1);
         };
@@ -96,7 +95,7 @@ pub fn runPopConfirm(allocator: std.mem.Allocator, uuid: []const u8, timeout: i3
         .msg_len = @intCast(message.len),
     };
     wire.writeControlWithTrail(fd, .pop_confirm, std.mem.asBytes(&pc), message) catch {
-        posix.close(fd);
+        compat.closeFd(fd);
         std.process.exit(1);
     };
 
@@ -106,19 +105,19 @@ pub fn runPopConfirm(allocator: std.mem.Allocator, uuid: []const u8, timeout: i3
     // pop_response (user action or its own timeout), and a dead connection ends
     // the wait via EOF.
     const hdr = wire.readControlHeaderBlocking(fd) catch {
-        posix.close(fd);
+        compat.closeFd(fd);
         std.process.exit(1);
     };
     const msg_type: wire.MsgType = @enumFromInt(hdr.msg_type);
     if (msg_type != .pop_response or hdr.payload_len < @sizeOf(wire.PopResponse)) {
-        posix.close(fd);
+        compat.closeFd(fd);
         std.process.exit(1);
     }
     const resp = wire.readStruct(wire.PopResponse, fd) catch {
-        posix.close(fd);
+        compat.closeFd(fd);
         std.process.exit(1);
     };
-    posix.close(fd);
+    compat.closeFd(fd);
 
     if (resp.response_type == 1) {
         std.process.exit(0);
@@ -128,7 +127,6 @@ pub fn runPopConfirm(allocator: std.mem.Allocator, uuid: []const u8, timeout: i3
 
 pub fn runPopChoose(allocator: std.mem.Allocator, uuid: []const u8, timeout: i32, items: []const u8, message: []const u8) !void {
     const wire = core.wire;
-    const posix = std.posix;
 
     if (items.len == 0) {
         cli_ui.printErr("--items is required", .{});
@@ -142,7 +140,7 @@ pub fn runPopChoose(allocator: std.mem.Allocator, uuid: []const u8, timeout: i32
             std.process.exit(1);
         };
     } else {
-        const env_uuid = std.posix.getenv("HEXE_PANE_UUID") orelse {
+        const env_uuid = compat.getenv("HEXE_PANE_UUID") orelse {
             cli_ui.printErr("--uuid required (or run inside hexe terminal)", .{});
             std.process.exit(1);
         };
@@ -185,7 +183,7 @@ pub fn runPopChoose(allocator: std.mem.Allocator, uuid: []const u8, timeout: i32
         .item_count = item_count,
     };
     wire.writeControlWithTrail(fd, .pop_choose, std.mem.asBytes(&pc), trail.items) catch {
-        posix.close(fd);
+        compat.closeFd(fd);
         std.process.exit(1);
     };
 
@@ -195,19 +193,19 @@ pub fn runPopChoose(allocator: std.mem.Allocator, uuid: []const u8, timeout: i32
     // pop_response (user action or its own timeout), and a dead connection ends
     // the wait via EOF.
     const hdr = wire.readControlHeaderBlocking(fd) catch {
-        posix.close(fd);
+        compat.closeFd(fd);
         std.process.exit(1);
     };
     const msg_type: wire.MsgType = @enumFromInt(hdr.msg_type);
     if (msg_type != .pop_response or hdr.payload_len < @sizeOf(wire.PopResponse)) {
-        posix.close(fd);
+        compat.closeFd(fd);
         std.process.exit(1);
     }
     const resp = wire.readStruct(wire.PopResponse, fd) catch {
-        posix.close(fd);
+        compat.closeFd(fd);
         std.process.exit(1);
     };
-    posix.close(fd);
+    compat.closeFd(fd);
 
     if (resp.response_type == 2) {
         print("{d}\n", .{resp.selected_idx});

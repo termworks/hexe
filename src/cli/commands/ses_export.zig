@@ -126,14 +126,17 @@ pub fn run(allocator: std.mem.Allocator, session_id: []const u8, output_path: []
 
     // Write to file or stdout
     if (output_path.len > 0) {
-        const file = try std.fs.cwd().createFile(output_path, .{ .mode = 0o600 });
-        defer file.close();
-        try file.writeAll(state_payload);
-        var out = std.fs.File.stdout().deprecatedWriter();
+        const io = core.compat.io();
+        const file = try core.compat.createFile(output_path, .{ .permissions = .fromMode(0o600) });
+        defer file.close(io);
+        try core.compat.fileWriteAll(file, state_payload);
+        var out_buf: [4096]u8 = undefined;
+        var out_w = std.Io.File.stdout().writer(io, &out_buf);
+        const out = &out_w.interface;
+        defer out.flush() catch {};
         const p = cli_ui.Palette.forStdout();
         try out.print("{s}✓{s} Session exported to: {s}{s}{s}\n", .{ p.success, p.reset, p.bold, output_path, p.reset });
     } else {
-        const stdout = std.fs.File.stdout();
-        try stdout.writeAll(state_payload);
+        try core.compat.stdoutWriteAll(state_payload);
     }
 }

@@ -92,13 +92,22 @@ fn modeValue(vt: *const core.VT, mode: u16, private: bool) ?bool {
 
     return switch (mode) {
         25 => vt.terminal.modes.get(.cursor_visible),
+        67 => vt.terminal.modes.get(.backarrow_key_mode),
         1000 => vt.terminal.modes.get(.mouse_event_normal),
         1002 => vt.terminal.modes.get(.mouse_event_button),
         1003 => vt.terminal.modes.get(.mouse_event_any),
+        1004 => vt.terminal.modes.get(.focus_event),
+        1005 => vt.terminal.modes.get(.mouse_format_utf8),
         1006 => vt.terminal.modes.get(.mouse_format_sgr),
+        1015 => vt.terminal.modes.get(.mouse_format_urxvt),
+        1016 => vt.terminal.modes.get(.mouse_format_sgr_pixels),
+        1036 => vt.terminal.modes.get(.alt_esc_prefix),
         1049 => vt.terminal.modes.get(.alt_screen_save_cursor_clear_enter),
         2004 => vt.terminal.modes.get(.bracketed_paste),
         2026 => vt.terminal.modes.get(.synchronized_output),
+        2027 => vt.terminal.modes.get(.grapheme_cluster),
+        2031 => vt.terminal.modes.get(.report_color_scheme),
+        2048 => vt.terminal.modes.get(.in_band_size_reports),
         else => null,
     };
 }

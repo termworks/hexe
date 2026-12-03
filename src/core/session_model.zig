@@ -87,15 +87,15 @@ pub const SessionLayoutNode = union(enum) {
 };
 
 pub fn layoutNodeToJson(allocator: std.mem.Allocator, node: ?*const SessionLayoutNode) ![]u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    errdefer buf.deinit(allocator);
-    var writer = buf.writer(allocator);
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    errdefer aw.deinit();
+    const writer = &aw.writer;
     if (node) |root| {
         try serializeLayoutNode(writer, root);
     } else {
         try writer.writeAll("null");
     }
-    return buf.toOwnedSlice(allocator);
+    return aw.toOwnedSlice();
 }
 
 pub fn layoutNodeFromJson(allocator: std.mem.Allocator, json: []const u8) !?*SessionLayoutNode {
@@ -491,9 +491,9 @@ pub const SessionSnapshot = struct {
     }
 
     pub fn toJson(self: *const SessionSnapshot, allocator: std.mem.Allocator) ![]u8 {
-        var buf: std.ArrayList(u8) = .empty;
-        errdefer buf.deinit(allocator);
-        var writer = buf.writer(allocator);
+        var aw: std.Io.Writer.Allocating = .init(allocator);
+        errdefer aw.deinit();
+        const writer = &aw.writer;
 
         try writer.writeAll("{");
         try writer.writeAll("\"version\":1,");
@@ -602,7 +602,7 @@ pub const SessionSnapshot = struct {
         try writer.writeAll("]");
 
         try writer.writeAll("}");
-        return buf.toOwnedSlice(allocator);
+        return aw.toOwnedSlice();
     }
 
     pub fn fromMuxJson(allocator: std.mem.Allocator, mux_state_json: []const u8) !SessionSnapshot {
@@ -1129,19 +1129,23 @@ fn expectSnapshotEq(a: *const SessionSnapshot, b: *const SessionSnapshot) !void 
     }
 }
 
+fn repeatUuid(comptime ch: u8) [32]u8 {
+    return @splat(ch);
+}
+
 fn buildRichSnapshot(allocator: std.mem.Allocator) !SessionSnapshot {
-    var snap = try SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha-session");
+    var snap = try SessionSnapshot.initMinimal(allocator, repeatUuid('s'), "alpha-session");
     errdefer snap.deinit();
     snap.base_root = try allocator.dupe(u8, "/home/x/proj");
     snap.tab_counter = 3;
     snap.active_tab = 1;
-    snap.active_float_uuid = [_]u8{'f'} ** 32;
-    snap.focused_pane_uuid = [_]u8{'b'} ** 32;
+    snap.active_float_uuid = repeatUuid('f');
+    snap.focused_pane_uuid = repeatUuid('b');
 
     // Tab 0: a single pane.
-    const p0 = [_]u8{'0'} ** 32;
+    const p0 = repeatUuid('0');
     try snap.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = repeatUuid('t'),
         .name = try allocator.dupe(u8, "main"),
         .root = try tsPane(allocator, p0),
         .focused_pane_uuid = p0,
@@ -1149,13 +1153,13 @@ fn buildRichSnapshot(allocator: std.mem.Allocator) !SessionSnapshot {
     });
 
     // Tab 1: nested split h[ a, v[ b, c ] ].
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
-    const pc = [_]u8{'c'} ** 32;
+    const pa = repeatUuid('a');
+    const pb = repeatUuid('b');
+    const pc = repeatUuid('c');
     const inner = try tsSplit(allocator, .vertical, 0.4, try tsPane(allocator, pb), try tsPane(allocator, pc));
     const outer = try tsSplit(allocator, .horizontal, 0.6, try tsPane(allocator, pa), inner);
     try snap.tabs.append(allocator, .{
-        .uuid = [_]u8{'u'} ** 32,
+        .uuid = repeatUuid('u'),
         .name = try allocator.dupe(u8, "work"),
         .root = outer,
         .focused_pane_uuid = pb,
@@ -1164,7 +1168,7 @@ fn buildRichSnapshot(allocator: std.mem.Allocator) !SessionSnapshot {
 
     // A sticky, per-CWD float with non-default geometry.
     try snap.floats.append(allocator, .{
-        .pane_uuid = [_]u8{'f'} ** 32,
+        .pane_uuid = repeatUuid('f'),
         .parent_tab = 1,
         .visible = true,
         .tab_visible = std.math.maxInt(u64),
@@ -1181,7 +1185,7 @@ fn buildRichSnapshot(allocator: std.mem.Allocator) !SessionSnapshot {
 
     // Pane map entries (split + float kinds).
     try snap.panes.put(pa, .{ .uuid = pa, .kind = .split, .parent_tab = 1 });
-    try snap.panes.put([_]u8{'f'} ** 32, .{ .uuid = [_]u8{'f'} ** 32, .kind = .float, .sticky = true, .is_pwd = true, .float_key = 'g' });
+    try snap.panes.put(repeatUuid('f'), .{ .uuid = repeatUuid('f'), .kind = .float, .sticky = true, .is_pwd = true, .float_key = 'g' });
 
     return snap;
 }
@@ -1221,7 +1225,7 @@ test "SessionSnapshot: clone is a deep, independent copy" {
 
 test "SessionSnapshot: minimal (no tabs/floats/panes) round-trips" {
     const allocator = testing.allocator;
-    var snap = try SessionSnapshot.initMinimal(allocator, [_]u8{'z'} ** 32, "empty");
+    var snap = try SessionSnapshot.initMinimal(allocator, repeatUuid('z'), "empty");
     defer snap.deinit();
 
     const json = try snap.toJson(allocator);
@@ -1235,19 +1239,19 @@ test "SessionSnapshot: minimal (no tabs/floats/panes) round-trips" {
 
 test "SessionSnapshot: deep-nested split layout survives round-trip" {
     const allocator = testing.allocator;
-    var snap = try SessionSnapshot.initMinimal(allocator, [_]u8{'d'} ** 32, "deep");
+    var snap = try SessionSnapshot.initMinimal(allocator, repeatUuid('d'), "deep");
     defer snap.deinit();
 
     // Left-leaning chain: h[ h[ h[ p1, p2 ], p3 ], p4 ].
-    const p1 = [_]u8{'1'} ** 32;
-    const p2 = [_]u8{'2'} ** 32;
-    const p3 = [_]u8{'3'} ** 32;
-    const p4 = [_]u8{'4'} ** 32;
+    const p1 = repeatUuid('1');
+    const p2 = repeatUuid('2');
+    const p3 = repeatUuid('3');
+    const p4 = repeatUuid('4');
     const l1 = try tsSplit(allocator, .horizontal, 0.3, try tsPane(allocator, p1), try tsPane(allocator, p2));
     const l2 = try tsSplit(allocator, .vertical, 0.55, l1, try tsPane(allocator, p3));
     const root = try tsSplit(allocator, .horizontal, 0.7, l2, try tsPane(allocator, p4));
     try snap.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = repeatUuid('t'),
         .name = try allocator.dupe(u8, "deep"),
         .root = root,
         .allocator = allocator,
@@ -1295,9 +1299,9 @@ test "SessionSnapshot.fromJson: tolerates unknown/extra fields (forward compat)"
 
 test "SessionSnapshot.fromJson: small tab_visible integer round-trips (non-number_string path)" {
     const allocator = testing.allocator;
-    var snap = try SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "s");
+    var snap = try SessionSnapshot.initMinimal(allocator, repeatUuid('s'), "s");
     defer snap.deinit();
-    try snap.floats.append(allocator, .{ .pane_uuid = [_]u8{'f'} ** 32, .tab_visible = 5, .float_key = 'a' });
+    try snap.floats.append(allocator, .{ .pane_uuid = repeatUuid('f'), .tab_visible = 5, .float_key = 'a' });
 
     const json = try snap.toJson(allocator);
     defer allocator.free(json);
@@ -1308,9 +1312,9 @@ test "SessionSnapshot.fromJson: small tab_visible integer round-trips (non-numbe
 
 test "layoutContainsPaneUuid: finds panes at any depth" {
     const allocator = testing.allocator;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
-    const pc = [_]u8{'c'} ** 32;
+    const pa = repeatUuid('a');
+    const pb = repeatUuid('b');
+    const pc = repeatUuid('c');
     const inner = try tsSplit(allocator, .vertical, 0.5, try tsPane(allocator, pb), try tsPane(allocator, pc));
     const root = try tsSplit(allocator, .horizontal, 0.5, try tsPane(allocator, pa), inner);
     defer {
@@ -1320,13 +1324,13 @@ test "layoutContainsPaneUuid: finds panes at any depth" {
     try testing.expect(layoutContainsPaneUuid(root, pa));
     try testing.expect(layoutContainsPaneUuid(root, pb));
     try testing.expect(layoutContainsPaneUuid(root, pc));
-    try testing.expect(!layoutContainsPaneUuid(root, [_]u8{'z'} ** 32));
+    try testing.expect(!layoutContainsPaneUuid(root, repeatUuid('z')));
 }
 
 test "splitPaneInLayout: splits a leaf into a split of two panes" {
     const allocator = testing.allocator;
-    const pa = [_]u8{'a'} ** 32;
-    const pnew = [_]u8{'n'} ** 32;
+    const pa = repeatUuid('a');
+    const pnew = repeatUuid('n');
     const root = try tsPane(allocator, pa);
     defer {
         root.deinit(allocator);
@@ -1338,14 +1342,14 @@ test "splitPaneInLayout: splits a leaf into a split of two panes" {
     try testing.expect(layoutContainsPaneUuid(root, pa));
     try testing.expect(layoutContainsPaneUuid(root, pnew));
     // Splitting a non-existent source is a no-op that reports false.
-    try testing.expect(!try splitPaneInLayout(allocator, root, [_]u8{'z'} ** 32, [_]u8{'q'} ** 32, .horizontal));
+    try testing.expect(!try splitPaneInLayout(allocator, root, repeatUuid('z'), repeatUuid('q'), .horizontal));
 }
 
 test "replacePaneUuidInLayout: renames a pane in place" {
     const allocator = testing.allocator;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
-    const pnew = [_]u8{'x'} ** 32;
+    const pa = repeatUuid('a');
+    const pb = repeatUuid('b');
+    const pnew = repeatUuid('x');
     const root = try tsSplit(allocator, .horizontal, 0.5, try tsPane(allocator, pa), try tsPane(allocator, pb));
     defer {
         root.deinit(allocator);
@@ -1354,14 +1358,14 @@ test "replacePaneUuidInLayout: renames a pane in place" {
     try testing.expect(replacePaneUuidInLayout(root, pb, pnew));
     try testing.expect(!layoutContainsPaneUuid(root, pb));
     try testing.expect(layoutContainsPaneUuid(root, pnew));
-    try testing.expect(!replacePaneUuidInLayout(root, [_]u8{'z'} ** 32, pnew));
+    try testing.expect(!replacePaneUuidInLayout(root, repeatUuid('z'), pnew));
 }
 
 test "layoutNodeToJson/fromJson: split tree survives a node round-trip" {
     const allocator = testing.allocator;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
-    const pc = [_]u8{'c'} ** 32;
+    const pa = repeatUuid('a');
+    const pb = repeatUuid('b');
+    const pc = repeatUuid('c');
     const inner = try tsSplit(allocator, .vertical, 0.35, try tsPane(allocator, pb), try tsPane(allocator, pc));
     const root = try tsSplit(allocator, .horizontal, 0.65, try tsPane(allocator, pa), inner);
     defer {
@@ -1383,11 +1387,11 @@ test "layoutNodeToJson/fromJson: split tree survives a node round-trip" {
 
 test "SessionSnapshot.fromJson: mux-root (frontend reattach) format parses id-based layout + floats" {
     const allocator = testing.allocator;
-    const su = "s" ** 32;
-    const tu = "t" ** 32;
-    const au = "a" ** 32;
-    const bu = "b" ** 32;
-    const fju = "f" ** 32;
+    const su = "ssssssssssssssssssssssssssssssss";
+    const tu = "tttttttttttttttttttttttttttttttt";
+    const au = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const bu = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const fju = "ffffffffffffffffffffffffffffffff";
 
     // The frontend sends this shape on reattach: id-based `splits` per tab, an
     // id-referencing layout `tree`, and no top-level `panes` key (→ fromMuxRoot).
@@ -1432,8 +1436,8 @@ test "SessionSnapshot.fromJson: mux-root (frontend reattach) format parses id-ba
 
 test "removePaneFromLayout: removing a leaf collapses its parent split to the sibling" {
     const allocator = testing.allocator;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
+    const pa = repeatUuid('a');
+    const pb = repeatUuid('b');
     var maybe_root: ?*SessionLayoutNode = try tsSplit(allocator, .horizontal, 0.5, try tsPane(allocator, pa), try tsPane(allocator, pb));
     defer freeLayoutClone(allocator, maybe_root);
 
@@ -1445,9 +1449,9 @@ test "removePaneFromLayout: removing a leaf collapses its parent split to the si
 
 test "removePaneFromLayout: nested tree collapses the inner split" {
     const allocator = testing.allocator;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
-    const pc = [_]u8{'c'} ** 32;
+    const pa = repeatUuid('a');
+    const pb = repeatUuid('b');
+    const pc = repeatUuid('c');
     // h[ a, v[ b, c ] ]
     const inner = try tsSplit(allocator, .vertical, 0.4, try tsPane(allocator, pb), try tsPane(allocator, pc));
     var maybe_root: ?*SessionLayoutNode = try tsSplit(allocator, .horizontal, 0.6, try tsPane(allocator, pa), inner);
@@ -1464,7 +1468,7 @@ test "removePaneFromLayout: nested tree collapses the inner split" {
 
 test "removePaneFromLayout: removing the only pane empties the layout" {
     const allocator = testing.allocator;
-    const pa = [_]u8{'a'} ** 32;
+    const pa = repeatUuid('a');
     var maybe_root: ?*SessionLayoutNode = try tsPane(allocator, pa);
     defer freeLayoutClone(allocator, maybe_root);
     try testing.expect(try removePaneFromLayout(allocator, &maybe_root, pa));
@@ -1473,11 +1477,11 @@ test "removePaneFromLayout: removing the only pane empties the layout" {
 
 test "removePaneFromLayout: removing a missing pane leaves the tree unchanged" {
     const allocator = testing.allocator;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
+    const pa = repeatUuid('a');
+    const pb = repeatUuid('b');
     var maybe_root: ?*SessionLayoutNode = try tsSplit(allocator, .horizontal, 0.5, try tsPane(allocator, pa), try tsPane(allocator, pb));
     defer freeLayoutClone(allocator, maybe_root);
-    try testing.expect(!(try removePaneFromLayout(allocator, &maybe_root, [_]u8{'z'} ** 32)));
+    try testing.expect(!(try removePaneFromLayout(allocator, &maybe_root, repeatUuid('z'))));
     const r = maybe_root orelse return error.TestUnexpectedResult;
     try testing.expect(r.* == .split);
     try testing.expect(layoutContainsPaneUuid(r, pa));
@@ -1486,8 +1490,8 @@ test "removePaneFromLayout: removing a missing pane leaves the tree unchanged" {
 
 test "setSplitRatioByAnchors: sets and clamps the ratio between two sibling panes" {
     const allocator = testing.allocator;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
+    const pa = repeatUuid('a');
+    const pb = repeatUuid('b');
     const root = try tsSplit(allocator, .horizontal, 0.5, try tsPane(allocator, pa), try tsPane(allocator, pb));
     defer {
         root.deinit(allocator);
@@ -1500,20 +1504,20 @@ test "setSplitRatioByAnchors: sets and clamps the ratio between two sibling pane
     _ = setSplitRatioByAnchors(root, pa, pb, 0.01); // clamp low
     try testing.expectApproxEqAbs(@as(f32, 0.1), root.split.ratio, 0.0005);
     // A missing/non-sibling anchor is rejected.
-    try testing.expect(!setSplitRatioByAnchors(root, pa, [_]u8{'z'} ** 32, 0.5));
+    try testing.expect(!setSplitRatioByAnchors(root, pa, repeatUuid('z'), 0.5));
 }
 
 test "SessionSnapshot: names with JSON-special + unicode chars survive round-trip" {
     const allocator = testing.allocator;
     // Quotes, backslash, newline, tab, control char, unicode, emoji.
     const nasty = "a\"b\\c\nd\te\x01f\u{00e9}g\u{4e2d}h\u{1f600}";
-    var snap = try SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, nasty);
+    var snap = try SessionSnapshot.initMinimal(allocator, repeatUuid('s'), nasty);
     defer snap.deinit();
     snap.base_root = try allocator.dupe(u8, "/pa\"th\\with\nnewline");
     try snap.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = repeatUuid('t'),
         .name = try allocator.dupe(u8, "tab\"with\\stuff\t\u{263a}"),
-        .root = try tsPane(allocator, [_]u8{'p'} ** 32),
+        .root = try tsPane(allocator, repeatUuid('p')),
         .allocator = allocator,
     });
 
@@ -1529,11 +1533,11 @@ test "SessionSnapshot: names with JSON-special + unicode chars survive round-tri
 
 test "SessionSnapshot: float geometry boundary values round-trip" {
     const allocator = testing.allocator;
-    var snap = try SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "s");
+    var snap = try SessionSnapshot.initMinimal(allocator, repeatUuid('s'), "s");
     defer snap.deinit();
     // Extremes: 0 and 255 for u8 geometry, tab_visible = 0 and 1.
-    try snap.floats.append(allocator, .{ .pane_uuid = [_]u8{'1'} ** 32, .tab_visible = 0, .width_pct = 0, .height_pct = 255, .pos_x_pct = 255, .pos_y_pct = 0, .pad_x = 255, .pad_y = 0, .float_key = 255 });
-    try snap.floats.append(allocator, .{ .pane_uuid = [_]u8{'2'} ** 32, .tab_visible = 1, .width_pct = 100, .float_key = 0 });
+    try snap.floats.append(allocator, .{ .pane_uuid = repeatUuid('1'), .tab_visible = 0, .width_pct = 0, .height_pct = 255, .pos_x_pct = 255, .pos_y_pct = 0, .pad_x = 255, .pad_y = 0, .float_key = 255 });
+    try snap.floats.append(allocator, .{ .pane_uuid = repeatUuid('2'), .tab_visible = 1, .width_pct = 100, .float_key = 0 });
 
     const json = try snap.toJson(allocator);
     defer allocator.free(json);
@@ -1550,7 +1554,7 @@ test "SessionSnapshot: float geometry boundary values round-trip" {
 
 test "SessionSnapshot: empty session name and large counters round-trip" {
     const allocator = testing.allocator;
-    var snap = try SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "");
+    var snap = try SessionSnapshot.initMinimal(allocator, repeatUuid('s'), "");
     defer snap.deinit();
     snap.tab_counter = 4_000_000_000;
     snap.active_tab = 999;
@@ -1576,27 +1580,34 @@ test "SessionSnapshot.fromJson: corrupt canonical inputs error, never crash" {
             } else |_| {}
         }
     };
+    const au = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const tu = "tttttttttttttttttttttttttttttttt";
+    const pu = "pppppppppppppppppppppppppppppppp";
     // Has "panes" → canonical path. Each is structurally broken.
     try T.expectErr(allocator, "{\"panes\":[],\"session_name\":\"x\",\"tabs\":[],\"floats\":[]}"); // no uuid
     // uuid wrong length (31 chars).
     try T.expectErr(allocator, "{\"panes\":[],\"uuid\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"session_name\":\"x\",\"tabs\":[],\"floats\":[]}");
     // tabs is an object, not an array.
-    try T.expectErr(allocator, "{\"panes\":[],\"uuid\":\"" ++ ("a" ** 32) ++ "\",\"session_name\":\"x\",\"tabs\":{},\"floats\":[]}");
+    try T.expectErr(allocator, "{\"panes\":[],\"uuid\":\"" ++ au ++ "\",\"session_name\":\"x\",\"tabs\":{},\"floats\":[]}");
     // A split tree node missing its "second" child.
-    try T.expectErr(allocator, "{\"panes\":[],\"uuid\":\"" ++ ("a" ** 32) ++ "\",\"session_name\":\"x\"," ++
-        "\"tabs\":[{\"uuid\":\"" ++ ("t" ** 32) ++ "\",\"name\":\"T\",\"root\":{\"type\":\"split\",\"dir\":\"h\",\"ratio\":0.5,\"first\":{\"type\":\"pane\",\"uuid\":\"" ++ ("p" ** 32) ++ "\"}}}],\"floats\":[]}");
+    try T.expectErr(allocator, "{\"panes\":[],\"uuid\":\"" ++ au ++ "\",\"session_name\":\"x\"," ++
+        "\"tabs\":[{\"uuid\":\"" ++ tu ++ "\",\"name\":\"T\",\"root\":{\"type\":\"split\",\"dir\":\"h\",\"ratio\":0.5,\"first\":{\"type\":\"pane\",\"uuid\":\"" ++ pu ++ "\"}}}],\"floats\":[]}");
     // A canonical pane node with no uuid.
-    try T.expectErr(allocator, "{\"panes\":[],\"uuid\":\"" ++ ("a" ** 32) ++ "\",\"session_name\":\"x\"," ++
-        "\"tabs\":[{\"uuid\":\"" ++ ("t" ** 32) ++ "\",\"name\":\"T\",\"root\":{\"type\":\"pane\"}}],\"floats\":[]}");
+    try T.expectErr(allocator, "{\"panes\":[],\"uuid\":\"" ++ au ++ "\",\"session_name\":\"x\"," ++
+        "\"tabs\":[{\"uuid\":\"" ++ tu ++ "\",\"name\":\"T\",\"root\":{\"type\":\"pane\"}}],\"floats\":[]}");
 }
 
 test "SessionSnapshot.fromJson: wrong field types degrade gracefully (no crash)" {
     const allocator = testing.allocator;
+    const au = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const tu = "tttttttttttttttttttttttttttttttt";
+    const pu = "pppppppppppppppppppppppppppppppp";
+    const qu = "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
     // active_tab / tab_counter as strings → default to 0 (intField returns null).
     // ratio as a string in a split → floatField returns null → default 0.5.
-    const json = "{\"panes\":[],\"uuid\":\"" ++ ("a" ** 32) ++ "\",\"session_name\":\"x\"," ++
+    const json = "{\"panes\":[],\"uuid\":\"" ++ au ++ "\",\"session_name\":\"x\"," ++
         "\"active_tab\":\"nope\",\"tab_counter\":\"lots\"," ++
-        "\"tabs\":[{\"uuid\":\"" ++ ("t" ** 32) ++ "\",\"name\":\"T\",\"root\":{\"type\":\"split\",\"dir\":\"h\",\"ratio\":\"half\",\"first\":{\"type\":\"pane\",\"uuid\":\"" ++ ("p" ** 32) ++ "\"},\"second\":{\"type\":\"pane\",\"uuid\":\"" ++ ("q" ** 32) ++ "\"}}}],\"floats\":[]}";
+        "\"tabs\":[{\"uuid\":\"" ++ tu ++ "\",\"name\":\"T\",\"root\":{\"type\":\"split\",\"dir\":\"h\",\"ratio\":\"half\",\"first\":{\"type\":\"pane\",\"uuid\":\"" ++ pu ++ "\"},\"second\":{\"type\":\"pane\",\"uuid\":\"" ++ qu ++ "\"}}}],\"floats\":[]}";
     var snap = try SessionSnapshot.fromJson(allocator, json);
     defer snap.deinit();
     try testing.expectEqual(@as(usize, 0), snap.active_tab);
@@ -1606,31 +1617,35 @@ test "SessionSnapshot.fromJson: wrong field types degrade gracefully (no crash)"
 
 test "SessionSnapshot.fromJson: deep nested split (recursion) does not crash" {
     const allocator = testing.allocator;
+    const au = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const tu = "tttttttttttttttttttttttttttttttt";
+    const pu = "pppppppppppppppppppppppppppppppp";
+    const qu = "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
     // Build a 40-deep left-nested split JSON.
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(allocator);
-    const w = buf.writer(allocator);
-    try w.writeAll("{\"panes\":[],\"uuid\":\"" ++ ("a" ** 32) ++ "\",\"session_name\":\"x\",\"tabs\":[{\"uuid\":\"" ++ ("t" ** 32) ++ "\",\"name\":\"T\",\"root\":");
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const w = &aw.writer;
+    try w.writeAll("{\"panes\":[],\"uuid\":\"" ++ au ++ "\",\"session_name\":\"x\",\"tabs\":[{\"uuid\":\"" ++ tu ++ "\",\"name\":\"T\",\"root\":");
     const depth = 40;
     var i: usize = 0;
     while (i < depth) : (i += 1) {
-        try w.writeAll("{\"type\":\"split\",\"dir\":\"h\",\"ratio\":0.5,\"first\":{\"type\":\"pane\",\"uuid\":\"" ++ ("p" ** 32) ++ "\"},\"second\":");
+        try w.writeAll("{\"type\":\"split\",\"dir\":\"h\",\"ratio\":0.5,\"first\":{\"type\":\"pane\",\"uuid\":\"" ++ pu ++ "\"},\"second\":");
     }
-    try w.writeAll("{\"type\":\"pane\",\"uuid\":\"" ++ ("q" ** 32) ++ "\"}");
+    try w.writeAll("{\"type\":\"pane\",\"uuid\":\"" ++ qu ++ "\"}");
     i = 0;
     while (i < depth) : (i += 1) try w.writeAll("}");
     try w.writeAll("}],\"floats\":[]}");
 
-    var snap = try SessionSnapshot.fromJson(allocator, buf.items);
+    var snap = try SessionSnapshot.fromJson(allocator, aw.written());
     defer snap.deinit();
     try testing.expect(snap.tabs.items[0].root.?.* == .split);
 }
 
 test "setSplitRatioByAnchors: selects the correct split in a multi-level tree" {
     const allocator = testing.allocator;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
-    const pc = [_]u8{'c'} ** 32;
+    const pa = repeatUuid('a');
+    const pb = repeatUuid('b');
+    const pc = repeatUuid('c');
     // h[ v[ a, b ], c ] — outer horizontal, inner vertical.
     const inner = try tsSplit(allocator, .vertical, 0.5, try tsPane(allocator, pa), try tsPane(allocator, pb));
     const root = try tsSplit(allocator, .horizontal, 0.5, inner, try tsPane(allocator, pc));
@@ -1649,9 +1664,9 @@ test "setSplitRatioByAnchors: selects the correct split in a multi-level tree" {
 
 test "replacePaneUuidInLayout: replaces the first match only" {
     const allocator = testing.allocator;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
-    const px = [_]u8{'x'} ** 32;
+    const pa = repeatUuid('a');
+    const pb = repeatUuid('b');
+    const px = repeatUuid('x');
     const root = try tsSplit(allocator, .horizontal, 0.5, try tsPane(allocator, pa), try tsPane(allocator, pb));
     defer {
         root.deinit(allocator);
@@ -1664,9 +1679,9 @@ test "replacePaneUuidInLayout: replaces the first match only" {
 
 test "splitPaneInLayout: splitting a pane nested inside a split recurses correctly" {
     const allocator = testing.allocator;
-    const pa = [_]u8{'a'} ** 32;
-    const pb = [_]u8{'b'} ** 32;
-    const pnew = [_]u8{'n'} ** 32;
+    const pa = repeatUuid('a');
+    const pb = repeatUuid('b');
+    const pnew = repeatUuid('n');
     // h[ a, b ]; split b → h[ a, v[ b, new ] ].
     const root = try tsSplit(allocator, .horizontal, 0.5, try tsPane(allocator, pa), try tsPane(allocator, pb));
     defer {
@@ -1683,10 +1698,10 @@ test "splitPaneInLayout: splitting a pane nested inside a split recurses correct
 
 test "SessionSnapshot.fromJson mux-root: every float field is read (distinct values)" {
     const allocator = testing.allocator;
-    const su = "s" ** 32;
-    const tu = "t" ** 32;
-    const au = "a" ** 32;
-    const fu = "f" ** 32;
+    const su = "ssssssssssssssssssssssssssssssss";
+    const tu = "tttttttttttttttttttttttttttttttt";
+    const au = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const fu = "ffffffffffffffffffffffffffffffff";
     // Frontend reattach format uses `float_*`-prefixed geometry keys; a field
     // the parser forgets would silently reset to its default on reattach.
     const json = "{\"uuid\":\"" ++ su ++ "\",\"session_name\":\"r\",\"active_tab\":0," ++
@@ -1715,8 +1730,8 @@ test "SessionSnapshot.fromJson mux-root: every float field is read (distinct val
 
 test "a family is grouped by its root, parent or child in hand" {
     const t = testing;
-    const parent_uuid = [_]u8{'p'} ** 32;
-    const child_uuid = [_]u8{'c'} ** 32;
+    const parent_uuid = repeatUuid('p');
+    const child_uuid = repeatUuid('c');
 
     const parent: SessionFloat = .{ .pane_uuid = parent_uuid, .family_index = 0 };
     const child: SessionFloat = .{
@@ -1735,8 +1750,8 @@ test "a family is grouped by its root, parent or child in hand" {
 
 test "family numbers are stable: a closed chip is refilled, not renumbered" {
     const t = testing;
-    const root = [_]u8{'p'} ** 32;
-    const other_root = [_]u8{'o'} ** 32;
+    const root = repeatUuid('p');
+    const other_root = repeatUuid('o');
 
     var floats: std.ArrayList(SessionFloat) = .empty;
     defer floats.deinit(t.allocator);
@@ -1744,10 +1759,10 @@ test "family numbers are stable: a closed chip is refilled, not renumbered" {
 
     // First child is 1, then 2, then 3.
     try t.expectEqual(@as(u8, 1), nextFamilyIndex(floats.items, root));
-    try floats.append(t.allocator, .{ .pane_uuid = [_]u8{'a'} ** 32, .parent_float = root, .family_index = 1 });
+    try floats.append(t.allocator, .{ .pane_uuid = repeatUuid('a'), .parent_float = root, .family_index = 1 });
     try t.expectEqual(@as(u8, 2), nextFamilyIndex(floats.items, root));
-    try floats.append(t.allocator, .{ .pane_uuid = [_]u8{'b'} ** 32, .parent_float = root, .family_index = 2 });
-    try floats.append(t.allocator, .{ .pane_uuid = [_]u8{'c'} ** 32, .parent_float = root, .family_index = 3 });
+    try floats.append(t.allocator, .{ .pane_uuid = repeatUuid('b'), .parent_float = root, .family_index = 2 });
+    try floats.append(t.allocator, .{ .pane_uuid = repeatUuid('c'), .parent_float = root, .family_index = 3 });
     try t.expectEqual(@as(u8, 4), nextFamilyIndex(floats.items, root));
 
     // Close <2>. The others keep their numbers, and the gap is what the next
@@ -1764,11 +1779,11 @@ test "family numbers are stable: a closed chip is refilled, not renumbered" {
 
 test "a float snapshot carries its family through json, both ways" {
     const allocator = testing.allocator;
-    const su = "s" ** 32;
-    const tu = "t" ** 32;
-    const au = "a" ** 32;
-    const pu = "p" ** 32;
-    const cu = "c" ** 32;
+    const su = "ssssssssssssssssssssssssssssssss";
+    const tu = "tttttttttttttttttttttttttttttttt";
+    const au = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const pu = "pppppppppppppppppppppppppppppppp";
+    const cu = "cccccccccccccccccccccccccccccccc";
 
     // A parent and one child, the child sharing the parent's float_key -- which
     // is what makes a single toggle key reach the whole family.
@@ -1813,8 +1828,8 @@ test "a float snapshot carries its family through json, both ways" {
 
 test "a snapshot without family fields loads as top-level floats" {
     const allocator = testing.allocator;
-    const su = "s" ** 32;
-    const fu = "f" ** 32;
+    const su = "ssssssssssssssssssssssssssssssss";
+    const fu = "ffffffffffffffffffffffffffffffff";
     // Exactly what a pre-sub-float daemon wrote: no parent_float, no
     // family_index. It must load, not fail, and look like a lone parent.
     const legacy = "{\"uuid\":\"" ++ su ++ "\",\"session_name\":\"old\",\"active_tab\":0," ++

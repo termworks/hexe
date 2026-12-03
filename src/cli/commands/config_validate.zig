@@ -12,7 +12,7 @@ fn loadConfig(allocator: std.mem.Allocator) !LoadedConfig {
     const config_path = try core.lua_runtime.getActiveConfigPath(allocator);
     errdefer allocator.free(config_path);
 
-    std.fs.accessAbsolute(config_path, .{}) catch {
+    core.compat.accessPath(config_path, .{}) catch {
         print("No config file found; expected location: {s}\n", .{config_path});
         return error.FileNotFound;
     };
@@ -38,7 +38,10 @@ fn unloadConfig(allocator: std.mem.Allocator, loaded: *LoadedConfig) void {
 /// Validate the Hexe configuration file
 pub fn run() !void {
     const allocator = std.heap.page_allocator;
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = core.cli_ui.Palette.forStdout();
 
     var loaded = loadConfig(allocator) catch |err| {
@@ -144,7 +147,10 @@ pub fn runDump() !void {
     var ses = core.SesConfig.load(allocator);
     defer ses.deinit(allocator);
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const cfg = loaded.config;
     const lua_summary = summarizeLuaConfig(allocator, loaded.path);
     try out.print(
@@ -225,10 +231,13 @@ pub fn runPaths() !void {
     defer allocator.free(config_dir);
     const config_path = try core.lua_runtime.getActiveConfigPath(allocator);
     defer allocator.free(config_path);
-    const cwd = try std.fs.cwd().realpathAlloc(allocator, ".");
+    const cwd = try std.Io.Dir.cwd().realPathFileAlloc(core.compat.io(), ".", allocator);
     defer allocator.free(cwd);
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = core.cli_ui.Palette.forStdout();
     try out.print("{s}config_dir:{s}  {s}\n", .{ p.dim, p.reset, config_dir });
     try out.print("{s}config_file:{s} {s}\n", .{ p.dim, p.reset, config_path });

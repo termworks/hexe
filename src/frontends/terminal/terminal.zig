@@ -2,11 +2,6 @@ const std = @import("std");
 const core = @import("core");
 const posix = std.posix;
 
-const c = @cImport({
-    @cInclude("sys/ioctl.h");
-    @cInclude("stdlib.h");
-});
-
 pub const TermSize = struct {
     cols: u16,
     rows: u16,
@@ -14,16 +9,16 @@ pub const TermSize = struct {
 
 /// Get terminal size using ioctl
 pub fn getTermSize() TermSize {
-    var ws: c.winsize = undefined;
-    if (c.ioctl(posix.STDOUT_FILENO, c.TIOCGWINSZ, &ws) == 0) {
+    var ws: posix.winsize = undefined;
+    if (core.compat.ioctlRaw(posix.STDOUT_FILENO, std.os.linux.T.IOCGWINSZ, @intFromPtr(&ws)) == 0) {
         // The same ioctl carries the pixel size Kitty placements are measured
         // against. Terminals that report nothing leave the default standing.
-        if (ws.ws_col > 0 and ws.ws_row > 0) {
-            _ = core.vt.setCellPixels(ws.ws_xpixel / ws.ws_col, ws.ws_ypixel / ws.ws_row);
+        if (ws.col > 0 and ws.row > 0) {
+            _ = core.vt.setCellPixels(ws.xpixel / ws.col, ws.ypixel / ws.row);
         }
         return .{
-            .cols = if (ws.ws_col > 0) ws.ws_col else 80,
-            .rows = if (ws.ws_row > 0) ws.ws_row else 24,
+            .cols = if (ws.col > 0) ws.col else 80,
+            .rows = if (ws.row > 0) ws.row else 24,
         };
     }
     return .{ .cols = 80, .rows = 24 };

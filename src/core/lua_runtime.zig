@@ -1,6 +1,7 @@
 const std = @import("std");
 const names_mod = @import("names.zig");
 const posix = std.posix;
+const compat = @import("compat.zig");
 const zlua = @import("zlua");
 const Lua = zlua.Lua;
 const LuaState = zlua.LuaState;
@@ -43,10 +44,7 @@ fn hexe_autocmd_on(L: ?*LuaState) callconv(.c) c_int {
         lua.raiseError();
     };
 
-    _ = lua.getGlobal("hexe") catch {
-        _ = lua.pushString("hexe module not found");
-        lua.raiseError();
-    };
+    _ = lua.getGlobal("hexe");
     if (lua.typeOf(-1) != .table) {
         lua.pop(1);
         _ = lua.pushString("hexe module is invalid");
@@ -84,18 +82,18 @@ fn hexe_autocmd_on(L: ?*LuaState) callconv(.c) c_int {
             // Stack here: [hexe, __events, existing_fn].
             lua.createTable(2, 0); // [hexe, __events, existing, list]
             lua.pushValue(-2); // existing
-            lua.rawSetIndex(-2, 1);
+            lua.setIndexRaw(-2, 1);
             lua.pushValue(fn_idx); // new
-            lua.rawSetIndex(-2, 2); // [hexe, __events, existing, list]
+            lua.setIndexRaw(-2, 2); // [hexe, __events, existing, list]
             _ = lua.pushString(event_name); // + key
             lua.pushValue(-2); // + list
             lua.setTable(-5); // __events[key] = list; pops key+list
             lua.pop(2); // list, existing
         },
         .table => {
-            const len: i32 = @intCast(lua.rawLen(-1));
+            const len: i32 = @intCast(lua.lenRaw(-1));
             lua.pushValue(fn_idx);
-            lua.rawSetIndex(-2, len + 1);
+            lua.setIndexRaw(-2, len + 1);
             lua.pop(1); // existing table
         },
         else => {
@@ -145,7 +143,7 @@ fn injectRecordTargetHelper(lua: *Lua) void {
         "end; " ++
         "end";
 
-    const z = std.heap.page_allocator.dupeZ(u8, code) catch |alloc_err| {
+    const z = std.heap.page_allocator.dupeSentinel(u8, code, 0) catch |alloc_err| {
         log.warn("failed to allocate record helper Lua chunk: {}", .{alloc_err});
         return;
     };
@@ -204,7 +202,7 @@ fn injectStatusHelpers(lua: *Lua) void {
         "end; " ++
         "end";
 
-    const z = std.heap.page_allocator.dupeZ(u8, code) catch |alloc_err| {
+    const z = std.heap.page_allocator.dupeSentinel(u8, code, 0) catch |alloc_err| {
         log.warn("failed to allocate status helper Lua chunk: {}", .{alloc_err});
         return;
     };
@@ -235,7 +233,7 @@ pub const ConfigResult = struct {
 
 /// Check if unsafe config mode is enabled
 pub fn isUnsafeMode() bool {
-    if (posix.getenv("HEXE_UNRESTRICTED_CONFIG")) |v| {
+    if (compat.getenv("HEXE_UNRESTRICTED_CONFIG")) |v| {
         return std.mem.eql(u8, v, "1");
     }
     // Default to unrestricted mode unless explicitly disabled.
@@ -253,15 +251,15 @@ pub fn setPluginsEnabled(on: bool) void {
 }
 
 pub fn pluginsEnabled() bool {
-    return plugins_enabled and posix.getenv("HEXE_NOPLUGIN") == null;
+    return plugins_enabled and compat.getenv("HEXE_NOPLUGIN") == null;
 }
 
 /// Get the config directory path
 pub fn getConfigDir(allocator: std.mem.Allocator) ![]const u8 {
-    if (posix.getenv("XDG_CONFIG_HOME")) |xdg| {
+    if (compat.getenv("XDG_CONFIG_HOME")) |xdg| {
         return std.fmt.allocPrint(allocator, "{s}/hexe", .{xdg});
     }
-    const home = posix.getenv("HOME") orelse return error.NoHome;
+    const home = compat.getenv("HOME") orelse return error.NoHome;
     return std.fmt.allocPrint(allocator, "{s}/.config/hexe", .{home});
 }
 
@@ -274,7 +272,7 @@ pub fn getConfigDir(allocator: std.mem.Allocator) ![]const u8 {
 /// uses `profiles/<name>.lua` when that file exists, and falls back to the
 /// shared init.lua otherwise, so nothing changes for anyone who has no such file.
 pub fn getActiveConfigPath(allocator: std.mem.Allocator) ![]const u8 {
-    const raw = std.posix.getenv("HEXE_INSTANCE") orelse return getConfigPath(allocator, "init.lua");
+    const raw = compat.getenv("HEXE_INSTANCE") orelse return getConfigPath(allocator, "init.lua");
     if (raw.len == 0 or raw.len > 64) return getConfigPath(allocator, "init.lua");
     // The name arrives from --profile, so it must never reach into the
     // filesystem: anything but a plain name falls back to the shared config.
@@ -287,7 +285,7 @@ pub fn getActiveConfigPath(allocator: std.mem.Allocator) ![]const u8 {
     const dir = try getConfigDir(allocator);
     defer allocator.free(dir);
     const candidate = try std.fmt.allocPrint(allocator, "{s}/profiles/{s}.lua", .{ dir, raw });
-    std.fs.accessAbsolute(candidate, .{}) catch {
+    compat.accessPath(candidate, .{}) catch {
         allocator.free(candidate);
         return getConfigPath(allocator, "init.lua");
     };
@@ -309,7 +307,7 @@ pub fn pushRegisteredCallback(runtime: *LuaRuntime, callback_id: i32) bool {
         return false;
     }
 
-    _ = runtime.lua.rawGetIndex(-1, callback_id);
+    _ = runtime.lua.getIndexRaw(-1, callback_id);
     if (runtime.lua.typeOf(-1) != .function) {
         runtime.lua.pop(2);
         return false;
@@ -474,7 +472,7 @@ pub const LuaRuntime = struct {
     const MAX_PROJECT_CONFIG_BYTES: usize = 8 * 1024 * 1024;
 
     fn resetModuleForOverlay(self: *Self) void {
-        if (self.lua.getGlobal("hexe") catch return != .table) {
+        if (self.lua.getGlobal("hexe") != .table) {
             self.lua.pop(1);
             return;
         }
@@ -501,13 +499,10 @@ pub const LuaRuntime = struct {
         // TOCTOU window: anyone able to write the working tree could present
         // malicious content for execution and restore the blessed content
         // before verification.
-        const bytes = std.fs.cwd().readFileAllocOptions(
+        const raw_bytes = compat.readFileAlloc(
             self.allocator,
             path,
             MAX_PROJECT_CONFIG_BYTES,
-            null,
-            .of(u8),
-            0,
         ) catch |err| switch (err) {
             error.FileNotFound => return error.FileNotFound,
             else => {
@@ -517,6 +512,8 @@ pub const LuaRuntime = struct {
                 return self.loadConfig(path);
             },
         };
+        defer self.allocator.free(raw_bytes);
+        const bytes = try self.allocator.dupeSentinel(u8, raw_bytes, 0);
         defer self.allocator.free(bytes);
 
         if (!trust.bytesAreTrustedAt(self.allocator, path, bytes)) {
@@ -537,7 +534,7 @@ pub const LuaRuntime = struct {
             self.last_error = null;
         }
 
-        const name_z = self.allocator.dupeZ(u8, chunk_name) catch return error.OutOfMemory;
+        const name_z = self.allocator.dupeSentinel(u8, chunk_name, 0) catch return error.OutOfMemory;
         defer self.allocator.free(name_z);
 
         // `.text`, never `.binary_text`. A config is source; hexe has no reason
@@ -601,7 +598,7 @@ pub const LuaRuntime = struct {
         defer rtp.deinitFiles(self.allocator, files);
 
         for (files) |file| {
-            const path_z = self.allocator.dupeZ(u8, file.path) catch continue;
+            const path_z = self.allocator.dupeSentinel(u8, file.path, 0) catch continue;
             defer self.allocator.free(path_z);
 
             // `.text`, never bytecode. Lua 5.4 has no bytecode verifier, so a
@@ -634,7 +631,7 @@ pub const LuaRuntime = struct {
         }
 
         // Path needs to be null-terminated for loadFile
-        const path_z = self.allocator.dupeZ(u8, path) catch return error.OutOfMemory;
+        const path_z = self.allocator.dupeSentinel(u8, path, 0) catch return error.OutOfMemory;
         defer self.allocator.free(path_z);
 
         // Load and execute the file. `.text` for the same reason as
@@ -694,9 +691,7 @@ pub const LuaRuntime = struct {
     /// Returns false when there is nothing to apply, having left the stack as
     /// it found it -- an empty config is a legitimate thing to write.
     pub fn pushFinishedModuleConfig(self: *Self) bool {
-        if (self.lua.getGlobal("hexe") catch {
-            return false;
-        } != .table) {
+        if (self.lua.getGlobal("hexe") != .table) {
             self.lua.pop(1);
             return false;
         }
@@ -841,10 +836,10 @@ pub const LuaRuntime = struct {
         defer self.pop();
 
         const mux = try self.getOrCreateMuxBuilder();
-        const len = self.lua.rawLen(-1);
+        const len = self.lua.lenRaw(-1);
         var i: i32 = 1;
         while (i <= @as(i32, @intCast(len))) : (i += 1) {
-            _ = self.lua.rawGetIndex(-1, i);
+            _ = self.lua.getIndexRaw(-1, i);
             defer self.lua.pop(1);
             if (self.lua.typeOf(-1) != .table) continue;
 
@@ -862,10 +857,10 @@ pub const LuaRuntime = struct {
             var granted: config.access_mod.Set = .{};
             if (self.pushTable(-1, "access")) {
                 defer self.pop();
-                const n = self.lua.rawLen(-1);
+                const n = self.lua.lenRaw(-1);
                 var ai: i32 = 1;
                 while (ai <= @as(i32, @intCast(n))) : (ai += 1) {
-                    _ = self.lua.rawGetIndex(-1, ai);
+                    _ = self.lua.getIndexRaw(-1, ai);
                     defer self.lua.pop(1);
                     const word = self.lua.toString(-1) catch continue;
                     if (config.access_mod.Kind.parse(word)) |kind| {
@@ -1131,11 +1126,11 @@ pub const LuaRuntime = struct {
         if (self.pushTable(-1, "layouts")) {
             defer self.pop();
 
-            const len = self.lua.rawLen(-1);
+            const len = self.lua.lenRaw(-1);
             var insert_at: usize = 0;
             var i: i32 = 1;
             while (i <= len) : (i += 1) {
-                _ = self.lua.rawGetIndex(-1, i);
+                _ = self.lua.getIndexRaw(-1, i);
                 var layout = api_bridge.parseLayoutDef(self.lua, -1, ses_builder.allocator) catch |err| {
                     self.lua.pop(1);
                     return err;
@@ -1320,12 +1315,12 @@ pub const LuaRuntime = struct {
 
     /// Get the length of an array table at the given stack index
     pub fn getArrayLen(self: *Self, table_idx: i32) usize {
-        return @intCast(self.lua.rawLen(table_idx));
+        return @intCast(self.lua.lenRaw(table_idx));
     }
 
     /// Push array element at 1-based index onto stack (caller must pop)
     pub fn pushArrayElement(self: *Self, table_idx: i32, index: usize) bool {
-        _ = self.lua.rawGetIndex(table_idx, @intCast(index));
+        _ = self.lua.getIndexRaw(table_idx, @intCast(index));
         if (self.lua.typeOf(-1) != .nil) {
             return true;
         }
@@ -1539,17 +1534,14 @@ fn setupUnsafeRequire(lua: *Lua, allocator: std.mem.Allocator) !void {
         return;
     };
     defer allocator.free(path);
-    const path_z = allocator.dupeZ(u8, path) catch |err| {
+    const path_z = allocator.dupeSentinel(u8, path, 0) catch |err| {
         log.warn("failed to zero-terminate Lua package.path: {}", .{err});
         return;
     };
     defer allocator.free(path_z);
 
     // Set package.path
-    _ = lua.getGlobal("package") catch |err| {
-        log.warn("failed to read Lua package global for path setup: {}", .{err});
-        return;
-    };
+    _ = lua.getGlobal("package");
     if (lua.typeOf(-1) == .table) {
         _ = lua.pushString(path_z);
         lua.setField(-2, "path");
@@ -1560,10 +1552,7 @@ fn setupUnsafeRequire(lua: *Lua, allocator: std.mem.Allocator) !void {
     lua.pop(1);
 
     // Preload hexe module
-    _ = lua.getGlobal("package") catch |err| {
-        log.warn("failed to read Lua package global for preload setup: {}", .{err});
-        return;
-    };
+    _ = lua.getGlobal("package");
     if (lua.typeOf(-1) == .table) {
         _ = lua.getField(-1, "preload");
         if (lua.typeOf(-1) == .table) {
@@ -1587,7 +1576,7 @@ fn hexeClientLoader(lstate: ?*LuaState) callconv(.c) c_int {
     const lua: *Lua = @ptrCast(lstate orelse return 0);
     const source = @import("lua_client.zig").SOURCE;
 
-    const z = std.heap.page_allocator.dupeZ(u8, source) catch return 0;
+    const z = std.heap.page_allocator.dupeSentinel(u8, source, 0) catch return 0;
     defer std.heap.page_allocator.free(z);
     lua.loadString(z) catch {
         log.warn("failed to load the bundled Lua client library", .{});
@@ -1595,15 +1584,11 @@ fn hexeClientLoader(lstate: ?*LuaState) callconv(.c) c_int {
     };
     // Its transport, as the chunk's argument -- exactly what a foreign host
     // would pass.
-    if (lua.getGlobal("hexe") catch null) |_| {
-        if (lua.typeOf(-1) == .table) {
-            _ = lua.getField(-1, "stream");
-            lua.remove(-2);
-        } else {
-            lua.pop(1);
-            lua.pushNil();
-        }
+    if (lua.getGlobal("hexe") == .table) {
+        _ = lua.getField(-1, "stream");
+        lua.remove(-2);
     } else {
+        lua.pop(1);
         lua.pushNil();
     }
     lua.protectedCall(.{ .args = 1, .results = 1 }) catch {
@@ -1739,7 +1724,7 @@ fn injectSetupHelpers(lua: *Lua) void {
         "hexe.validate(cfg); __theme_styles=(type(cfg.theme)=='table' and type(cfg.theme.styles)=='table') and cfg.theme.styles or {}; rawset(cfg,'__hexe_type','config'); return cfg end; " ++
         "end";
 
-    const z = std.heap.page_allocator.dupeZ(u8, code) catch |alloc_err| {
+    const z = std.heap.page_allocator.dupeSentinel(u8, code, 0) catch |alloc_err| {
         log.warn("failed to allocate setup helper Lua chunk: {}", .{alloc_err});
         return;
     };
@@ -1927,12 +1912,12 @@ test "a setting hexe does not have is refused, not ignored" {
         "local ok, err = pcall(hexe.__finish)\n" ++
         "__err = (not ok) and tostring(err) or ''\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__err");
+    _ = runtime.lua.getGlobal("__err");
     defer runtime.lua.pop(1);
     const err = try runtime.lua.toString(-1);
     try std.testing.expect(std.mem.indexOf(u8, err, "mxu") != null);
@@ -1949,12 +1934,12 @@ test "on.<noun> registers the same handler list as events.on" {
         "local h = hexe.__events and hexe.__events.pane_exited\n" ++
         "__count = (type(h)=='table' and #h) or (h and 1) or 0\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__count");
+    _ = runtime.lua.getGlobal("__count");
     defer runtime.lua.pop(1);
     // Both spellings land in one list, and registration repeats.
     try std.testing.expectEqual(@as(i64, 2), try runtime.lua.toInteger(-1));
@@ -1980,15 +1965,15 @@ test "a fragment loaded twice registers once" {
         "require('frag')\n" ++
         "__twice = #hexe.keys\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__once");
+    _ = runtime.lua.getGlobal("__once");
     const once = try runtime.lua.toInteger(-1);
     runtime.lua.pop(1);
-    _ = try runtime.lua.getGlobal("__twice");
+    _ = runtime.lua.getGlobal("__twice");
     const twice = try runtime.lua.toInteger(-1);
     runtime.lua.pop(1);
 
@@ -2019,12 +2004,12 @@ test "the assignment style produces the same config as setup" {
     for ([_][]const u8{ assigned, returned }) |code| {
         var runtime = try LuaRuntime.init(std.testing.allocator);
         defer runtime.deinit();
-        const z = try std.testing.allocator.dupeZ(u8, code);
+        const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
         defer std.testing.allocator.free(z);
         try runtime.lua.loadString(z);
         try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-        _ = try runtime.lua.getGlobal("__probe");
+        _ = runtime.lua.getGlobal("__probe");
         defer runtime.lua.pop(1);
         try std.testing.expectEqualStrings("true:1", try runtime.lua.toString(-1));
     }
@@ -2041,12 +2026,12 @@ test "a mistyped namespace raises instead of collecting settings nobody reads" {
         "local ok = pcall(function() hexe.mxu.confirm.exit = true end)\n" ++
         "__typo_rejected = not ok\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__typo_rejected");
+    _ = runtime.lua.getGlobal("__typo_rejected");
     defer runtime.lua.pop(1);
     try std.testing.expect(runtime.lua.toBoolean(-1));
 }
@@ -2061,12 +2046,12 @@ test "a typo inside a namespace is still caught, with its path" {
         "local ok, err = pcall(hexe.__finish)\n" ++
         "__err = (not ok) and tostring(err) or ''\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__err");
+    _ = runtime.lua.getGlobal("__err");
     defer runtime.lua.pop(1);
     const err = try runtime.lua.toString(-1);
     try std.testing.expect(std.mem.indexOf(u8, err, "exti") != null);
@@ -2084,12 +2069,12 @@ test "hexe module exposes prompt action constructors" {
         "local copy = hexe.action.prompt.copy_output()\n" ++
         "__hexe_prompt_actions_ok = previous.type == 'prompt.previous' and next.type == 'prompt.next' and copy.type == 'prompt.copy_output'\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_prompt_actions_ok");
+    _ = runtime.lua.getGlobal("__hexe_prompt_actions_ok");
     defer runtime.lua.pop(1);
     try std.testing.expect(runtime.lua.toBoolean(-1));
 }
@@ -2106,7 +2091,7 @@ test "unsafe Lua runtime exposes only Hexe module search paths" {
         "__hexe_path_has_project_init = path:find('./.hexe/lua/?/init.lua', 1, true) ~= nil\n" ++
         "__hexe_cpath_empty = package and package.cpath == ''\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
@@ -2118,7 +2103,7 @@ test "unsafe Lua runtime exposes only Hexe module search paths" {
         "__hexe_path_has_project_init",
         "__hexe_cpath_empty",
     }) |name| {
-        _ = try runtime.lua.getGlobal(name);
+        _ = runtime.lua.getGlobal(name);
         defer runtime.lua.pop(1);
         try std.testing.expect(runtime.lua.typeOf(-1) == .boolean);
         try std.testing.expect(runtime.lua.toBoolean(-1));
@@ -2134,12 +2119,12 @@ test "hexe setup validation reports config paths" {
         "local ok, err = pcall(function() return hexe.setup({ nope = true }) end)\n" ++
         "__hexe_validation_error = (not ok) and tostring(err) or ''\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_validation_error");
+    _ = runtime.lua.getGlobal("__hexe_validation_error");
     defer runtime.lua.pop(1);
     const err = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, err, "config error: nope is not a supported top-level section") != null);
@@ -2156,12 +2141,12 @@ test "hexe setup validation rejects removed config keys" {
         "end)\n" ++
         "__hexe_removed_key_error = (not ok) and tostring(err) or ''\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_removed_key_error");
+    _ = runtime.lua.getGlobal("__hexe_removed_key_error");
     defer runtime.lua.pop(1);
     const err = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, err, "cmd") != null);
@@ -2199,12 +2184,12 @@ test "hexe setup validation rejects typos in closed sub-tables" {
         "}) end)\n" ++
         "__hexe_valid_result = ok and 'OK' or tostring(err)\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_typo_errors");
+    _ = runtime.lua.getGlobal("__hexe_typo_errors");
     defer runtime.lua.pop(1);
     const errs = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, errs, "ACCEPTED") == null);
@@ -2214,7 +2199,7 @@ test "hexe setup validation rejects typos in closed sub-tables" {
     try std.testing.expect(std.mem.indexOf(u8, errs, "attrs.destory") != null);
     try std.testing.expect(std.mem.indexOf(u8, errs, "size.widht") != null);
 
-    _ = try runtime.lua.getGlobal("__hexe_valid_result");
+    _ = runtime.lua.getGlobal("__hexe_valid_result");
     defer runtime.lua.pop(1);
     const valid = runtime.lua.toString(-1) catch "";
     try std.testing.expectEqualStrings("OK", valid);
@@ -2234,12 +2219,12 @@ test "hexe setup validation rejects attributes alias" {
         "for i,fn in ipairs(checks) do local ok, err = pcall(fn); out[i] = (not ok) and tostring(err) or '' end\n" ++
         "__hexe_attributes_alias_errors = table.concat(out, '\\n')\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_attributes_alias_errors");
+    _ = runtime.lua.getGlobal("__hexe_attributes_alias_errors");
     defer runtime.lua.pop(1);
     const err = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, err, "mux.floats.defaults.attributes") != null);
@@ -2266,12 +2251,12 @@ test "hexe setup validation rejects removed compatibility aliases" {
         "for i,fn in ipairs(checks) do local ok, err = pcall(fn); out[i] = (not ok) and tostring(err) or '' end\n" ++
         "__hexe_removed_alias_errors = table.concat(out, '\\n')\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_removed_alias_errors");
+    _ = runtime.lua.getGlobal("__hexe_removed_alias_errors");
     defer runtime.lua.pop(1);
     const err = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, err, "layout is not a supported top-level section") != null);
@@ -2294,12 +2279,12 @@ test "hexe setup validation reports mouse selection override paths" {
         "end)\n" ++
         "__hexe_mouse_error = (not ok) and tostring(err) or ''\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_mouse_error");
+    _ = runtime.lua.getGlobal("__hexe_mouse_error");
     defer runtime.lua.pop(1);
     const err = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, err, "mux.mouse.selection_override[2]") != null);
@@ -2317,12 +2302,12 @@ test "hexe setup validation reports layout paths" {
         "end)\n" ++
         "__hexe_layout_error = (not ok) and tostring(err) or ''\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_layout_error");
+    _ = runtime.lua.getGlobal("__hexe_layout_error");
     defer runtime.lua.pop(1);
     const err = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, err, "ses.layouts[1].tabs[1].root") != null);
@@ -2340,12 +2325,12 @@ test "hexe setup validation reports theme paths" {
         "end)\n" ++
         "__hexe_theme_error = (not ok) and tostring(err) or ''\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_theme_error");
+    _ = runtime.lua.getGlobal("__hexe_theme_error");
     defer runtime.lua.pop(1);
     const err = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, err, "theme.colors.accent") != null);
@@ -2363,12 +2348,12 @@ test "hexe setup validation rejects pop carrier alias" {
         "end)\n" ++
         "__hexe_pop_error = (not ok) and tostring(err) or ''\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_pop_error");
+    _ = runtime.lua.getGlobal("__hexe_pop_error");
     defer runtime.lua.pop(1);
     const err = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, err, "pop.notify.carrier") != null);
@@ -2386,12 +2371,12 @@ test "hexe setup validation reports keybinding paths" {
         "end)\n" ++
         "__hexe_keybinding_error = (not ok) and tostring(err) or ''\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_keybinding_error");
+    _ = runtime.lua.getGlobal("__hexe_keybinding_error");
     defer runtime.lua.pop(1);
     const err = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, err, "keys[1].action") != null);
@@ -2410,12 +2395,12 @@ test "hexe setup validation rejects raw keybinding tables" {
         "end)\n" ++
         "__hexe_raw_keybinding_error = (not ok) and tostring(err) or ''\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_raw_keybinding_error");
+    _ = runtime.lua.getGlobal("__hexe_raw_keybinding_error");
     defer runtime.lua.pop(1);
     const err = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, err, "keys[1]") != null);
@@ -2502,12 +2487,12 @@ test "hexe module exposes callable exec and new config constructors" {
         "local close = hexe.action.pane.close()\n" ++
         "__hexe_test_ok = result.ok == true and result.code == 0 and result.stdout == 'runtime_exec_ok' and layout.name == 'default' and layout.tabs[1].name == 'main' and layout.floats[1].command == 'codex' and cfg.__hexe_type == 'config' and hexe.command('lazygit') == 'lazygit' and hexe.style('unit') == 'bg:1 fg:0' and hexe.style('missing') == 'missing' and nudge.type == 'float.nudge' and resize.type == 'split.resize' and close.type == 'pane.close' and type(hexe.exec) == 'function' and hexe.exec.run == nil and hexe.mux == nil and hexe.ses == nil and hexe.shp == nil and hexe.pop == nil and hexe.api == nil and hexe.autocmd == nil and hexe.__internal == nil and hexe.__apply_config == nil and hexe.action.mux_quit == nil and hexe.action.tab_new == nil\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_test_ok");
+    _ = runtime.lua.getGlobal("__hexe_test_ok");
     defer runtime.lua.pop(1);
     try std.testing.expect(runtime.lua.typeOf(-1) == .boolean);
     try std.testing.expect(runtime.lua.toBoolean(-1));
@@ -2533,8 +2518,8 @@ test "LuaRuntime loadConfig applies returned hexe setup config" {
         "  status = { enabled = true, view = 'status' },\n" ++
         "})\n";
 
-    try tmp.dir.writeFile(.{ .sub_path = "init.lua", .data = code });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "init.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "init.lua", .data = code });
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "init.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
     var runtime = try LuaRuntime.init(std.testing.allocator);
@@ -2615,12 +2600,12 @@ test "palette config loads and rejects bad values" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.writeFile(.{
+    try tmp.dir.writeFile(compat.io(), .{
         .sub_path = "init.lua",
         .data = "local hexe = require('hexe')\n" ++
             "return hexe.setup({ palette = { namespaces = true, osc = 1333 } })\n",
     });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "init.lua");
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "init.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
     var runtime = try LuaRuntime.init(std.testing.allocator);
@@ -2658,12 +2643,12 @@ test "palette config rejects typos and out-of-range values" {
         "for i,fn in ipairs(checks) do local ok, err = pcall(fn); out[i] = (not ok) and 'REJECTED' or 'ACCEPTED' end\n" ++
         "__hexe_palette_errors = table.concat(out, '\\n')\n";
 
-    const z = try std.testing.allocator.dupeZ(u8, code);
+    const z = try std.testing.allocator.dupeSentinel(u8, code, 0);
     defer std.testing.allocator.free(z);
     try runtime.lua.loadString(z);
     try runtime.lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try runtime.lua.getGlobal("__hexe_palette_errors");
+    _ = runtime.lua.getGlobal("__hexe_palette_errors");
     defer runtime.lua.pop(1);
     const errs = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, errs, "ACCEPTED") == null);

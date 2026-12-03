@@ -37,7 +37,7 @@ pub const Error = error{
 /// alone turns `{}` into `[]`, and a record that happens to carry a `[1]` into
 /// a list with its named fields silently dropped.
 fn isArray(lua: *Lua, idx: i32) bool {
-    const n = lua.rawLen(idx);
+    const n = lua.lenRaw(idx);
     if (n == 0) return false;
 
     var count: usize = 0;
@@ -93,11 +93,11 @@ pub fn write(lua: *Lua, idx: i32, w: anytype, depth: u8) !void {
         .table => {
             if (isArray(lua, abs)) {
                 try w.writeByte('[');
-                const n = lua.rawLen(abs);
+                const n = lua.lenRaw(abs);
                 var i: usize = 1;
                 while (i <= n) : (i += 1) {
                     if (i > 1) try w.writeByte(',');
-                    _ = lua.rawGetIndex(abs, @intCast(i));
+                    _ = lua.getIndexRaw(abs, @intCast(i));
                     try write(lua, -1, w, depth + 1);
                     lua.pop(1);
                 }
@@ -148,7 +148,7 @@ pub fn push(lua: *Lua, value: std.json.Value, depth: u8) Error!void {
             lua.createTable(@intCast(a.items.len), 0);
             for (a.items, 0..) |item, i| {
                 try push(lua, item, depth + 1);
-                lua.rawSetIndex(-2, @intCast(i + 1));
+                lua.setIndexRaw(-2, @intCast(i + 1));
             }
         },
         .object => |o| {
@@ -176,13 +176,13 @@ test "a record keeps its named fields even when it also has [1]" {
     _ = lua.pushString("alfa");
     lua.setField(-2, "name");
     _ = lua.pushString("x");
-    lua.rawSetIndex(-2, 1);
+    lua.setIndexRaw(-2, 1);
 
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(std.testing.allocator);
-    try write(lua, -1, buf.writer(std.testing.allocator), 0);
+    var buf: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer buf.deinit();
+    try write(lua, -1, &buf.writer, 0);
 
-    const out = buf.items;
+    const out = buf.written();
     try std.testing.expect(std.mem.indexOf(u8, out, "\"name\"") != null);
     try std.testing.expect(out[0] == '{');
 }
@@ -192,10 +192,10 @@ test "an empty table is an object, not an array" {
     defer lua.deinit();
     lua.createTable(0, 0);
 
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(std.testing.allocator);
-    try write(lua, -1, buf.writer(std.testing.allocator), 0);
-    try std.testing.expectEqualStrings("{}", buf.items);
+    var buf: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer buf.deinit();
+    try write(lua, -1, &buf.writer, 0);
+    try std.testing.expectEqualStrings("{}", buf.written());
 }
 
 test "a list of records round-trips as an array" {
@@ -207,13 +207,13 @@ test "a list of records round-trips as an array" {
         lua.createTable(0, 1);
         lua.pushInteger(@intCast(i));
         lua.setField(-2, "index");
-        lua.rawSetIndex(-2, @intCast(i + 1));
+        lua.setIndexRaw(-2, @intCast(i + 1));
     }
 
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(std.testing.allocator);
-    try write(lua, -1, buf.writer(std.testing.allocator), 0);
-    try std.testing.expectEqualStrings("[{\"index\":0},{\"index\":1}]", buf.items);
+    var buf: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer buf.deinit();
+    try write(lua, -1, &buf.writer, 0);
+    try std.testing.expectEqualStrings("[{\"index\":0},{\"index\":1}]", buf.written());
 }
 
 test "integers do not arrive as floats" {
@@ -221,10 +221,10 @@ test "integers do not arrive as floats" {
     defer lua.deinit();
     lua.pushNumber(3.0);
 
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(std.testing.allocator);
-    try write(lua, -1, buf.writer(std.testing.allocator), 0);
-    try std.testing.expectEqualStrings("3", buf.items);
+    var buf: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer buf.deinit();
+    try write(lua, -1, &buf.writer, 0);
+    try std.testing.expectEqualStrings("3", buf.written());
 }
 
 test "a cycle is refused rather than followed forever" {
@@ -235,9 +235,9 @@ test "a cycle is refused rather than followed forever" {
     lua.pushValue(-1);
     lua.setField(-2, "self");
 
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(std.testing.allocator);
-    try std.testing.expectError(Error.TooDeep, write(lua, -1, buf.writer(std.testing.allocator), 0));
+    var buf: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer buf.deinit();
+    try std.testing.expectError(Error.TooDeep, write(lua, -1, &buf.writer, 0));
 }
 
 test "JSON arguments become Lua values" {

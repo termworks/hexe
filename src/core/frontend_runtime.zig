@@ -1,5 +1,6 @@
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 const ipc = @import("ipc.zig");
 const names_mod = @import("names.zig");
 const frontend_attach = @import("frontend_attach.zig");
@@ -69,7 +70,7 @@ pub const FrontendRuntime = struct {
     attach_state: FrontendAttachState,
 
     fn currentBaseRoot(allocator: std.mem.Allocator) ![]u8 {
-        return std.fs.cwd().realpathAlloc(allocator, ".");
+        return compat.realpathAlloc(allocator, ".");
     }
 
     pub fn create(
@@ -268,7 +269,7 @@ pub const FrontendRuntime = struct {
     pub fn closeVtFdIf(self: *FrontendRuntime, fd: posix.fd_t) bool {
         if (self.client.vt_fd) |live_fd| {
             if (live_fd == fd) {
-                posix.close(live_fd);
+                compat.closeFd(live_fd);
                 self.client.vt_fd = null;
                 return true;
             }
@@ -279,7 +280,7 @@ pub const FrontendRuntime = struct {
     pub fn closeCtlFdIf(self: *FrontendRuntime, fd: posix.fd_t) bool {
         if (self.client.ctl_fd) |live_fd| {
             if (live_fd == fd) {
-                posix.close(live_fd);
+                compat.closeFd(live_fd);
                 self.client.ctl_fd = null;
                 return true;
             }

@@ -4,6 +4,7 @@
 const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
+const compat = core.compat;
 const wire = core.wire;
 const ses = @import("main.zig");
 const server = @import("server.zig");
@@ -50,7 +51,7 @@ fn basePathFor(entries: []const []const u8, parent_env: ?[]const []const u8) []c
             if (std.mem.startsWith(u8, env[j], path_env_prefix)) return env[j][path_env_prefix.len..];
         }
     }
-    return posix.getenv("PATH") orelse "";
+    return compat.getenv("PATH") orelse "";
 }
 
 fn containsDir(dirs: []const []const u8, dir: []const u8) bool {
@@ -255,7 +256,7 @@ pub fn handleBinaryCreatePane(self: *Server, fd: posix.fd_t, payload_len: u32, b
 
     const shell = requested_shell orelse
         pane_spawn.lookupSessionEnv(base_env, "SHELL") orelse
-        std.posix.getenv("SHELL") orelse
+        compat.getenv("SHELL") orelse
         "/bin/sh";
 
     // Resolve `add_path`: the frontend cannot compose PATH itself because the

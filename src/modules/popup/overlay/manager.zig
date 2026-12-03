@@ -1,4 +1,5 @@
 const std = @import("std");
+const core = @import("core");
 const types = @import("types.zig");
 const pane_select = @import("pane_select.zig");
 const pokemon = @import("../widgets/pokemon.zig");
@@ -54,7 +55,7 @@ pub const OverlayManager = struct {
     /// Update overlay state - call each frame.
     /// Returns true if display needs refresh.
     pub fn update(self: *OverlayManager) bool {
-        const now = std.time.milliTimestamp();
+        const now = core.compat.milliTimestamp();
         var changed = false;
 
         // Expire generic overlays
@@ -97,7 +98,7 @@ pub const OverlayManager = struct {
             .position = position,
             .text = text,
             .owned = false,
-            .expires_at = std.time.milliTimestamp() + duration_ms,
+            .expires_at = core.compat.milliTimestamp() + duration_ms,
             .fg = 0,
             .bg = 3,
             .bold = true,

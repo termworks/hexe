@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("compat.zig");
 const zlua = @import("zlua");
 const Lua = zlua.Lua;
 const LuaState = zlua.LuaState;
@@ -93,7 +94,7 @@ fn pushExecResultFull(lua: *Lua, stdout: []const u8, stderr: []const u8, status:
 }
 
 fn elapsedMsSince(start_ms: i64) u64 {
-    const now = std.time.milliTimestamp();
+    const now = compat.milliTimestamp();
     if (now <= start_ms) return 0;
     return @intCast(now - start_ms);
 }
@@ -182,7 +183,7 @@ pub fn hexe_api_exec(L: ?*LuaState) callconv(.c) c_int {
             return pushExecResultFull(lua, r.output, "", r.code, true, r.timed_out, 0, false);
         }
     }
-    const now_ms: u64 = @intCast(std.time.milliTimestamp());
+    const now_ms: u64 = @intCast(compat.milliTimestamp());
     const cache_key = std.fmt.allocPrint(allocator, "{s}\x1f{d}\x1f{d}", .{ cmd, timeout_ms, cache_ms }) catch {
         return pushExecResult(lua, "", "", 127, false, false, 0);
     };
@@ -229,13 +230,12 @@ pub fn hexe_api_exec(L: ?*LuaState) callconv(.c) c_int {
     }
     lua.pop(1); // cache lookup result
 
-    const start_ms = std.time.milliTimestamp();
+    const start_ms = compat.milliTimestamp();
     var timeout_arg_buf: [32]u8 = undefined;
     const timeout_arg = timeoutArg(&timeout_arg_buf, timeout_ms);
     const sync_argv = execArgv(timeout_arg, cmd);
 
-    const result = std.process.Child.run(.{
-        .allocator = allocator,
+    const result = std.process.run(allocator, compat.io(), .{
         .argv = &sync_argv,
     }) catch {
         return pushExecResult(lua, "", "", 127, false, false, elapsedMsSince(start_ms));
@@ -244,7 +244,7 @@ pub fn hexe_api_exec(L: ?*LuaState) callconv(.c) c_int {
     defer allocator.free(result.stderr);
 
     const status: i32 = switch (result.term) {
-        .Exited => |code| @intCast(code),
+        .exited => |code| @intCast(code),
         else => 127,
     };
     const timeout_hit = status == 124;
@@ -288,7 +288,7 @@ fn callExec(lua: *Lua, cmd: []const u8, timeout_ms: i32, cache_ms: i32) void {
 }
 
 fn runChunk(lua: *Lua, allocator: std.mem.Allocator, code: []const u8) !void {
-    const z = try allocator.dupeZ(u8, code);
+    const z = try allocator.dupeSentinel(u8, code, 0);
     defer allocator.free(z);
     try lua.loadString(z);
     try lua.protectedCall(.{ .args = 0, .results = 0 });
@@ -426,12 +426,12 @@ test "ctx.cache helper semantics" {
 
     try runChunk(lua, std.testing.allocator, "ctx.cache.set('k', 'v', 50)");
     try runChunk(lua, std.testing.allocator, "__t = ctx.cache.get('k')");
-    _ = try lua.getGlobal("__t");
+    _ = lua.getGlobal("__t");
     defer lua.pop(1);
     try std.testing.expectEqualStrings("v", lua.toString(-1) catch "");
 
     try runChunk(lua, std.testing.allocator, "ctx.now_ms = 2000; __t2 = ctx.cache.get('k')");
-    _ = try lua.getGlobal("__t2");
+    _ = lua.getGlobal("__t2");
     defer lua.pop(1);
     try std.testing.expect(lua.typeOf(-1) == .nil);
 }

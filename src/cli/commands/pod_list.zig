@@ -52,11 +52,14 @@ pub fn runPodList(allocator: std.mem.Allocator, where_lua: []const u8, probe: bo
         return;
     }
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
 
     // When stdout is a TTY, render a clean ANSI 16-color aligned table.
     // When piped/scripted, preserve the stable grep-friendly `HEXE_POD k=v` format.
-    if (std.posix.isatty(std.posix.STDOUT_FILENO)) {
+    if (core.compat.isatty(std.posix.STDOUT_FILENO)) {
         const p = core.cli_ui.Palette.forStdout();
         if (records.items.len == 0) {
             try out.print("{s}No pods found.{s}\n", .{ p.dim, p.reset });
@@ -126,7 +129,10 @@ pub fn runPodList(allocator: std.mem.Allocator, where_lua: []const u8, probe: bo
 }
 
 fn outputJson(records: []const PodRecord) !void {
-    const stdout = std.fs.File.stdout();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const stdout = &out_w.interface;
+    defer stdout.flush() catch {};
     try stdout.writeAll("[");
     for (records, 0..) |r, i| {
         if (i > 0) try stdout.writeAll(",");
@@ -195,20 +201,21 @@ fn probeSockets(allocator: std.mem.Allocator, records: *std.ArrayList(PodRecord)
 }
 
 pub fn scanMetaFiles(allocator: std.mem.Allocator, socket_dir: []const u8, out: *std.ArrayList(PodRecord)) !void {
-    var dir = try std.fs.cwd().openDir(socket_dir, .{ .iterate = true });
-    defer dir.close();
+    const io = core.compat.io();
+    var dir = try core.compat.openDir(socket_dir, .{ .iterate = true });
+    defer dir.close(io);
 
     var it = dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(io)) |entry| {
         if (entry.kind != .file) continue;
         if (!std.mem.startsWith(u8, entry.name, "pod-")) continue;
         if (!std.mem.endsWith(u8, entry.name, ".meta")) continue;
 
-        var f = dir.openFile(entry.name, .{}) catch continue;
-        defer f.close();
+        var f = dir.openFile(io, entry.name, .{}) catch continue;
+        defer f.close(io);
 
         var buf: [4096]u8 = undefined;
-        const n = try f.readAll(&buf);
+        const n = try f.readPositionalAll(io, &buf, 0);
         if (n == 0) continue;
         const line_raw = std.mem.trim(u8, buf[0..n], " \t\n\r");
         if (!std.mem.startsWith(u8, line_raw, pod_meta.POD_META_PREFIX)) continue;
@@ -228,7 +235,7 @@ pub fn freeRecord(allocator: std.mem.Allocator, rec: PodRecord) void {
 
 fn parseMetaLine(allocator: std.mem.Allocator, line: []const u8) !PodRecord {
     // Format: HEXE_POD k=v k=v ... (single line)
-    var uuid: [32]u8 = .{0} ** 32;
+    var uuid: [32]u8 = @splat(0);
     var has_uuid = false;
     var name_raw: []const u8 = "";
     var pid: i64 = 0;
@@ -339,7 +346,7 @@ fn filterWithLua(allocator: std.mem.Allocator, where_lua: []const u8, records: *
     try chunk.appendSlice(allocator, where_lua);
     try chunk.appendSlice(allocator, "\nend\n");
 
-    const code_z = try rt.allocator.dupeZ(u8, chunk.items);
+    const code_z = try rt.allocator.dupeSentinel(u8, chunk.items, 0);
     defer rt.allocator.free(code_z);
 
     rt.lua.loadString(code_z) catch {
@@ -427,7 +434,7 @@ fn pushPodTable(rt: *core.LuaRuntime, rec: PodRecord) void {
     rt.lua.createTable(@intCast(rec.labels.len), 0);
     for (rec.labels, 0..) |lab, idx| {
         _ = rt.lua.pushString(lab);
-        rt.lua.rawSetIndex(-2, @intCast(idx + 1));
+        rt.lua.setIndexRaw(-2, @intCast(idx + 1));
     }
     rt.lua.setTable(-3);
 }

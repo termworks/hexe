@@ -5,6 +5,7 @@
 //! files that round-trip cleanly through `session_config.parseSessionLuaOnce`.
 
 const std = @import("std");
+const compat = @import("compat.zig");
 const session_config = @import("session_config.zig");
 const config = @import("config.zig");
 
@@ -147,9 +148,9 @@ fn hasAnyTrueAttr(a: config.FloatAttributes) bool {
 
 /// Serialize a `FreezeSession` into a canonical `.hexe.lua` source file.
 pub fn writeSessionLua(allocator: std.mem.Allocator, session: FreezeSession) ![]u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    errdefer buf.deinit(allocator);
-    const writer = buf.writer(allocator);
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    errdefer aw.deinit();
+    const writer = &aw.writer;
 
     try writer.writeAll("local hexe = require(\"hexe\")\n\n");
     try writeLuaStringField(writer, "hexe.layout(\"", session.name, "\", {\n");
@@ -233,22 +234,22 @@ pub fn writeSessionLua(allocator: std.mem.Allocator, session: FreezeSession) ![]
     }
 
     try writer.writeAll("})\n");
-    return buf.toOwnedSlice(allocator);
+    return aw.toOwnedSlice();
 }
 
 fn writeFileAtomically(allocator: std.mem.Allocator, dest_path: []const u8, content: []const u8) !void {
     if (std.fs.path.dirname(dest_path)) |parent| {
         if (parent.len > 0) {
-            try std.fs.cwd().makePath(parent);
+            try compat.makePath(parent);
         }
     }
     const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp", .{dest_path});
     defer allocator.free(tmp_path);
 
-    const file = try std.fs.cwd().createFile(tmp_path, .{ .truncate = true, .mode = 0o600 });
-    defer file.close();
-    try file.writeAll(content);
-    try std.fs.cwd().rename(tmp_path, dest_path);
+    const file = try compat.createFile(tmp_path, .{ .truncate = true, .permissions = .fromMode(0o600) });
+    defer file.close(compat.io());
+    try compat.fileWriteAll(file, content);
+    try compat.renamePath(tmp_path, dest_path);
 }
 
 /// Persist a serialized `.hexe.lua` layout according to `scope`:
@@ -334,8 +335,8 @@ test "writeSessionLua round-trips tabs, splits, and rich floats" {
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(.{ .sub_path = "demo.lua", .data = lua_src });
-    const full_path = try tmp.dir.realpathAlloc(allocator, "demo.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "demo.lua", .data = lua_src });
+    const full_path = try tmp.dir.realPathFileAlloc(compat.io(), "demo.lua", allocator);
     defer allocator.free(full_path);
 
     const parsed = try session_config.parseSessionLuaOnce(allocator, full_path);

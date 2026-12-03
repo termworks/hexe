@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
+const compat = core.compat;
 const ses = @import("main.zig");
 const client_panes = @import("client_panes.zig");
 const detach_lifecycle = @import("detach_lifecycle.zig");
@@ -38,7 +39,7 @@ fn killCollectedPanes(self: anytype, pane_uuids: []const [32]u8, comptime contex
                 // Preserved sticky panes are free: clear the session marker so
                 // later claims are not mistaken for cross-session theft.
                 pane.session_id = null;
-                pane.orphaned_at = std.time.timestamp();
+                pane.orphaned_at = compat.timestamp();
                 self.store.dirty = true;
                 continue;
             }
@@ -176,7 +177,7 @@ pub fn shutdownClient(self: anytype, client_id: usize, preserve_sticky: bool) vo
                             pane.attached_to = null;
                             // Preserved sticky panes are free, not parked.
                             pane.session_id = null;
-                            pane.orphaned_at = std.time.timestamp();
+                            pane.orphaned_at = compat.timestamp();
                             continue;
                         }
                     }

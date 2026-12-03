@@ -50,16 +50,26 @@ pub const Drawing = struct {
     anchor: Anchor,
     width: u16,
     height: u16,
-    /// What to draw: bytes, ready to blit.
+    /// What to draw: ANSI bytes, or empty when backed by a direct vaxis image.
     content: []u8,
-    /// Milliseconds since the epoch, or 0 to stay until removed. A caller that
-    /// dies without cleaning up should not leave something on the screen for
-    /// ever, so a ttl is the polite way to ask.
+    /// Local PNG path for zero-copy `vx.transmitLocalImagePath` on graphics hosts.
+    image_path: ?[]u8 = null,
+    /// Pre-base64-encoded image bytes for `vx.transmitPreEncodedImage`.
+    image_b64: ?[]u8 = null,
+    image_px_w: u16 = 0,
+    image_px_h: u16 = 0,
+    image_format: ImageFormat = .png,
+    vaxis_image_id: ?u32 = null,
+    /// Milliseconds since the epoch, or 0 to stay until removed.
     expires_at: i64 = 0,
+
+    pub const ImageFormat = enum { png, rgb, rgba };
 
     fn deinit(self: *Drawing, allocator: std.mem.Allocator) void {
         allocator.free(self.name);
         allocator.free(self.content);
+        if (self.image_path) |p| allocator.free(p);
+        if (self.image_b64) |b| allocator.free(b);
     }
 
     /// Top-left cell, given the space available. `status_height` is kept clear
@@ -118,6 +128,11 @@ pub const Registry = struct {
         try self.items.put(owned.name, owned);
     }
 
+    pub fn vaxisImageId(self: *const Registry, name: []const u8) ?u32 {
+        const d = self.items.get(name) orelse return null;
+        return d.vaxis_image_id;
+    }
+
     pub fn remove(self: *Registry, name: []const u8) bool {
         if (self.items.fetchRemove(name)) |kv| {
             var d = kv.value;
@@ -155,6 +170,15 @@ pub const Registry = struct {
 
     pub fn iterator(self: *Registry) std.StringHashMap(Drawing).ValueIterator {
         return self.items.valueIterator();
+    }
+
+    pub fn freeRemovedImage(self: *Registry, id: ?u32, vx: anytype, stdout: std.Io.File) void {
+        _ = self;
+        const img_id = id orelse return;
+        var buf: [64]u8 = undefined;
+        var writer = stdout.writerStreaming(core.compat.io(), &buf);
+        vx.freeImage(&writer.interface, img_id);
+        writer.interface.flush() catch {};
     }
 };
 

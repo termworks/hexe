@@ -107,7 +107,7 @@ pub fn saveCurrentSession(state: *State, scope: freeze.SaveScope) void {
                 }
             }
         }
-        break :blk std.posix.getcwd(&cwd_buf) catch "/tmp";
+        break :blk core.compat.getcwd(&cwd_buf) catch "/tmp";
     };
 
     var name_buf: [64]u8 = undefined;
@@ -247,7 +247,7 @@ fn copySlice(dst: []u8, src: []const u8) usize {
 pub fn collectSavedLayouts(allocator: std.mem.Allocator, out: *[MAX_SAVED_LAYOUTS]SavedLayoutItem) usize {
     var n: usize = 0;
 
-    const cwd_opt = std.fs.cwd().realpathAlloc(allocator, ".") catch null;
+    const cwd_opt = std.Io.Dir.cwd().realPathFileAlloc(core.compat.io(), ".", allocator) catch null;
     defer if (cwd_opt) |c| allocator.free(c);
 
     const global_dir_opt = session_config.getGlobalLayoutsDir(allocator) catch null;
@@ -264,7 +264,7 @@ pub fn collectSavedLayouts(allocator: std.mem.Allocator, out: *[MAX_SAVED_LAYOUT
         defer allocator.free(file_path);
 
         // Skip dangling registry entries whose backing .lua file no longer exists.
-        std.fs.cwd().access(file_path, .{}) catch continue;
+        core.compat.accessPath(file_path, .{}) catch continue;
 
         const is_global_store = if (global_dir_opt) |gd|
             std.mem.startsWith(u8, file_path, gd)
@@ -295,7 +295,7 @@ pub fn collectSavedLayouts(allocator: std.mem.Allocator, out: *[MAX_SAVED_LAYOUT
             const local_path = std.fmt.allocPrint(allocator, "{s}/.hexe.lua", .{cwd}) catch null;
             if (local_path) |lp| {
                 defer allocator.free(lp);
-                if (std.fs.cwd().access(lp, .{})) |_| {
+                if (core.compat.accessPath(lp, .{})) |_| {
                     const base = std.fs.path.basename(cwd);
                     var item = SavedLayoutItem{
                         .is_local_cwd = true,
@@ -542,7 +542,7 @@ pub fn applyLayoutFileToState(state: *State, file_path: []const u8, replace: boo
             defer layout.deinit(state.allocator);
 
             if (layout.root) |root| {
-                if (root.len > 0) std.posix.chdir(root) catch {};
+                if (root.len > 0) core.compat.chdir(root) catch {};
             }
             if (state.runtime.setSessionName(layout.name)) {
                 const identity_change = state.runtime.syncSessionIdentity() catch null;
@@ -574,7 +574,7 @@ pub fn applyLayoutFileToState(state: *State, file_path: []const u8, replace: boo
             defer cfg.deinit(state.allocator);
 
             if (cfg.root) |root| {
-                std.posix.chdir(root) catch {};
+                core.compat.chdir(root) catch {};
             }
             if (cfg.name) |desired_name| {
                 if (state.runtime.setSessionName(desired_name)) {
@@ -605,19 +605,19 @@ pub fn applyLayoutFileToState(state: *State, file_path: []const u8, replace: boo
 }
 
 fn openLayoutPathDetached(state: *State, target_path: []const u8) void {
-    var env_map_opt = std.process.getEnvMap(state.allocator) catch null;
+    var env_map_opt = core.compat.getEnvMap(state.allocator) catch null;
     defer if (env_map_opt) |*m| m.deinit();
 
     if (env_map_opt) |*env_map| {
-        env_map.remove("HEXE_PANE_UUID");
-        env_map.remove("HEXE_FOCUSED_PANE_UUID");
-        env_map.remove("HEXE_STATUS_FOCUSED_PANE_UUID");
+        _ = env_map.swapRemove("HEXE_PANE_UUID");
+        _ = env_map.swapRemove("HEXE_FOCUSED_PANE_UUID");
+        _ = env_map.swapRemove("HEXE_STATUS_FOCUSED_PANE_UUID");
     }
 
     var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const exe_path = std.fs.selfExePath(&exe_buf) catch "hexe";
+    const exe_path = core.compat.selfExePath(&exe_buf) catch "hexe";
     const argv = [_][]const u8{ exe_path, "layout", "open", target_path };
-    const env: ?*const std.process.EnvMap = if (env_map_opt) |*m| m else null;
+    const env: ?*const std.process.Environ.Map = if (env_map_opt) |*m| m else null;
     if (!state.async_cmds.spawnDetached(&argv, env)) {
         state.notifications.showFor("Failed to launch layout in new session", 1800);
         return;

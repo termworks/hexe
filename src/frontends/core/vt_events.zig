@@ -13,6 +13,7 @@ pub const VtFrameKind = enum {
     output,
     backlog_end,
     password_mode,
+    snapshot,
     ignored,
 };
 
@@ -33,6 +34,7 @@ pub fn vtFrameKindFromRaw(frame_type: u8) VtFrameKind {
     if (frame_type == @intFromEnum(pod_protocol.FrameType.output)) return .output;
     if (frame_type == @intFromEnum(pod_protocol.FrameType.backlog_end)) return .backlog_end;
     if (frame_type == @intFromEnum(pod_protocol.FrameType.password_mode)) return .password_mode;
+    if (frame_type == @intFromEnum(pod_protocol.FrameType.snapshot)) return .snapshot;
     return .ignored;
 }
 
@@ -120,6 +122,10 @@ test "vtFrameKindFromRaw classifies frontend-relevant frames" {
         VtFrameKind.backlog_end,
         vtFrameKindFromRaw(@intFromEnum(pod_protocol.FrameType.backlog_end)),
     );
+    try std.testing.expectEqual(
+        VtFrameKind.snapshot,
+        vtFrameKindFromRaw(@intFromEnum(pod_protocol.FrameType.snapshot)),
+    );
 }
 
 test "vtFrameKindFromRaw ignores pod-only frames" {
@@ -175,7 +181,7 @@ pub const MuxVtReader = struct {
     }
 
     fn readSome(fd: posix.fd_t, out: []u8) !usize {
-        const n = posix.read(fd, out) catch |err| switch (err) {
+        const n = core.compat.readFd(fd, out) catch |err| switch (err) {
             error.WouldBlock => return 0,
             else => return err,
         };
@@ -247,11 +253,9 @@ pub const MuxVtReader = struct {
 };
 
 test "MuxVtReader: resumes a frame split across arbitrary boundaries" {
-    var fds: [2]posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK, 0, &fds);
-    try std.testing.expect(rc == 0);
-    defer posix.close(fds[0]);
-    defer posix.close(fds[1]);
+    const fds = try core.compat.socketPair(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     const Collect = struct {
         var frames: usize = 0;
@@ -274,27 +278,25 @@ test "MuxVtReader: resumes a frame split across arbitrary boundaries" {
     // Frame: header (7B) + 10B payload, delivered in 3 fragments.
     var hdr: wire.MuxVtHeader = .{ .pane_id = 1, .frame_type = 1, .len = 10 };
     const hdr_bytes = std.mem.asBytes(&hdr);
-    _ = try posix.write(fds[1], hdr_bytes[0..3]); // partial header
+    _ = try core.compat.writeFd(fds[1], hdr_bytes[0..3]); // partial header
     try reader.drain(fds[0], &buffer, 16, {}, Collect.onFrame, Collect.onOversized);
     try std.testing.expectEqual(@as(usize, 0), Collect.frames);
 
-    _ = try posix.write(fds[1], hdr_bytes[3..]); // rest of header
-    _ = try posix.write(fds[1], "abcd"); // partial payload
+    _ = try core.compat.writeFd(fds[1], hdr_bytes[3..]); // rest of header
+    _ = try core.compat.writeFd(fds[1], "abcd"); // partial payload
     try reader.drain(fds[0], &buffer, 16, {}, Collect.onFrame, Collect.onOversized);
     try std.testing.expectEqual(@as(usize, 0), Collect.frames);
 
-    _ = try posix.write(fds[1], "efghij"); // rest of payload
+    _ = try core.compat.writeFd(fds[1], "efghij"); // rest of payload
     try reader.drain(fds[0], &buffer, 16, {}, Collect.onFrame, Collect.onOversized);
     try std.testing.expectEqual(@as(usize, 1), Collect.frames);
     try std.testing.expectEqual(@as(usize, 10), Collect.last_len);
 }
 
 test "MuxVtReader refuses a frame length past MAX_PAYLOAD_LEN" {
-    var fds: [2]posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK, 0, &fds);
-    try std.testing.expect(rc == 0);
-    defer posix.close(fds[0]);
-    defer posix.close(fds[1]);
+    const fds = try core.compat.socketPair(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     const Noop = struct {
         fn onFrame(_: void, _: VtFrameEvent, _: []const u8) bool {
@@ -311,7 +313,7 @@ test "MuxVtReader refuses a frame length past MAX_PAYLOAD_LEN" {
     // Declare a payload far beyond the protocol maximum. Draining it would
     // have blocked the render loop reading gigabytes.
     var hdr: wire.MuxVtHeader = .{ .pane_id = 1, .frame_type = 1, .len = std.math.maxInt(u32) };
-    _ = try posix.write(fds[1], std.mem.asBytes(&hdr));
+    _ = try core.compat.writeFd(fds[1], std.mem.asBytes(&hdr));
 
     try std.testing.expectError(
         error.FrameTooLarge,
@@ -320,11 +322,9 @@ test "MuxVtReader refuses a frame length past MAX_PAYLOAD_LEN" {
 }
 
 test "MuxVtReader still drains an oversized-but-legal frame" {
-    var fds: [2]posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK, 0, &fds);
-    try std.testing.expect(rc == 0);
-    defer posix.close(fds[0]);
-    defer posix.close(fds[1]);
+    const fds = try core.compat.socketPair(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     const Seen = struct {
         var oversized: usize = 0;
@@ -345,10 +345,10 @@ test "MuxVtReader still drains an oversized-but-legal frame" {
     // must still be drained and reported, not rejected.
     const payload_len: u32 = 32;
     var hdr: wire.MuxVtHeader = .{ .pane_id = 1, .frame_type = 1, .len = payload_len };
-    _ = try posix.write(fds[1], std.mem.asBytes(&hdr));
+    _ = try core.compat.writeFd(fds[1], std.mem.asBytes(&hdr));
     var payload: [payload_len]u8 = undefined;
     @memset(&payload, 'z');
-    _ = try posix.write(fds[1], &payload);
+    _ = try core.compat.writeFd(fds[1], &payload);
 
     try reader.drain(fds[0], &buffer, 16, {}, Seen.onFrame, Seen.onOversized);
     try std.testing.expectEqual(@as(usize, 1), Seen.oversized);

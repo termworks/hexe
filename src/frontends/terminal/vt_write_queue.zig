@@ -188,7 +188,7 @@ pub const Queue = struct {
 
     pub fn flushToFd(self: *Queue, fd: posix.fd_t) !void {
         while (self.read_off < self.bytes.items.len) {
-            const n = posix.write(fd, self.bytes.items[self.read_off..]) catch |err| switch (err) {
+            const n = core.compat.writeFd(fd, self.bytes.items[self.read_off..]) catch |err| switch (err) {
                 error.WouldBlock => return,
                 else => return err,
             };
@@ -312,9 +312,9 @@ test "replay ring prunes oldest whole frames past the cap" {
 test "flushToFd drains queued bytes" {
     const testing = std.testing;
 
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try core.compat.pipe();
+    defer core.compat.closeFd(pipe_fds[0]);
+    defer core.compat.closeFd(pipe_fds[1]);
 
     var queue: Queue = .{};
     defer queue.deinit(testing.allocator);
@@ -323,7 +323,7 @@ test "flushToFd drains queued bytes" {
     try queue.flushToFd(pipe_fds[1]);
 
     var buf: [128]u8 = undefined;
-    const n = try posix.read(pipe_fds[0], &buf);
+    const n = try core.compat.readFd(pipe_fds[0], &buf);
     try testing.expectEqual(@as(usize, @sizeOf(wire.MuxVtHeader) + 7), n);
 
     const hdr = std.mem.bytesToValue(wire.MuxVtHeader, buf[0..@sizeOf(wire.MuxVtHeader)]);

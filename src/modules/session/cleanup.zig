@@ -1,5 +1,6 @@
 const std = @import("std");
 const core = @import("core");
+const compat = core.compat;
 const ses = @import("main.zig");
 const store_mod = @import("store.zig");
 const sticky_panes = @import("sticky_panes.zig");
@@ -26,7 +27,7 @@ pub fn getOrphanedPanes(store: *store_mod.SessionStore, allocator: std.mem.Alloc
 }
 
 pub fn cleanupOrphanedPanes(self: anytype) void {
-    const now = std.time.timestamp();
+    const now = compat.timestamp();
     const timeout_secs = @as(i64, @intCast(self.store.orphan_timeout_hours)) * 3600;
 
     var to_remove: std.ArrayList([32]u8) = .empty;
@@ -71,7 +72,7 @@ pub fn cleanupOrphanedPanes(self: anytype) void {
 pub fn cleanupExpiredDetachedSessions(self: anytype) void {
     if (self.store.detached_session_ttl_hours == 0) return;
 
-    const now = std.time.timestamp();
+    const now = compat.timestamp();
     const ttl_secs = @as(i64, @intCast(self.store.detached_session_ttl_hours)) * 3600;
 
     var to_remove: std.ArrayList([16]u8) = .empty;
@@ -184,7 +185,7 @@ pub fn cleanupDetachedSessions(self: anytype) void {
 
 pub fn checkPaneAlive(store: *store_mod.SessionStore, uuid: [32]u8) bool {
     const pane = store.panes.get(uuid) orelse return false;
-    return std.c.kill(pane.pod_pid, 0) == 0;
+    return std.c.kill(pane.pod_pid, @enumFromInt(0)) == 0;
 }
 
 pub fn killDetachedSession(self: anytype, session_id: [16]u8) ?usize {

@@ -30,51 +30,71 @@ pub fn jump(vt: *vt_mod.VT, direction: Direction) bool {
 /// let it pass for a command's output.
 pub fn hasMarks(vt: *vt_mod.VT) bool {
     const screen = vt.terminal.screens.active;
+    if (screen.semantic_prompt.seen) return true;
     const bottom = screen.pages.getBottomRight(.screen) orelse return false;
     var iterator = bottom.rowIterator(.left_up, null);
     while (iterator.next()) |pin| {
-        switch (pin.rowAndCell().row.semantic_prompt) {
-            .unknown => {},
-            else => return true,
-        }
+        if (pin.rowAndCell().row.semantic_prompt != .none) return true;
     }
     return false;
 }
 
-/// Whether a row has anything on it.
-fn rowIsBlank(allocator: std.mem.Allocator, screen: anytype, pin: ghostty.PageList.Pin) bool {
-    const sel = ghostty.Selection.init(pin, pin, false);
-    const text = screen.selectionString(allocator, .{ .sel = sel, .trim = true }) catch return false;
-    defer allocator.free(text);
-    return std.mem.sliceTo(text, 0).len == 0;
+/// Whether a row has any non-space text on it.
+fn rowIsBlank(pin: ghostty.PageList.Pin) bool {
+    const cells = pin.cells(.all);
+    if (!ghostty.Cell.hasTextAny(cells)) return true;
+    for (cells) |cell| {
+        if (!cell.hasText()) continue;
+        if (cell.content_tag == .codepoint and cell.codepoint() == ' ') continue;
+        return false;
+    }
+    return true;
 }
 
-/// The last `n` rows that have something on them, as text.
-///
-/// The plain answer for a pane with no shell integration, and the one `-n`
-/// asks for. Rows rather than bytes: `screen_text` budgets bytes and anchors at
-/// the cursor, which answers a different question.
-///
-/// The walk starts at the last row with content, not at the bottom of the
-/// screen. A shell that just printed a line leaves the cursor on the blank row
-/// below it, so counting from the bottom spent one of the `n` on nothing and
-/// `-n 2` came back with a single line.
-pub fn lastLinesAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?[:0]const u8 {
-    if (n == 0) return try allocator.dupeZ(u8, "");
+fn formatSelectionAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    sel: ghostty.Selection,
+    emit: ghostty.formatter.Format,
+) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    errdefer out.deinit();
+
+    var fmt: ghostty.formatter.TerminalFormatter = .init(&vt.terminal, .{
+        .emit = emit,
+        .trim = true,
+    });
+    fmt.content = .{ .selection = sel };
+    fmt.extra = switch (emit) {
+        .plain => .none,
+        .vt => .{
+            .palette = false,
+            .modes = false,
+            .scrolling_region = false,
+            .tabstops = false,
+            .pwd = false,
+            .keyboard = false,
+            .screen = .styles,
+        },
+        .html => .styles,
+    };
+    try fmt.format(&out.writer);
+    return out.toOwnedSlice();
+}
+
+fn lastLinesSelection(vt: *vt_mod.VT, n: usize) ?ghostty.Selection {
     const screen = vt.terminal.screens.active;
     const screen_bottom = screen.pages.getBottomRight(.screen) orelse return null;
 
     var bottom = screen_bottom;
     var down = screen_bottom.rowIterator(.left_up, null);
     while (down.next()) |pin| {
-        if (!rowIsBlank(allocator, screen, pin)) {
+        if (!rowIsBlank(pin)) {
             bottom = pin;
             break;
         }
     }
 
-    // Then up n-1 more rows, stopping at the top: asking for more rows than
-    // exist is not an error, it is the whole history.
     var top = bottom;
     var iterator = bottom.rowIterator(.left_up, null);
     var seen: usize = 0;
@@ -84,13 +104,33 @@ pub fn lastLinesAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?
         if (seen >= n) break;
     }
 
-    // The iterator hands out pins at column 0, so the end pin has to be pushed
-    // to the last column or the final row is cut after one character.
     var end = bottom;
     if (vt.terminal.cols > 0) end.x = @intCast(vt.terminal.cols - 1);
+    return ghostty.Selection.init(top, end, false);
+}
 
-    const sel = ghostty.Selection.init(top, end, false);
-    return try screen.selectionString(allocator, .{ .sel = sel, .trim = true });
+/// The last `n` rows that have something on them, as plain text.
+pub fn lastLinesAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?[:0]const u8 {
+    if (n == 0) return try allocator.dupeSentinel(u8, "", 0);
+    const sel = lastLinesSelection(vt, n) orelse return null;
+    return try vt.terminal.screens.active.selectionString(allocator, .{ .sel = sel, .trim = true });
+}
+
+/// The last `n` rows formatted as `.plain`, `.vt`, or `.html`.
+pub fn lastLinesFormattedAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    n: usize,
+    emit: ghostty.formatter.Format,
+) !?[]u8 {
+    if (n == 0) return try allocator.alloc(u8, 0);
+    const sel = lastLinesSelection(vt, n) orelse return null;
+    if (emit == .plain) {
+        const z = try vt.terminal.screens.active.selectionString(allocator, .{ .sel = sel, .trim = true });
+        defer allocator.free(z);
+        return try allocator.dupe(u8, std.mem.sliceTo(z, 0));
+    }
+    return try formatSelectionAlloc(allocator, vt, sel, emit);
 }
 
 /// The output of the last `n` commands, oldest first.
@@ -100,74 +140,82 @@ pub fn lastLinesAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?
 /// and the selection runs from the oldest kept block's output to the newest.
 /// One selection rather than n of them: consecutive blocks are contiguous rows,
 /// so joining their text separately would only risk losing what sat between.
-pub fn lastCommandsAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?[:0]const u8 {
-    if (n <= 1) return lastOutputAlloc(allocator, vt);
-    // Null, not empty: "this pane has no prompt marks" is a different answer
-    // from "the last commands printed nothing", and the caller has to be able
-    // to tell them apart to suggest `-n` instead.
-    if (!hasMarks(vt)) return null;
+fn promptOutputSelection(screen: anytype, prompt_pin: ghostty.PageList.Pin) ?ghostty.Selection {
+    const hl = screen.pages.highlightSemanticContent(prompt_pin, .output) orelse return null;
+    return screen.selectOutput(hl.start);
+}
 
+fn promptHasInput(screen: anytype, prompt_pin: ghostty.PageList.Pin) bool {
+    return screen.pages.highlightSemanticContent(prompt_pin, .input) != null;
+}
+
+const CommandSelection = union(enum) {
+    none,
+    empty,
+    selection: ghostty.Selection,
+};
+
+fn lastCommandsSelection(vt: *vt_mod.VT, n: usize) CommandSelection {
     const screen = vt.terminal.screens.active;
-    const bottom = screen.pages.getBottomRight(.screen) orelse return null;
-    var iterator = bottom.rowIterator(.left_up, null);
-
-    var newest_output: ?ghostty.PageList.Pin = null;
-    var oldest_output: ?ghostty.PageList.Pin = null;
-    var blocks: usize = 0;
-    // `.input` is the row the command was typed on, so crossing one means the
-    // block above is a different command. That is the boundary to count.
-    var in_block = false;
-
-    while (iterator.next()) |pin| {
-        switch (pin.rowAndCell().row.semantic_prompt) {
-            .unknown, .prompt_continuation => {},
-            .command => {
-                in_block = true;
-                if (newest_output == null) newest_output = pin;
-                oldest_output = pin;
-            },
-            .prompt => in_block = true,
-            .input => {
-                if (!in_block) continue;
-                blocks += 1;
-                in_block = false;
-                if (blocks >= n) break;
-            },
+    const bottom = screen.pages.getBottomRight(.screen) orelse return .none;
+    if (n <= 1) {
+        var it = bottom.promptIterator(.left_up, null);
+        while (it.next()) |prompt_pin| {
+            if (promptOutputSelection(screen, prompt_pin)) |sel| return .{ .selection = sel };
+            if (promptHasInput(screen, prompt_pin)) return .empty;
         }
+        return .none;
+    }
+    if (!hasMarks(vt)) return .none;
+
+    var it = bottom.promptIterator(.left_up, null);
+    var newest_sel: ?ghostty.Selection = null;
+    var oldest_sel: ?ghostty.Selection = null;
+    var blocks: usize = 0;
+
+    while (it.next()) |prompt_pin| {
+        const out_sel = promptOutputSelection(screen, prompt_pin);
+        if (out_sel == null and !promptHasInput(screen, prompt_pin)) continue;
+        if (out_sel) |s| {
+            if (newest_sel == null) newest_sel = s;
+            oldest_sel = s;
+        }
+        blocks += 1;
+        if (blocks >= n) break;
     }
 
-    const newest = newest_output orelse return try allocator.dupeZ(u8, "");
-    const oldest = oldest_output orelse newest;
-    const newest_sel = screen.selectOutput(newest) orelse return try allocator.dupeZ(u8, "");
-    const oldest_sel = screen.selectOutput(oldest) orelse newest_sel;
-    const sel = ghostty.Selection.init(oldest_sel.start(), newest_sel.end(), false);
-    return try screen.selectionString(allocator, .{ .sel = sel, .trim = true });
+    const newest = newest_sel orelse return .empty;
+    const oldest = oldest_sel orelse newest;
+    return .{ .selection = ghostty.Selection.init(oldest.start(), newest.end(), false) };
+}
+
+pub fn lastCommandsAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?[:0]const u8 {
+    return switch (lastCommandsSelection(vt, n)) {
+        .none => null,
+        .empty => try allocator.dupeSentinel(u8, "", 0),
+        .selection => |sel| try vt.terminal.screens.active.selectionString(allocator, .{ .sel = sel, .trim = true }),
+    };
+}
+
+pub fn lastCommandsFormattedAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    n: usize,
+    emit: ghostty.formatter.Format,
+) !?[]u8 {
+    return switch (lastCommandsSelection(vt, n)) {
+        .none => null,
+        .empty => try allocator.alloc(u8, 0),
+        .selection => |sel| if (emit == .plain) blk: {
+            const z = try vt.terminal.screens.active.selectionString(allocator, .{ .sel = sel, .trim = true });
+            defer allocator.free(z);
+            break :blk try allocator.dupe(u8, std.mem.sliceTo(z, 0));
+        } else try formatSelectionAlloc(allocator, vt, sel, emit),
+    };
 }
 
 pub fn lastOutputAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT) !?[:0]const u8 {
-    const screen = vt.terminal.screens.active;
-    const bottom = screen.pages.getBottomRight(.screen) orelse return null;
-    var iterator = bottom.rowIterator(.left_up, null);
-    var output_pin: ?ghostty.PageList.Pin = null;
-    var found_boundary = false;
-
-    while (iterator.next()) |pin| {
-        switch (pin.rowAndCell().row.semantic_prompt) {
-            .unknown, .prompt_continuation => {},
-            .prompt => found_boundary = true,
-            .command => {
-                found_boundary = true;
-                if (output_pin == null) output_pin = pin;
-            },
-            .input => {
-                if (!found_boundary) continue;
-                const output = output_pin orelse return try allocator.dupeZ(u8, "");
-                const selection = screen.selectOutput(output) orelse return try allocator.dupeZ(u8, "");
-                return try screen.selectionString(allocator, .{ .sel = selection, .trim = true });
-            },
-        }
-    }
-    return null;
+    return lastCommandsAlloc(allocator, vt, 1);
 }
 
 /// How many rows above the cursor this pane's prompt block begins, `+ 1`.
@@ -200,6 +248,14 @@ pub fn lastOutputAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT) !?[:0]const
 /// So what the walk goes back through is the block's own: `.input` and continuation rows are its,
 /// and unmarked rows may be. A row marked as output is not, and reaching one means this block has
 /// no mark of its own — which is a `0`, and a shell that counts for itself.
+fn rowHasOutputText(pin: ghostty.PageList.Pin) bool {
+    const cells = pin.cells(.all);
+    for (cells) |cell| {
+        if (cell.hasText() and cell.semantic_content == .output) return true;
+    }
+    return false;
+}
+
 pub fn rowsAboveCursor(vt: *vt_mod.VT) u32 {
     const screen = vt.terminal.screens.active;
     const cursor_y = vt.getCursor().y;
@@ -208,8 +264,10 @@ pub fn rowsAboveCursor(vt: *vt_mod.VT) u32 {
         const pin = screen.pages.pin(.{ .active = .{ .x = 0, .y = y } }) orelse return 0;
         switch (pin.rowAndCell().row.semantic_prompt) {
             .prompt => return cursor_y - y + 1,
-            .command => return 0,
-            .unknown, .prompt_continuation, .input => {},
+            .prompt_continuation => {},
+            .none => {
+                if (rowHasOutputText(pin)) return 0;
+            },
         }
         if (y == 0) return 0;
     }
@@ -358,4 +416,26 @@ test "lastCommandsAlloc is null on a screen with no marks" {
     defer vt.deinit();
     try vt.feed("just output\r\nnothing marked\r\n");
     try std.testing.expect((try lastCommandsAlloc(std.testing.allocator, &vt, 3)) == null);
+}
+
+test "lastLinesFormattedAlloc emits plain, styled VT, and self-contained HTML" {
+    var vt: vt_mod.VT = .{};
+    try vt.init(std.testing.allocator, 24, 6);
+    defer vt.deinit();
+    try vt.feed("\x1b[1;31mRED_BOLD\x1b[0m\r\nplain\r\n");
+
+    const plain = (try lastLinesFormattedAlloc(std.testing.allocator, &vt, 2, .plain)).?;
+    defer std.testing.allocator.free(plain);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "RED_BOLD") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "\x1b[") == null);
+
+    const vt_out = (try lastLinesFormattedAlloc(std.testing.allocator, &vt, 2, .vt)).?;
+    defer std.testing.allocator.free(vt_out);
+    try std.testing.expect(std.mem.indexOf(u8, vt_out, "RED_BOLD") != null);
+    try std.testing.expect(std.mem.indexOf(u8, vt_out, "\x1b[") != null);
+
+    const html = (try lastLinesFormattedAlloc(std.testing.allocator, &vt, 2, .html)).?;
+    defer std.testing.allocator.free(html);
+    try std.testing.expect(std.mem.indexOf(u8, html, "<style>:root{") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "RED_BOLD") != null);
 }

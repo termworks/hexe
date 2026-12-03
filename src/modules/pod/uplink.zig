@@ -3,6 +3,7 @@ const posix = std.posix;
 const linux = std.os.linux;
 
 const core = @import("core");
+const compat = core.compat;
 const wire = core.wire;
 const log = std.log.scoped(.pod_uplink);
 
@@ -34,7 +35,7 @@ pub const PodUplink = struct {
     }
 
     pub fn deinit(self: *PodUplink) void {
-        if (self.fd) |fd| posix.close(fd);
+        if (self.fd) |fd| compat.closeFd(fd);
         if (self.last_cwd) |s| self.allocator.free(s);
         if (self.last_fg_process) |s| self.allocator.free(s);
         self.* = undefined;
@@ -50,7 +51,7 @@ pub const PodUplink = struct {
         // /proc reads cost ~6 syscalls per tick; while nobody is attached the
         // info is only consumed on (re)attach, so poll much less often.
         const interval_ms: i64 = if (attached) 100 else 2000;
-        const now_ms: i64 = std.time.milliTimestamp();
+        const now_ms: i64 = compat.milliTimestamp();
         if (now_ms - self.last_sent_ms < interval_ms) return;
         self.last_sent_ms = now_ms;
 
@@ -151,7 +152,7 @@ pub const PodUplink = struct {
         handshake[1] = wire.PROTOCOL_VERSION;
 
         const uuid_bin = core.uuid.hexToBin(self.uuid) orelse {
-            posix.close(fd);
+            compat.closeFd(fd);
             return false;
         };
         @memcpy(handshake[2..18], &uuid_bin);
@@ -167,13 +168,13 @@ pub const PodUplink = struct {
         // blocking fd hangs exactly as hard as a big one.
         core.ipc.setNonBlocking(fd) catch |err| {
             log.warn("failed to set POD uplink non-blocking: {}", .{err});
-            posix.close(fd);
+            compat.closeFd(fd);
             return false;
         };
 
         wire.writeAllTimeout(fd, &handshake, UPLINK_WRITE_TIMEOUT_MS) catch |err| {
             log.warn("failed to send POD uplink handshake: {}", .{err});
-            posix.close(fd);
+            compat.closeFd(fd);
             return false;
         };
 
@@ -210,7 +211,7 @@ pub const PodUplink = struct {
     }
 
     pub fn disconnect(self: *PodUplink) void {
-        if (self.fd) |fd| posix.close(fd);
+        if (self.fd) |fd| compat.closeFd(fd);
         self.fd = null;
     }
 };
@@ -232,7 +233,7 @@ fn readProcCwd(allocator: std.mem.Allocator, pid: posix.pid_t) !?[]u8 {
     var path_buf: [64]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buf, "/proc/{d}/cwd", .{pid});
     var tmp: [std.fs.max_path_bytes]u8 = undefined;
-    const link = posix.readlink(path, &tmp) catch |err| {
+    const link = compat.readlinkPath(path, &tmp) catch |err| {
         log.debug("failed to readlink {s}: {}", .{ path, err });
         return null;
     };
@@ -244,14 +245,14 @@ fn readProcForeground(allocator: std.mem.Allocator, child_pid: posix.pid_t) !?st
 
     var stat_path_buf: [64]u8 = undefined;
     const stat_path = try std.fmt.bufPrint(&stat_path_buf, "/proc/{d}/stat", .{child_pid});
-    const stat_file = std.fs.openFileAbsolute(stat_path, .{}) catch |err| {
+    const stat_file = compat.openFile(stat_path, .{}) catch |err| {
         log.debug("failed to open {s}: {}", .{ stat_path, err });
         return null;
     };
-    defer stat_file.close();
+    defer stat_file.close(compat.io());
 
     var stat_buf: [512]u8 = undefined;
-    const stat_len = stat_file.read(&stat_buf) catch |err| {
+    const stat_len = compat.fileRead(stat_file, &stat_buf) catch |err| {
         log.debug("failed to read {s}: {}", .{ stat_path, err });
         return null;
     };
@@ -280,13 +281,13 @@ fn readProcForeground(allocator: std.mem.Allocator, child_pid: posix.pid_t) !?st
 
     var comm_path_buf: [64]u8 = undefined;
     const comm_path = try std.fmt.bufPrint(&comm_path_buf, "/proc/{d}/comm", .{tpgid.?});
-    const comm_file = std.fs.openFileAbsolute(comm_path, .{}) catch |err| {
+    const comm_file = compat.openFile(comm_path, .{}) catch |err| {
         log.debug("failed to open {s}: {}", .{ comm_path, err });
         return null;
     };
-    defer comm_file.close();
+    defer comm_file.close(compat.io());
     var comm_buf: [128]u8 = undefined;
-    const comm_len = comm_file.read(&comm_buf) catch |err| {
+    const comm_len = compat.fileRead(comm_file, &comm_buf) catch |err| {
         log.debug("failed to read {s}: {}", .{ comm_path, err });
         return null;
     };

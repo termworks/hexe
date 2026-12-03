@@ -24,7 +24,7 @@ pub fn runPicker(
     items: []const []const u8,
     opts: pop.PickerOptions,
 ) !?usize {
-    if (!posix.isatty(posix.STDIN_FILENO) or !posix.isatty(posix.STDOUT_FILENO)) {
+    if (!core.compat.isatty(posix.STDIN_FILENO) or !core.compat.isatty(posix.STDOUT_FILENO)) {
         return null;
     }
     if (items.len == 0) return null;
@@ -48,7 +48,7 @@ pub fn runConfirm(
     message: []const u8,
     opts: pop.ConfirmOptions,
 ) !?bool {
-    if (!posix.isatty(posix.STDIN_FILENO) or !posix.isatty(posix.STDOUT_FILENO)) {
+    if (!core.compat.isatty(posix.STDIN_FILENO) or !core.compat.isatty(posix.STDOUT_FILENO)) {
         return null;
     }
 
@@ -71,16 +71,16 @@ fn runPopupLoop(allocator: std.mem.Allocator, popups: *pop.PopupManager, pop_cfg
     var renderer = try Renderer.init(allocator, size.cols, size.rows);
     defer renderer.deinit();
 
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     {
         var init_buf: [512]u8 = undefined;
-        var w = stdout.writer(&init_buf);
+        var w = stdout.writerStreaming(core.compat.io(), &init_buf);
         try renderer.vx.enterAltScreen(&w.interface);
         try w.interface.flush();
     }
     defer {
         var restore_buf: [512]u8 = undefined;
-        var w = stdout.writer(&restore_buf);
+        var w = stdout.writerStreaming(core.compat.io(), &restore_buf);
         renderer.vx.resetState(&w.interface) catch {};
         w.interface.flush() catch {};
     }

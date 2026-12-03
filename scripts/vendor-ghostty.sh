@@ -21,14 +21,13 @@
 # this same file, so there is one definition of the pin.
 set -euo pipefail
 
-GHOSTTY_REV="${GHOSTTY_REV:-4e17eee5dea3d67aa9b0fec56be7f461c496ffe4}"
+GHOSTTY_REV="${GHOSTTY_REV:-573c4a21e02311ae87844af26b6a7a179f82858e}"
 GHOSTTY_URL="${GHOSTTY_URL:-https://github.com/ghostty-org/ghostty}"
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dir="$root/vendor/ghostty"
 patches=(
   "$root/patches/ghostty-vt-ns.patch"
-  "$root/patches/ghostty-vt-kitty.patch"
 )
 
 for patch in "${patches[@]}"; do

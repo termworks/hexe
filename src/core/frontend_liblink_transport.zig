@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const c = std.c;
+const compat = @import("compat.zig");
 const liblink = @import("liblink");
 const ipc = @import("ipc.zig");
 
@@ -47,8 +48,8 @@ pub const Bridge = struct {
     pub fn deinit(self: *Bridge) void {
         if (self.ctl_thread) |thread| thread.join();
         if (self.vt_thread) |thread| thread.join();
-        if (self.ctl_bridge_fd >= 0) posix.close(self.ctl_bridge_fd);
-        if (self.vt_bridge_fd >= 0) posix.close(self.vt_bridge_fd);
+        if (self.ctl_bridge_fd >= 0) compat.closeFd(self.ctl_bridge_fd);
+        if (self.vt_bridge_fd >= 0) compat.closeFd(self.vt_bridge_fd);
         self.allocator.free(self.host);
         self.allocator.free(self.user);
         self.allocator.free(self.identity_path);
@@ -93,13 +94,13 @@ pub fn connect(allocator: std.mem.Allocator, config: Config) !ConnectResult {
 
     const ctl_pair = try makeSocketPair();
     errdefer {
-        posix.close(ctl_pair[0]);
-        posix.close(ctl_pair[1]);
+        compat.closeFd(ctl_pair[0]);
+        compat.closeFd(ctl_pair[1]);
     }
     const vt_pair = try makeSocketPair();
     errdefer {
-        posix.close(vt_pair[0]);
-        posix.close(vt_pair[1]);
+        compat.closeFd(vt_pair[0]);
+        compat.closeFd(vt_pair[1]);
     }
 
     bridge.ctl_bridge_fd = ctl_pair[1];
@@ -110,7 +111,7 @@ pub fn connect(allocator: std.mem.Allocator, config: Config) !ConnectResult {
         .kind = .ctl,
     }});
     errdefer {
-        posix.close(ctl_pair[0]);
+        compat.closeFd(ctl_pair[0]);
         if (bridge.ctl_thread) |thread| thread.join();
     }
 
@@ -119,7 +120,7 @@ pub fn connect(allocator: std.mem.Allocator, config: Config) !ConnectResult {
         .kind = .vt,
     }});
     errdefer {
-        posix.close(vt_pair[0]);
+        compat.closeFd(vt_pair[0]);
         if (bridge.vt_thread) |thread| thread.join();
     }
 
@@ -144,7 +145,7 @@ fn bridgeSession(bridge: *Bridge, kind: ChannelKind) !void {
     const local_fd = local_fd_ptr.*;
     if (local_fd < 0) return;
     defer {
-        posix.close(local_fd);
+        compat.closeFd(local_fd);
         local_fd_ptr.* = -1;
     }
 
@@ -197,7 +198,7 @@ fn bridgeSession(bridge: *Bridge, kind: ChannelKind) !void {
             var buf: [8192]u8 = undefined;
             const len = posix.read(local_fd, &buf) catch |err| switch (err) {
                 error.WouldBlock => 0,
-                error.ConnectionResetByPeer, error.BrokenPipe => return,
+                error.ConnectionResetByPeer => return,
                 else => return err,
             };
             if (len > 0) {
@@ -213,7 +214,7 @@ fn bridgeSession(bridge: *Bridge, kind: ChannelKind) !void {
         }
 
         if (remote_closed) return;
-        if (!made_progress) std.Thread.sleep(2 * std.time.ns_per_ms);
+        if (!made_progress) compat.sleepNs(2 * std.time.ns_per_ms);
     }
 }
 
@@ -243,18 +244,15 @@ fn forwardRemoteMessage(local_fd: posix.fd_t, message: []const u8) !bool {
 }
 
 fn makeSocketPair() ![2]posix.fd_t {
-    var fds: [2]c.fd_t = undefined;
-    const rc = c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &fds);
-    if (rc != 0) return posix.unexpectedErrno(posix.errno(rc));
-    return .{ fds[0], fds[1] };
+    return compat.socketPair(c.AF.UNIX, c.SOCK.STREAM, 0);
 }
 
 fn writeAllNonBlocking(fd: posix.fd_t, data: []const u8) !void {
     var offset: usize = 0;
     while (offset < data.len) {
-        const wrote = posix.write(fd, data[offset..]) catch |err| switch (err) {
+        const wrote = compat.writeFd(fd, data[offset..]) catch |err| switch (err) {
             error.WouldBlock => {
-                std.Thread.sleep(1 * std.time.ns_per_ms);
+                compat.sleepNs(1 * std.time.ns_per_ms);
                 continue;
             },
             error.BrokenPipe, error.ConnectionResetByPeer => return error.ConnectionResetByPeer,
@@ -265,7 +263,7 @@ fn writeAllNonBlocking(fd: posix.fd_t, data: []const u8) !void {
 }
 
 fn connectRemoteRaw(bridge: *const Bridge) !liblink.connection.ClientConnection {
-    var prng = std.Random.DefaultPrng.init(@as(u64, @intCast(std.time.nanoTimestamp())));
+    var prng = std.Random.DefaultPrng.init(@as(u64, @intCast(compat.nanoTimestamp())));
     const random = prng.random();
 
     return switch (bridge.trust) {

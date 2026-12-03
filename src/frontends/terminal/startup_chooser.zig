@@ -12,9 +12,6 @@
 const std = @import("std");
 const core = @import("core");
 const pop = @import("pop");
-const c = @cImport({
-    @cInclude("stdlib.h");
-});
 
 const State = @import("state.zig").State;
 const ChooserMode = @import("state_types.zig").ChooserMode;
@@ -51,7 +48,7 @@ pub fn collectSessions(
     only_cwd: bool,
     out: *[MAX_CANDIDATES]Candidate,
 ) usize {
-    const cwd_opt = std.fs.cwd().realpathAlloc(allocator, ".") catch null;
+    const cwd_opt = std.Io.Dir.cwd().realPathFileAlloc(core.compat.io(), ".", allocator) catch null;
     defer if (cwd_opt) |cwd| allocator.free(cwd);
 
     var sessions: [64]DetachedSessionInfo = undefined;
@@ -125,7 +122,7 @@ pub fn collectSameDirSessions(
 }
 
 fn hasLocalLayout() bool {
-    if (std.fs.cwd().access(".hexe.lua", .{})) |_| return true else |_| return false;
+    if (core.compat.accessPath(".hexe.lua", .{})) |_| return true else |_| return false;
 }
 
 fn storeCandidates(state: *State, candidates: []const Candidate) void {
@@ -426,7 +423,7 @@ pub fn levelTwo(state: *State) void {
 
 /// What `./.hexe.lua` declared, or null if it cannot be read.
 fn declaredNeeds(allocator: std.mem.Allocator) ?core.lua_runtime.Needs {
-    const bytes = std.fs.cwd().readFileAlloc(allocator, ".hexe.lua", 1 << 20) catch return null;
+    const bytes = core.compat.readFileAlloc(allocator, ".hexe.lua", 1 << 20) catch return null;
     defer allocator.free(bytes);
     return core.lua_runtime.Needs.parse(bytes);
 }
@@ -477,11 +474,8 @@ pub fn attachSelected(state: *State, index: usize) void {
 
     state.startup_choice_pending = false;
     state.startup_chooser_mode = .none;
-    var session_id_z: [33]u8 = undefined;
     const uuid = state.runtime.sessionUuid();
-    @memcpy(session_id_z[0..32], &uuid);
-    session_id_z[32] = 0;
-    _ = c.setenv("HEXE_SESSION", &session_id_z, 1);
+    core.compat.setEnvVar("HEXE_SESSION", &uuid);
 
     state.notifications.show("Session attached");
     state.needs_render = true;

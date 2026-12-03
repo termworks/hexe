@@ -17,6 +17,5 @@ const std = @import("std");
 const core = @import("core");
 
 pub fn runLuaApi() !void {
-    var out = std.fs.File.stdout().deprecatedWriter();
-    try out.writeAll(core.lua_client.SOURCE);
+    try core.compat.stdoutWriteAll(core.lua_client.SOURCE);
 }

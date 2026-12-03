@@ -24,11 +24,6 @@ pub const hexe_record_stop = record.hexe_record_stop;
 pub const hexe_record_toggle = record.hexe_record_toggle;
 pub const hexe_record_status = record.hexe_record_status;
 
-// Import C standard library functions
-const c = @cImport({
-    @cInclude("stdlib.h");
-});
-
 /// Registry key for storing ConfigBuilder pointer
 const BUILDER_REGISTRY_KEY = "_hexe_config_builder";
 const CALLBACK_TABLE_KEY = "__hexe_cb_table";
@@ -79,10 +74,7 @@ pub fn getConfigBuilder(lua: *Lua) ?*ConfigBuilder {
         return null;
     }
 
-    const ptr = lua.toPointer(-1) catch |err| {
-        log.warn("failed to read ConfigBuilder registry pointer: {}", .{err});
-        return null;
-    };
+    const ptr = lua.toPointer(-1) orelse return null;
     const addr = @intFromPtr(ptr);
     return @ptrFromInt(addr);
 }
@@ -161,7 +153,7 @@ fn registerPromptValueCallback(lua: *Lua) ?i64 {
 
     // Stack: ..., function, callback_table
     lua.pushValue(-2);
-    lua.rawSetIndex(-2, @intCast(next_id));
+    lua.setIndexRaw(-2, @intCast(next_id));
     lua.pop(1);
 
     lua.pushInteger(next_id + 1);
@@ -218,7 +210,7 @@ fn parseCommandOrCallbackField(lua: *Lua, allocator: std.mem.Allocator, field_na
 }
 
 fn rejectRemovedField(lua: *Lua, allocator: std.mem.Allocator, table_idx: i32, base_path: []const u8, field_name: []const u8, guidance: []const u8) void {
-    const field_z = allocator.dupeZ(u8, field_name) catch |err| {
+    const field_z = allocator.dupeSentinel(u8, field_name, 0) catch |err| {
         log.warn("failed to allocate removed-field lookup key '{s}': {}", .{ field_name, err });
         return;
     };
@@ -249,10 +241,10 @@ pub fn parseKeyArray(lua: *Lua, table_idx: i32) ?ParsedKey {
     var mods: u8 = 0;
     var key: ?config.Config.BindKey = null;
 
-    const len = lua.rawLen(table_idx);
+    const len = lua.lenRaw(table_idx);
     var i: i32 = 1;
     while (i <= len) : (i += 1) {
-        _ = lua.rawGetIndex(table_idx, i);
+        _ = lua.getIndexRaw(table_idx, i);
 
         const elem = bridgeLuaString(lua, -1, "failed to read key sequence element") orelse {
             lua.pop(1);
@@ -456,10 +448,10 @@ fn parseWhenNoRaise(lua: *Lua, idx: i32, allocator: std.mem.Allocator) !?[]const
 pub fn appendKeyBindingsFromArray(lua: *Lua, idx: i32, mux: *config_builder.MuxConfigBuilder) !void {
     if (lua.typeOf(idx) != .table) return;
 
-    const len = lua.rawLen(idx);
+    const len = lua.lenRaw(idx);
     var i: i32 = 1;
     while (i <= len) : (i += 1) {
-        _ = lua.rawGetIndex(idx, i);
+        _ = lua.getIndexRaw(idx, i);
 
         if (lua.typeOf(-1) != .table) {
             lua.pop(1);
@@ -632,10 +624,10 @@ fn parseFloatPathAdd(lua: *Lua, idx: i32, allocator: std.mem.Allocator) []const 
             append(&list, allocator, s);
         },
         .table => {
-            const len = lua.rawLen(-1);
+            const len = lua.lenRaw(-1);
             var i: i32 = 1;
             while (i <= len) : (i += 1) {
-                _ = lua.rawGetIndex(-1, i);
+                _ = lua.getIndexRaw(-1, i);
                 defer lua.pop(1);
                 const s = lua.toString(-1) catch continue;
                 append(&list, allocator, s);
@@ -905,13 +897,13 @@ fn parseLayoutStringArray(lua: *Lua, idx: i32, key: [:0]const u8, allocator: std
     _ = lua.getField(idx, key);
     defer lua.pop(1);
     if (lua.typeOf(-1) != .table) return &.{};
-    const len = lua.rawLen(-1);
+    const len = lua.lenRaw(-1);
     if (len == 0) return &.{};
 
     var list = std.ArrayList([]const u8).empty;
     var i: i32 = 1;
     while (i <= len) : (i += 1) {
-        _ = lua.rawGetIndex(-1, i);
+        _ = lua.getIndexRaw(-1, i);
         defer lua.pop(1);
         const str = lua.toString(-1) catch continue;
         const duped = allocator.dupe(u8, str) catch continue;
@@ -958,17 +950,17 @@ pub fn parseLayoutDef(lua: *Lua, idx: i32, allocator: std.mem.Allocator) !config
     lua.pop(1);
 
     // Parse tabs array
-    var tabs = std.ArrayList(config.LayoutTabDef){};
+    var tabs: std.ArrayList(config.LayoutTabDef) = .empty;
     errdefer {
         for (tabs.items) |*tab| tab.deinit(allocator);
         tabs.deinit(allocator);
     }
     _ = lua.getField(idx, "tabs");
     if (lua.typeOf(-1) == .table) {
-        const tabs_len = lua.rawLen(-1);
+        const tabs_len = lua.lenRaw(-1);
         var i: i32 = 1;
         while (i <= tabs_len) : (i += 1) {
-            _ = lua.rawGetIndex(-1, i);
+            _ = lua.getIndexRaw(-1, i);
             if (lua.typeOf(-1) == .table) {
                 // Parse tab
                 _ = lua.getField(-1, "name");
@@ -1019,10 +1011,10 @@ pub fn parseLayoutDef(lua: *Lua, idx: i32, allocator: std.mem.Allocator) !config
     }
     _ = lua.getField(idx, "floats");
     if (lua.typeOf(-1) == .table) {
-        const floats_len = lua.rawLen(-1);
+        const floats_len = lua.lenRaw(-1);
         var i: i32 = 1;
         while (i <= floats_len) : (i += 1) {
-            _ = lua.rawGetIndex(-1, i);
+            _ = lua.getIndexRaw(-1, i);
             if (parseLayoutFloat(lua, -1, allocator)) |parsed_float| {
                 var float_def = parsed_float;
                 floats.append(allocator, float_def) catch |err| {
@@ -1074,12 +1066,12 @@ test "parseLayoutFloat reads canonical attrs table" {
         "command='lazygit'," ++
         "attrs={ global=true, per_cwd=true, per_git=true, inherit_env=true }" ++
         "}";
-    const z = try std.testing.allocator.dupeZ(u8, chunk);
+    const z = try std.testing.allocator.dupeSentinel(u8, chunk, 0);
     defer std.testing.allocator.free(z);
     try lua.loadString(z);
     try lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try lua.getGlobal("float");
+    _ = lua.getGlobal("float");
     defer lua.pop(1);
 
     var float = parseLayoutFloat(lua, -1, std.testing.allocator) orelse return error.TestUnexpectedResult;
@@ -1104,12 +1096,12 @@ test "parseLayoutFloat reads add_env map form and add_path list" {
         "add_env={ EDITOR='hx', DEBUG=1 }," ++
         "add_path={ '/opt/bin', ' /home/me/.local/bin ' }" ++
         "}";
-    const z = try std.testing.allocator.dupeZ(u8, chunk);
+    const z = try std.testing.allocator.dupeSentinel(u8, chunk, 0);
     defer std.testing.allocator.free(z);
     try lua.loadString(z);
     try lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try lua.getGlobal("float");
+    _ = lua.getGlobal("float");
     defer lua.pop(1);
 
     var float = parseLayoutFloat(lua, -1, std.testing.allocator) orelse return error.TestUnexpectedResult;
@@ -1140,12 +1132,12 @@ test "parseLayoutFloat reads add_env array form and rejects entries without '='"
         "add_env={ 'FOO=bar', 'nonsense' }," ++
         "add_path='/single/dir'" ++
         "}";
-    const z = try std.testing.allocator.dupeZ(u8, chunk);
+    const z = try std.testing.allocator.dupeSentinel(u8, chunk, 0);
     defer std.testing.allocator.free(z);
     try lua.loadString(z);
     try lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try lua.getGlobal("float");
+    _ = lua.getGlobal("float");
     defer lua.pop(1);
 
     var float = parseLayoutFloat(lua, -1, std.testing.allocator) orelse return error.TestUnexpectedResult;
@@ -1169,12 +1161,12 @@ test "parseLayoutDef canonicalizes split directions and child sizes" {
         "root={ dir='horizontal', { size=30 }, { size=70 } }" ++
         "} }" ++
         "}";
-    const z = try std.testing.allocator.dupeZ(u8, chunk);
+    const z = try std.testing.allocator.dupeSentinel(u8, chunk, 0);
     defer std.testing.allocator.free(z);
     try lua.loadString(z);
     try lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try lua.getGlobal("layout");
+    _ = lua.getGlobal("layout");
     defer lua.pop(1);
 
     var layout = try parseLayoutDef(lua, -1, std.testing.allocator);
@@ -1203,12 +1195,12 @@ test "parseLayoutDef preserves n-ary split children" {
         "root={ dir='vertical', { size=20 }, { size=30 }, { size=50 } }" ++
         "} }" ++
         "}";
-    const z = try std.testing.allocator.dupeZ(u8, chunk);
+    const z = try std.testing.allocator.dupeSentinel(u8, chunk, 0);
     defer std.testing.allocator.free(z);
     try lua.loadString(z);
     try lua.protectedCall(.{ .args = 0, .results = 0 });
 
-    _ = try lua.getGlobal("layout");
+    _ = lua.getGlobal("layout");
     defer lua.pop(1);
 
     var layout = try parseLayoutDef(lua, -1, std.testing.allocator);

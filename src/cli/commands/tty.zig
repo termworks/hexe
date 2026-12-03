@@ -1,9 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
-
-const c = @cImport({
-    @cInclude("sys/ioctl.h");
-});
+const core = @import("core");
+const compat = core.compat;
 
 pub const TermSize = struct {
     cols: u16,
@@ -18,15 +16,15 @@ pub const TermSize = struct {
 };
 
 pub fn getTermSize() TermSize {
-    var ws: c.winsize = undefined;
-    if (c.ioctl(posix.STDOUT_FILENO, c.TIOCGWINSZ, &ws) == 0) {
-        const cols: u16 = if (ws.ws_col > 0) ws.ws_col else 80;
-        const rows: u16 = if (ws.ws_row > 0) ws.ws_row else 24;
+    var ws: posix.winsize = undefined;
+    if (compat.ioctlRaw(posix.STDOUT_FILENO, std.os.linux.T.IOCGWINSZ, @intFromPtr(&ws)) == 0) {
+        const cols: u16 = if (ws.col > 0) ws.col else 80;
+        const rows: u16 = if (ws.row > 0) ws.row else 24;
         return .{
             .cols = cols,
             .rows = rows,
-            .cell_w = if (ws.ws_col > 0) ws.ws_xpixel / ws.ws_col else 0,
-            .cell_h = if (ws.ws_row > 0) ws.ws_ypixel / ws.ws_row else 0,
+            .cell_w = if (ws.col > 0) ws.xpixel / ws.col else 0,
+            .cell_h = if (ws.row > 0) ws.ypixel / ws.row else 0,
         };
     }
     return .{ .cols = 80, .rows = 24 };

@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
+const compat = core.compat;
 const ses = @import("main.zig");
 const store_mod = @import("store.zig");
 const persist = @import("persist.zig");
@@ -13,20 +14,20 @@ pub fn isPidAlive(pid: posix.pid_t) bool {
         core.logging.logError("ses", "failed to format sticky pane pid stat path", err);
         return false;
     };
-    const file = std.fs.openFileAbsolute(path, .{}) catch |err| {
+    const file = compat.openFile(path, .{}) catch |err| {
         if (err != error.FileNotFound) {
             core.logging.logError("ses", "failed to open sticky pane pid stat", err);
         }
         return false;
     };
-    defer file.close();
+    defer file.close(compat.io());
 
     // A zombie still has a /proc entry but the process is gone: treating it
     // as alive makes pane reuse race against pod teardown (the user closes a
     // float, immediately reopens, and gets handed the dying pane). The state
     // char is the first non-space byte after the last ')' in the stat line.
     var buf: [512]u8 = undefined;
-    const n = file.read(&buf) catch return true;
+    const n = compat.fileRead(file, &buf) catch return true;
     const data = buf[0..n];
     const close_paren = std.mem.lastIndexOfScalar(u8, data, ')') orelse return true;
     var i = close_paren + 1;
@@ -45,10 +46,10 @@ pub fn podPidMatchesPane(pid: posix.pid_t, uuid: [32]u8) bool {
     if (pid <= 0) return false;
     var path_buf: [64]u8 = undefined;
     const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/cmdline", .{pid}) catch return false;
-    const file = std.fs.openFileAbsolute(path, .{}) catch return false;
-    defer file.close();
+    const file = compat.openFile(path, .{}) catch return false;
+    defer file.close(compat.io());
     var buf: [4096]u8 = undefined;
-    const n = file.read(&buf) catch return false;
+    const n = compat.fileRead(file, &buf) catch return false;
     return std.mem.indexOf(u8, buf[0..n], &uuid) != null;
 }
 

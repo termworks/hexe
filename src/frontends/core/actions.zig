@@ -453,15 +453,15 @@ test "actionRequestFromBindAction categorizes host-surface actions" {
 test "applyViewAction handles pure tab navigation in shared view" {
     const allocator = std.testing.allocator;
 
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'a'} ** 32,
+        .uuid = @splat('a'),
         .name = try allocator.dupe(u8, "one"),
         .allocator = allocator,
     });
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'b'} ** 32,
+        .uuid = @splat('b'),
         .name = try allocator.dupe(u8, "two"),
         .allocator = allocator,
     });
@@ -483,36 +483,36 @@ test "applyViewAction handles pure tab navigation in shared view" {
 test "applyViewAction closes the active tab in shared view" {
     const allocator = std.testing.allocator;
 
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
     snapshot.active_tab = 1;
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'a'} ** 32,
+        .uuid = @splat('a'),
         .name = try allocator.dupe(u8, "one"),
         .allocator = allocator,
     });
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'b'} ** 32,
+        .uuid = @splat('b'),
         .name = try allocator.dupe(u8, "two"),
         .allocator = allocator,
     });
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'c'} ** 32,
+        .uuid = @splat('c'),
         .name = try allocator.dupe(u8, "three"),
         .allocator = allocator,
     });
-    try snapshot.panes.put([_]u8{'a'} ** 32, .{
-        .uuid = [_]u8{'a'} ** 32,
+    try snapshot.panes.put(@splat('a'), .{
+        .uuid = @splat('a'),
         .kind = .split,
         .parent_tab = 0,
     });
-    try snapshot.panes.put([_]u8{'b'} ** 32, .{
-        .uuid = [_]u8{'b'} ** 32,
+    try snapshot.panes.put(@splat('b'), .{
+        .uuid = @splat('b'),
         .kind = .split,
         .parent_tab = 1,
     });
-    try snapshot.panes.put([_]u8{'c'} ** 32, .{
-        .uuid = [_]u8{'c'} ** 32,
+    try snapshot.panes.put(@splat('c'), .{
+        .uuid = @splat('c'),
         .kind = .split,
         .parent_tab = 2,
     });
@@ -522,43 +522,43 @@ test "applyViewAction closes the active tab in shared view" {
 
     try std.testing.expectEqual(ActionApplyResult.applied, try applyViewAction(&view, .tab_close));
     try std.testing.expectEqual(@as(usize, 2), view.tabs.items.len);
-    try std.testing.expect(view.findPane([_]u8{'b'} ** 32) == null);
-    try std.testing.expectEqual(@as(?usize, 1), view.findPane([_]u8{'c'} ** 32).?.parent_tab);
+    try std.testing.expect(view.findPane(@splat('b')) == null);
+    try std.testing.expectEqual(@as(?usize, 1), view.findPane(@splat('c')).?.parent_tab);
     try std.testing.expectEqual(@as(usize, 1), view.active_tab);
 }
 
 test "applyViewActionWithContext handles split resize and float geometry actions" {
     const allocator = std.testing.allocator;
 
-    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, [_]u8{'s'} ** 32, "alpha");
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
     defer snapshot.deinit();
     try snapshot.tabs.append(allocator, .{
-        .uuid = [_]u8{'t'} ** 32,
+        .uuid = @splat('t'),
         .name = try allocator.dupe(u8, "one"),
-        .focused_pane_uuid = [_]u8{'p'} ** 32,
+        .focused_pane_uuid = @splat('p'),
         .allocator = allocator,
     });
-    try snapshot.panes.put([_]u8{'p'} ** 32, .{
-        .uuid = [_]u8{'p'} ** 32,
+    try snapshot.panes.put(@splat('p'), .{
+        .uuid = @splat('p'),
         .kind = .split,
         .parent_tab = 0,
     });
-    try snapshot.panes.put([_]u8{'q'} ** 32, .{
-        .uuid = [_]u8{'q'} ** 32,
+    try snapshot.panes.put(@splat('q'), .{
+        .uuid = @splat('q'),
         .kind = .split,
         .parent_tab = 0,
     });
-    try snapshot.panes.put([_]u8{'f'} ** 32, .{
-        .uuid = [_]u8{'f'} ** 32,
+    try snapshot.panes.put(@splat('f'), .{
+        .uuid = @splat('f'),
         .kind = .float,
         .parent_tab = 0,
     });
     const left = try allocator.create(session_model.SessionLayoutNode);
     errdefer allocator.destroy(left);
-    left.* = .{ .pane = [_]u8{'p'} ** 32 };
+    left.* = .{ .pane = @splat('p') };
     const right = try allocator.create(session_model.SessionLayoutNode);
     errdefer allocator.destroy(right);
-    right.* = .{ .pane = [_]u8{'q'} ** 32 };
+    right.* = .{ .pane = @splat('q') };
     const root = try allocator.create(session_model.SessionLayoutNode);
     root.* = .{ .split = .{
         .dir = .horizontal,
@@ -568,7 +568,7 @@ test "applyViewActionWithContext handles split resize and float geometry actions
     } };
     snapshot.tabs.items[0].root = root;
     try snapshot.floats.append(allocator, .{
-        .pane_uuid = [_]u8{'f'} ** 32,
+        .pane_uuid = @splat('f'),
         .parent_tab = 0,
     });
 
@@ -578,9 +578,9 @@ test "applyViewActionWithContext handles split resize and float geometry actions
     const add = try applyViewActionWithContext(&view, .tab_new, .{
         .add_tab = .{
             .tab_idx = 1,
-            .tab_uuid = [_]u8{'n'} ** 32,
+            .tab_uuid = @splat('n'),
             .name = "new",
-            .pane_uuid = [_]u8{'r'} ** 32,
+            .pane_uuid = @splat('r'),
         },
     });
     try std.testing.expectEqual(ActionApplyResult.applied, add.result);
@@ -594,10 +594,10 @@ test "applyViewActionWithContext handles split resize and float geometry actions
     try std.testing.expectEqual(@as(usize, 1), view.active_tab);
 
     const float_select = try applyViewActionWithContext(&view, .float_select, .{
-        .active_float_uuid = [_]u8{'f'} ** 32,
+        .active_float_uuid = @splat('f'),
     });
     try std.testing.expectEqual(ActionApplyResult.applied, float_select.result);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'f'} ** 32), &view.active_float_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('f')), &view.active_float_uuid.?);
     const float_clear = try applyViewActionWithContext(&view, .float_select, .{
         .clear_active_float = true,
     });
@@ -605,16 +605,16 @@ test "applyViewActionWithContext handles split resize and float geometry actions
     try std.testing.expect(view.active_float_uuid == null);
 
     const focus_set = try applyViewActionWithContext(&view, .focus_set, .{
-        .focus_target_uuid = [_]u8{'p'} ** 32,
+        .focus_target_uuid = @splat('p'),
     });
     try std.testing.expectEqual(ActionApplyResult.applied, focus_set.result);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'p'} ** 32), &view.focused_pane_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('p')), &view.focused_pane_uuid.?);
     const tab_focus_set = try applyViewActionWithContext(&view, .tab_focus_set, .{
         .focus_tab_idx = 0,
-        .focus_target_uuid = [_]u8{'p'} ** 32,
+        .focus_target_uuid = @splat('p'),
     });
     try std.testing.expectEqual(ActionApplyResult.applied, tab_focus_set.result);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'p'} ** 32), &view.tabs.items[0].focused_pane_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('p')), &view.tabs.items[0].focused_pane_uuid.?);
     const focus_clear = try applyViewActionWithContext(&view, .focus_set, .{
         .clear_focus = true,
     });
@@ -634,7 +634,7 @@ test "applyViewActionWithContext handles split resize and float geometry actions
 
     const geometry = try applyViewActionWithContext(&view, .{ .float_nudge = .right }, .{
         .float_geometry = .{
-            .pane_uuid = [_]u8{'f'} ** 32,
+            .pane_uuid = @splat('f'),
             .width_pct = 61,
             .height_pct = 62,
             .pos_x_pct = 63,
@@ -644,12 +644,12 @@ test "applyViewActionWithContext handles split resize and float geometry actions
         },
     });
     try std.testing.expectEqual(ActionApplyResult.applied, geometry.result);
-    try std.testing.expectEqual(@as(u8, 63), view.findFloat([_]u8{'f'} ** 32).?.pos_x_pct);
+    try std.testing.expectEqual(@as(u8, 63), view.findFloat(@splat('f')).?.pos_x_pct);
 
     const sync_float = try applyViewActionWithContext(&view, .{ .float_toggle = '3' }, .{
         .sync_float = .{
             .float_state = .{
-                .pane_uuid = [_]u8{'f'} ** 32,
+                .pane_uuid = @splat('f'),
                 .parent_tab = 0,
                 .visible = false,
                 .sticky = true,
@@ -659,41 +659,41 @@ test "applyViewActionWithContext handles split resize and float geometry actions
         },
     });
     try std.testing.expectEqual(ActionApplyResult.applied, sync_float.result);
-    try std.testing.expect(view.findPane([_]u8{'f'} ** 32).?.sticky);
+    try std.testing.expect(view.findPane(@splat('f')).?.sticky);
 
     const replace = try applyViewActionWithContext(&view, .pane_adopt, .{
         .replace_pane = .{
-            .old_pane_uuid = [_]u8{'f'} ** 32,
-            .new_pane_uuid = [_]u8{'g'} ** 32,
+            .old_pane_uuid = @splat('f'),
+            .new_pane_uuid = @splat('g'),
         },
     });
     try std.testing.expectEqual(ActionApplyResult.applied, replace.result);
-    try std.testing.expect(view.findPane([_]u8{'f'} ** 32) == null);
-    try std.testing.expect(view.findPane([_]u8{'g'} ** 32) != null);
+    try std.testing.expect(view.findPane(@splat('f')) == null);
+    try std.testing.expect(view.findPane(@splat('g')) != null);
 
     const focus = try applyViewActionWithContext(&view, .{ .focus_move = .right }, .{
-        .focus_target_uuid = [_]u8{'q'} ** 32,
+        .focus_target_uuid = @splat('q'),
     });
     try std.testing.expectEqual(ActionApplyResult.applied, focus.result);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'q'} ** 32), &view.focused_pane_uuid.?);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'q'} ** 32), &view.tabs.items[0].focused_pane_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('q')), &view.focused_pane_uuid.?);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('q')), &view.tabs.items[0].focused_pane_uuid.?);
 
     const close = try applyViewActionWithContext(&view, .pane_close, .{
-        .remove_pane_uuid = [_]u8{'q'} ** 32,
-        .next_focus_uuid = [_]u8{'p'} ** 32,
+        .remove_pane_uuid = @splat('q'),
+        .next_focus_uuid = @splat('p'),
     });
     try std.testing.expectEqual(ActionApplyResult.applied, close.result);
-    try std.testing.expect(view.findPane([_]u8{'q'} ** 32) == null);
-    try std.testing.expectEqualSlices(u8, &([_]u8{'p'} ** 32), &view.focused_pane_uuid.?);
+    try std.testing.expect(view.findPane(@splat('q')) == null);
+    try std.testing.expectEqualSlices(u8, &@as([32]u8, @splat('p')), &view.focused_pane_uuid.?);
 
     const split = try applyViewActionWithContext(&view, .split_v, .{
         .split_pane = .{
             .tab_idx = 1,
-            .source_pane_uuid = [_]u8{'r'} ** 32,
-            .new_pane_uuid = [_]u8{'s'} ** 32,
-            .focused_pane_uuid = [_]u8{'s'} ** 32,
+            .source_pane_uuid = @splat('r'),
+            .new_pane_uuid = @splat('s'),
+            .focused_pane_uuid = @splat('s'),
         },
     });
     try std.testing.expectEqual(ActionApplyResult.applied, split.result);
-    try std.testing.expect(view.findPane([_]u8{'s'} ** 32) != null);
+    try std.testing.expect(view.findPane(@splat('s')) != null);
 }

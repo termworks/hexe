@@ -1,5 +1,6 @@
 const std = @import("std");
 const core = @import("core");
+const compat = core.compat;
 const ipc = core.ipc;
 const state = @import("state.zig");
 const log = std.log.scoped(.session_persist);
@@ -12,9 +13,9 @@ const MAX_STICKY_PWD: usize = 4096;
 const MAX_PANES_PER_SESSION: usize = 1024;
 const SESSION_STATE_VERSION: i64 = 1;
 
-fn syncDirBestEffort(dir: std.fs.Dir) !void {
-    const rc = std.os.linux.fsync(dir.fd);
-    switch (std.os.linux.E.init(rc)) {
+fn syncDirBestEffort(dir: std.Io.Dir) !void {
+    const rc = std.os.linux.fsync(dir.handle);
+    switch (std.os.linux.errno(rc)) {
         .SUCCESS => return,
         // Some filesystems or descriptor modes reject directory fsync. This
         // is a durability downgrade, not a reason to panic the daemon after
@@ -40,18 +41,17 @@ fn syncDirBestEffort(dir: std.fs.Dir) !void {
 /// real client, and at persist-load time SES has no live uplink to disturb.
 pub fn podSocketAlive(socket_path: []const u8) bool {
     if (socket_path.len == 0 or socket_path.len >= 108) return false;
-    var addr: std.posix.sockaddr.un = .{ .path = undefined };
-    @memset(&addr.path, 0);
+    var addr: std.posix.sockaddr.un = .{ .family = std.posix.AF.UNIX, .path = @splat(0) };
     @memcpy(addr.path[0..socket_path.len], socket_path);
 
-    const fd = std.posix.socket(
+    const fd = compat.socketFd(
         std.posix.AF.UNIX,
         std.posix.SOCK.STREAM | std.posix.SOCK.NONBLOCK | std.posix.SOCK.CLOEXEC,
         0,
     ) catch return false;
-    defer std.posix.close(fd);
+    defer compat.closeFd(fd);
 
-    std.posix.connect(fd, @ptrCast(&addr), @sizeOf(std.posix.sockaddr.un)) catch |err| switch (err) {
+    compat.connectFd(fd, @ptrCast(&addr), @sizeOf(std.posix.sockaddr.un)) catch |err| switch (err) {
         // Backlog full still means someone is listening; refusal/absence is
         // immediate for unix sockets, so WouldBlock is not "unknown" here.
         error.WouldBlock => return true,
@@ -149,20 +149,20 @@ pub fn save(allocator: std.mem.Allocator, ses_state: *state.SesState) !void {
 
     // Atomic overwrite: write tmp then rename.
     {
-        var file = try std.fs.createFileAbsolute(tmp_path, .{ .truncate = true, .mode = 0o600 });
-        defer file.close();
-        try file.writeAll(buf.items);
-        try file.sync();
+        var file = try compat.createFile(tmp_path, .{ .truncate = true, .permissions = .fromMode(0o600) });
+        defer file.close(compat.io());
+        try compat.fileWriteAll(file, buf.items);
+        try file.sync(compat.io());
     }
-    try std.fs.renameAbsolute(tmp_path, path);
+    try compat.renamePath(tmp_path, path);
 
     // fsync the parent directory so the rename is durable. Without this a
     // crash between rename and directory commit could lose the update even
     // though the data file itself reached disk.
     if (std.fs.path.dirname(path)) |dir_path| {
-        if (std.fs.openDirAbsolute(dir_path, .{})) |d| {
+        if (compat.openDir(dir_path, .{})) |d| {
             var dir = d;
-            defer dir.close();
+            defer dir.close(compat.io());
             try syncDirBestEffort(dir);
         } else |_| {}
     }
@@ -172,7 +172,9 @@ pub fn save(allocator: std.mem.Allocator, ses_state: *state.SesState) !void {
 /// `save` so the serialization (including attached-session recovery) can be
 /// unit-tested without touching the filesystem.
 pub fn buildStateJson(allocator: std.mem.Allocator, ses_state: *state.SesState, buf: *std.ArrayList(u8)) !void {
-    const w = buf.writer(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const w = &out.writer;
 
     try w.writeAll("{\"version\":");
     try w.print("{d},", .{SESSION_STATE_VERSION});
@@ -243,7 +245,7 @@ pub fn buildStateJson(allocator: std.mem.Allocator, ses_state: *state.SesState, 
     // (only the loose panes survive in panes[]); on restart the session
     // reappears as detached and the frontend can reattach by id/name. The
     // panes load unowned and are re-adopted by the reattach flow.
-    const now = std.time.timestamp();
+    const now = compat.timestamp();
     for (ses_state.store.clients.items) |*client| {
         const sid = client.session_id orelse continue;
         if (client.session_snapshot == null) continue;
@@ -272,6 +274,7 @@ pub fn buildStateJson(allocator: std.mem.Allocator, ses_state: *state.SesState, 
     try w.writeAll("]");
 
     try w.writeAll("}\n");
+    try buf.appendSlice(allocator, out.writer.buffered());
 }
 
 /// Move an unreadable state file aside instead of leaving it in place, where
@@ -283,7 +286,7 @@ fn quarantineStateFile(allocator: std.mem.Allocator, path: []const u8) void {
         return;
     };
     defer allocator.free(backup_path);
-    std.fs.renameAbsolute(path, backup_path) catch |err| {
+    compat.renamePath(path, backup_path) catch |err| {
         core.logging.logError("ses", "failed to quarantine corrupt state file", err);
         return;
     };
@@ -296,12 +299,10 @@ pub fn load(_: std.mem.Allocator, ses_state: *state.SesState) !void {
     const path = try ipc.getSesStatePath(tmp_alloc);
     defer tmp_alloc.free(path);
 
-    const file = std.fs.openFileAbsolute(path, .{}) catch {
-        return;
+    const data = compat.readFileAlloc(tmp_alloc, path, 8 * 1024 * 1024) catch |err| switch (err) {
+        error.FileNotFound, error.AccessDenied => return,
+        else => return err,
     };
-    defer file.close();
-
-    const data = try file.readToEndAlloc(tmp_alloc, 8 * 1024 * 1024);
     defer tmp_alloc.free(data);
 
     const parsed = std.json.parseFromSlice(std.json.Value, tmp_alloc, data, .{}) catch |err| {
@@ -345,7 +346,7 @@ pub fn load(_: std.mem.Allocator, ses_state: *state.SesState) !void {
 
             // Verify pod process is still running before restoring.
             // kill(pid, 0) checks process existence without sending a signal.
-            if (std.posix.kill(pod_pid, 0)) |_| {
+            if (std.posix.kill(pod_pid, @enumFromInt(0))) |_| {
                 // Process exists, continue
             } else |_| {
                 // Process doesn't exist, skip this pane
@@ -413,11 +414,11 @@ pub fn load(_: std.mem.Allocator, ses_state: *state.SesState) !void {
                 .sticky_session_name = sticky_session_name,
                 .attached_to = null,
                 .session_id = session_id,
-                .created_at = std.time.timestamp(),
+                .created_at = compat.timestamp(),
                 // Restart the cleanup clock: recovered panes are unowned, and
                 // a null orphaned_at makes the orphan-timeout sweep skip them
                 // forever.
-                .orphaned_at = if (pane_state == .attached) null else std.time.timestamp(),
+                .orphaned_at = if (pane_state == .attached) null else compat.timestamp(),
                 .allocator = ses_state.allocator,
             };
             ses_state.store.panes.put(uuid, pane) catch {

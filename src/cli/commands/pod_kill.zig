@@ -16,7 +16,7 @@ pub fn runPodKill(allocator: std.mem.Allocator, uuid: []const u8, name: []const 
     var eff_name = name;
 
     if (uuid.len == 0 and name.len == 0) {
-        if (std.posix.isatty(std.posix.STDIN_FILENO) and std.posix.isatty(std.posix.STDOUT_FILENO)) {
+        if (core.compat.isatty(std.posix.STDIN_FILENO) and core.compat.isatty(std.posix.STDOUT_FILENO)) {
             if (try pickPodToKill(allocator, &picked_uuid_buf, &picked_name_owned)) {
                 eff_uuid = picked_uuid_buf[0..];
                 if (picked_name_owned) |pn| eff_name = pn;
@@ -57,13 +57,16 @@ pub fn runPodKill(allocator: std.mem.Allocator, uuid: []const u8, name: []const 
         std.process.exit(1);
     }
 
-    if (force and sig.? != std.c.SIG.KILL) {
+    if (force and sig.? != .KILL) {
         // best-effort SIGKILL after short delay
-        std.Thread.sleep(50 * std.time.ns_per_ms);
-        _ = std.c.kill(@intCast(pid.?), std.c.SIG.KILL);
+        core.compat.sleepNs(50 * std.time.ns_per_ms);
+        _ = std.c.kill(@intCast(pid.?), .KILL);
     }
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = cli_ui.Palette.forStdout();
     const sig_disp: []const u8 = if (signal_name.len > 0) signal_name else "TERM";
     const label: []const u8 = if (eff_name.len > 0) eff_name else if (eff_uuid.len >= 8) eff_uuid[0..8] else "pod";
@@ -159,24 +162,24 @@ fn pickPodToKill(
     return true;
 }
 
-fn parseSignal(name: []const u8) ?c_int {
-    if (name.len == 0) return std.c.SIG.TERM;
+fn parseSignal(name: []const u8) ?std.c.SIG {
+    if (name.len == 0) return .TERM;
     // Standard termination signals
-    if (std.mem.eql(u8, name, "TERM") or std.mem.eql(u8, name, "SIGTERM")) return std.c.SIG.TERM;
-    if (std.mem.eql(u8, name, "KILL") or std.mem.eql(u8, name, "SIGKILL")) return std.c.SIG.KILL;
-    if (std.mem.eql(u8, name, "INT") or std.mem.eql(u8, name, "SIGINT")) return std.c.SIG.INT;
-    if (std.mem.eql(u8, name, "HUP") or std.mem.eql(u8, name, "SIGHUP")) return std.c.SIG.HUP;
-    if (std.mem.eql(u8, name, "QUIT") or std.mem.eql(u8, name, "SIGQUIT")) return std.c.SIG.QUIT;
+    if (std.mem.eql(u8, name, "TERM") or std.mem.eql(u8, name, "SIGTERM")) return .TERM;
+    if (std.mem.eql(u8, name, "KILL") or std.mem.eql(u8, name, "SIGKILL")) return .KILL;
+    if (std.mem.eql(u8, name, "INT") or std.mem.eql(u8, name, "SIGINT")) return .INT;
+    if (std.mem.eql(u8, name, "HUP") or std.mem.eql(u8, name, "SIGHUP")) return .HUP;
+    if (std.mem.eql(u8, name, "QUIT") or std.mem.eql(u8, name, "SIGQUIT")) return .QUIT;
     // Job control signals
-    if (std.mem.eql(u8, name, "STOP") or std.mem.eql(u8, name, "SIGSTOP")) return std.c.SIG.STOP;
-    if (std.mem.eql(u8, name, "CONT") or std.mem.eql(u8, name, "SIGCONT")) return std.c.SIG.CONT;
-    if (std.mem.eql(u8, name, "TSTP") or std.mem.eql(u8, name, "SIGTSTP")) return std.c.SIG.TSTP;
+    if (std.mem.eql(u8, name, "STOP") or std.mem.eql(u8, name, "SIGSTOP")) return .STOP;
+    if (std.mem.eql(u8, name, "CONT") or std.mem.eql(u8, name, "SIGCONT")) return .CONT;
+    if (std.mem.eql(u8, name, "TSTP") or std.mem.eql(u8, name, "SIGTSTP")) return .TSTP;
     // User-defined signals
-    if (std.mem.eql(u8, name, "USR1") or std.mem.eql(u8, name, "SIGUSR1")) return std.c.SIG.USR1;
-    if (std.mem.eql(u8, name, "USR2") or std.mem.eql(u8, name, "SIGUSR2")) return std.c.SIG.USR2;
+    if (std.mem.eql(u8, name, "USR1") or std.mem.eql(u8, name, "SIGUSR1")) return .USR1;
+    if (std.mem.eql(u8, name, "USR2") or std.mem.eql(u8, name, "SIGUSR2")) return .USR2;
     // Numeric signal (e.g., "9" for SIGKILL)
-    if (std.fmt.parseInt(c_int, name, 10)) |num| {
-        if (num >= 1 and num <= 31) return num;
+    if (std.fmt.parseInt(u32, name, 10)) |num| {
+        if (num >= 1 and num <= 31) return @enumFromInt(num);
     } else |_| {}
     return null;
 }
@@ -195,10 +198,11 @@ fn resolvePodPid(allocator: std.mem.Allocator, uuid: []const u8, name: []const u
 }
 
 fn readPidFromMeta(path: []const u8) ?i64 {
-    var f = std.fs.cwd().openFile(path, .{}) catch return null;
-    defer f.close();
+    const io = core.compat.io();
+    var f = core.compat.openFile(path, .{}) catch return null;
+    defer f.close(io);
     var buf: [4096]u8 = undefined;
-    const n = f.readAll(&buf) catch return null;
+    const n = f.readPositionalAll(io, &buf, 0) catch return null;
     if (n == 0) return null;
     const line = std.mem.trim(u8, buf[0..n], " \t\n\r");
     if (!std.mem.startsWith(u8, line, pod_meta.POD_META_PREFIX)) return null;

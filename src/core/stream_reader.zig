@@ -27,6 +27,7 @@
 
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 
 /// Extracts the payload length from a fully-read header.
 pub const PayloadLenFn = *const fn (hdr: []const u8) u32;
@@ -200,14 +201,14 @@ fn writePodFrame(fd: posix.fd_t, frame_type: u8, payload: []const u8) !void {
     var hdr: [5]u8 = undefined;
     hdr[0] = frame_type;
     std.mem.writeInt(u32, hdr[1..5], @intCast(payload.len), .big);
-    _ = try posix.write(fd, &hdr);
-    if (payload.len > 0) _ = try posix.write(fd, payload);
+    _ = try compat.writeFd(fd, &hdr);
+    if (payload.len > 0) _ = try compat.writeFd(fd, payload);
 }
 
 test "VtStreamReader: whole frame in one read needs no allocation" {
     const fds = try testPair();
-    defer posix.close(fds[0]);
-    defer posix.close(fds[1]);
+    defer compat.closeFd(fds[0]);
+    defer compat.closeFd(fds[1]);
 
     var r = VtStreamReader.init(5, podPayloadLen);
     defer r.deinit(std.testing.allocator);
@@ -228,8 +229,8 @@ test "VtStreamReader: whole frame in one read needs no allocation" {
 
 test "VtStreamReader: resumes a frame split at every boundary" {
     const fds = try testPair();
-    defer posix.close(fds[0]);
-    defer posix.close(fds[1]);
+    defer compat.closeFd(fds[0]);
+    defer compat.closeFd(fds[1]);
 
     var r = VtStreamReader.init(5, podPayloadLen);
     defer r.deinit(std.testing.allocator);
@@ -240,21 +241,21 @@ test "VtStreamReader: resumes a frame split at every boundary" {
     hdr[0] = 7;
     std.mem.writeInt(u32, hdr[1..5], 9, .big);
 
-    _ = try posix.write(fds[1], hdr[0..2]);
+    _ = try compat.writeFd(fds[1], hdr[0..2]);
     try std.testing.expectEqual(Result.none, r.next(fds[0], &scratch, std.testing.allocator));
 
-    _ = try posix.write(fds[1], hdr[2..5]);
+    _ = try compat.writeFd(fds[1], hdr[2..5]);
     try std.testing.expectEqual(Result.none, r.next(fds[0], &scratch, std.testing.allocator));
 
-    _ = try posix.write(fds[1], "abc");
+    _ = try compat.writeFd(fds[1], "abc");
     try std.testing.expectEqual(Result.none, r.next(fds[0], &scratch, std.testing.allocator));
     // A split payload must be retained somewhere that survives the return.
     try std.testing.expect(r.spill != null);
 
-    _ = try posix.write(fds[1], "def");
+    _ = try compat.writeFd(fds[1], "def");
     try std.testing.expectEqual(Result.none, r.next(fds[0], &scratch, std.testing.allocator));
 
-    _ = try posix.write(fds[1], "ghi");
+    _ = try compat.writeFd(fds[1], "ghi");
     switch (r.next(fds[0], &scratch, std.testing.allocator)) {
         .frame => |f| {
             try std.testing.expectEqual(@as(u8, 7), f.hdr[0]);
@@ -268,8 +269,8 @@ test "VtStreamReader: resumes a frame split at every boundary" {
 
 test "VtStreamReader: drains several frames from one read" {
     const fds = try testPair();
-    defer posix.close(fds[0]);
-    defer posix.close(fds[1]);
+    defer compat.closeFd(fds[0]);
+    defer compat.closeFd(fds[1]);
 
     var r = VtStreamReader.init(5, podPayloadLen);
     defer r.deinit(std.testing.allocator);
@@ -301,17 +302,17 @@ test "VtStreamReader: drains several frames from one read" {
 test "VtStreamReader: reports EOF and oversize distinctly" {
     {
         const fds = try testPair();
-        defer posix.close(fds[0]);
+        defer compat.closeFd(fds[0]);
         var r = VtStreamReader.init(5, podPayloadLen);
         defer r.deinit(std.testing.allocator);
         var scratch: [256]u8 = undefined;
-        posix.close(fds[1]);
+        compat.closeFd(fds[1]);
         try std.testing.expectEqual(Result.closed, r.next(fds[0], &scratch, std.testing.allocator));
     }
     {
         const fds = try testPair();
-        defer posix.close(fds[0]);
-        defer posix.close(fds[1]);
+        defer compat.closeFd(fds[0]);
+        defer compat.closeFd(fds[1]);
         var r = VtStreamReader.init(5, podPayloadLen);
         defer r.deinit(std.testing.allocator);
         var scratch: [16]u8 = undefined;
@@ -319,7 +320,7 @@ test "VtStreamReader: reports EOF and oversize distinctly" {
         var hdr: [5]u8 = undefined;
         hdr[0] = 1;
         std.mem.writeInt(u32, hdr[1..5], 4096, .big);
-        _ = try posix.write(fds[1], &hdr);
+        _ = try compat.writeFd(fds[1], &hdr);
 
         switch (r.next(fds[0], &scratch, std.testing.allocator)) {
             .oversize => |len| try std.testing.expectEqual(@as(u32, 4096), len),
@@ -341,8 +342,8 @@ test "VtStreamReader: header buffer fits every header it is used with" {
 
 test "VtStreamReader: header-only mode yields a frame as soon as the header lands" {
     const fds = try testPair();
-    defer posix.close(fds[0]);
-    defer posix.close(fds[1]);
+    defer compat.closeFd(fds[0]);
+    defer compat.closeFd(fds[1]);
 
     const Zero = struct {
         fn f(_: []const u8) u32 {
@@ -355,11 +356,11 @@ test "VtStreamReader: header-only mode yields a frame as soon as the header land
     defer r.deinit(std.testing.allocator);
 
     const hdr = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
-    _ = try posix.write(fds[1], hdr[0..4]);
+    _ = try compat.writeFd(fds[1], hdr[0..4]);
     try std.testing.expectEqual(Result.none, r.next(fds[0], &.{}, std.testing.allocator));
 
-    _ = try posix.write(fds[1], hdr[4..10]);
-    _ = try posix.write(fds[1], "payload-stays-put");
+    _ = try compat.writeFd(fds[1], hdr[4..10]);
+    _ = try compat.writeFd(fds[1], "payload-stays-put");
     switch (r.next(fds[0], &.{}, std.testing.allocator)) {
         .frame => |f| {
             try std.testing.expectEqual(@as(usize, 10), f.hdr.len);

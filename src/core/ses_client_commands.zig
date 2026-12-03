@@ -86,7 +86,7 @@ pub fn sessionSyncFloat(
         .pad_x = pad_x,
         .pad_y = pad_y,
         .active = @intFromBool(active),
-        .parent_float = parent_float orelse .{0} ** 32,
+        .parent_float = parent_float orelse @splat(0),
         .has_parent_float = @intFromBool(parent_float != null),
         .family_index = family_index,
     };
@@ -117,7 +117,7 @@ pub fn sessionSplitPane(
         .tab_uuid = tab_uuid,
         .source_pane_uuid = source_pane_uuid,
         .new_pane_uuid = new_pane_uuid,
-        .focused_pane_uuid = if (focused_pane_uuid) |uuid| uuid else .{0} ** 32,
+        .focused_pane_uuid = if (focused_pane_uuid) |uuid| uuid else @splat(0),
         .active_tab = @intCast(active_tab),
         .dir = switch (dir) {
             .horizontal => 0,
@@ -143,7 +143,7 @@ pub fn sessionReplaceSplitPane(
         .tab_uuid = tab_uuid,
         .old_pane_uuid = old_pane_uuid,
         .new_pane_uuid = new_pane_uuid,
-        .focused_pane_uuid = if (focused_pane_uuid) |uuid| uuid else .{0} ** 32,
+        .focused_pane_uuid = if (focused_pane_uuid) |uuid| uuid else @splat(0),
         .active_tab = @intCast(active_tab),
         .has_focused_pane = if (focused_pane_uuid != null) 1 else 0,
     };

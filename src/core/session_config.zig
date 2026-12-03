@@ -1,5 +1,6 @@
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 const lua_runtime = @import("lua_runtime.zig");
 const LuaRuntime = lua_runtime.LuaRuntime;
 const logging = @import("logging.zig");
@@ -126,19 +127,19 @@ pub const SessionConfig = struct {
 
 /// Get the sessions directory (~/.local/share/hexe/sessions/).
 pub fn getSessionsDir(allocator: std.mem.Allocator) ![]const u8 {
-    if (posix.getenv("XDG_DATA_HOME")) |xdg| {
+    if (compat.getenv("XDG_DATA_HOME")) |xdg| {
         return std.fmt.allocPrint(allocator, "{s}/hexe/sessions", .{xdg});
     }
-    const home = posix.getenv("HOME") orelse return error.NoHome;
+    const home = compat.getenv("HOME") orelse return error.NoHome;
     return std.fmt.allocPrint(allocator, "{s}/.local/share/hexe/sessions", .{home});
 }
 
 /// Get the sessions index file (~/.local/share/hexe/sessions.json).
 pub fn getSessionsIndexPath(allocator: std.mem.Allocator) ![]const u8 {
-    if (posix.getenv("XDG_DATA_HOME")) |xdg| {
+    if (compat.getenv("XDG_DATA_HOME")) |xdg| {
         return std.fmt.allocPrint(allocator, "{s}/hexe/sessions.json", .{xdg});
     }
-    const home = posix.getenv("HOME") orelse return error.NoHome;
+    const home = compat.getenv("HOME") orelse return error.NoHome;
     return std.fmt.allocPrint(allocator, "{s}/.local/share/hexe/sessions.json", .{home});
 }
 
@@ -164,13 +165,10 @@ pub fn loadLayoutRegistry(allocator: std.mem.Allocator) !LayoutRegistry {
     const index_path = try getSessionsIndexPath(allocator);
     defer allocator.free(index_path);
 
-    const file = std.fs.cwd().openFile(index_path, .{}) catch |err| {
+    const raw = compat.readFileAlloc(allocator, index_path, 1024 * 1024) catch |err| {
         if (err == error.FileNotFound) return .{};
         return err;
     };
-    defer file.close();
-
-    const raw = try file.readToEndAlloc(allocator, 1024 * 1024);
     defer allocator.free(raw);
     if (raw.len == 0) return .{};
 
@@ -220,18 +218,18 @@ pub fn saveLayoutRegistry(allocator: std.mem.Allocator, registry: LayoutRegistry
     defer allocator.free(index_path);
 
     if (std.fs.path.dirname(index_path)) |parent| {
-        try std.fs.cwd().makePath(parent);
+        try compat.makePath(parent);
     }
 
     const tmp_path = try std.fmt.allocPrint(allocator, "{s}.tmp", .{index_path});
     defer allocator.free(tmp_path);
 
-    const file = try std.fs.cwd().createFile(tmp_path, .{ .truncate = true, .mode = 0o600 });
-    defer file.close();
+    const file = try compat.createFile(tmp_path, .{ .truncate = true, .permissions = .fromMode(0o600) });
+    defer file.close(compat.io());
 
-    var out = std.ArrayList(u8).empty;
-    defer out.deinit(allocator);
-    const writer = out.writer(allocator);
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const writer = &aw.writer;
 
     try writer.writeAll("{\n  \"version\": 1,\n  \"layouts\": [");
     for (registry.entries, 0..) |entry, i| {
@@ -244,16 +242,16 @@ pub fn saveLayoutRegistry(allocator: std.mem.Allocator, registry: LayoutRegistry
     }
     try writer.writeAll("\n  ]\n}\n");
 
-    try file.writeAll(out.items);
-    try std.fs.cwd().rename(tmp_path, index_path);
+    try compat.fileWriteAll(file, aw.written());
+    try compat.renamePath(tmp_path, index_path);
 }
 
 /// Get the global saved-layouts directory (~/.local/share/hexe/layouts).
 pub fn getGlobalLayoutsDir(allocator: std.mem.Allocator) ![]u8 {
-    if (posix.getenv("XDG_DATA_HOME")) |xdg| {
+    if (compat.getenv("XDG_DATA_HOME")) |xdg| {
         if (xdg.len > 0) return std.fmt.allocPrint(allocator, "{s}/hexe/layouts", .{xdg});
     }
-    const home = posix.getenv("HOME") orelse return error.NoHome;
+    const home = compat.getenv("HOME") orelse return error.NoHome;
     return std.fmt.allocPrint(allocator, "{s}/.local/share/hexe/layouts", .{home});
 }
 
@@ -296,7 +294,7 @@ pub fn removeLayoutRegistryEntry(allocator: std.mem.Allocator, name: []const u8)
     if (getGlobalLayoutsDir(allocator)) |global_dir| {
         defer allocator.free(global_dir);
         if (std.mem.startsWith(u8, removed_path, global_dir) and std.mem.endsWith(u8, removed_path, ".lua")) {
-            std.fs.cwd().deleteFile(removed_path) catch {};
+            compat.deleteFile(removed_path) catch {};
         }
     } else |_| {}
 
@@ -375,12 +373,12 @@ pub fn resolveConfigPath(allocator: std.mem.Allocator, arg: []const u8) !?Resolv
     // Check if target is "."
     if (std.mem.eql(u8, target, ".")) {
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const cwd = std.posix.getcwd(&cwd_buf) catch |err| {
+        const cwd = compat.getcwd(&cwd_buf) catch |err| {
             logging.logError("session_config", "failed to resolve current directory layout target", err);
             return null;
         };
         const path = try std.fmt.allocPrint(allocator, "{s}/.hexe.lua", .{cwd});
-        std.fs.cwd().access(path, .{}) catch {
+        compat.accessPath(path, .{}) catch {
             allocator.free(path);
             return null;
         };
@@ -388,16 +386,16 @@ pub fn resolveConfigPath(allocator: std.mem.Allocator, arg: []const u8) !?Resolv
     }
 
     // Try opening as a directory
-    if (std.fs.cwd().openDir(target, .{})) |*dir_handle| {
+    if (compat.openDir(target, .{})) |*dir_handle| {
         var dir = dir_handle.*;
-        defer dir.close();
-        const abs_target = dir.realpathAlloc(allocator, ".") catch |err| {
+        defer dir.close(compat.io());
+        const abs_target = dir.realPathFileAlloc(compat.io(), ".", allocator) catch |err| {
             logging.logError("session_config", "failed to resolve layout directory target", err);
             return null;
         };
         defer allocator.free(abs_target);
         const path = try std.fmt.allocPrint(allocator, "{s}/.hexe.lua", .{abs_target});
-        std.fs.cwd().access(path, .{}) catch {
+        compat.accessPath(path, .{}) catch {
             allocator.free(path);
             return null;
         };
@@ -407,7 +405,7 @@ pub fn resolveConfigPath(allocator: std.mem.Allocator, arg: []const u8) !?Resolv
     // If target is a file path ending in .lua, use directly
     if (std.mem.endsWith(u8, target, ".lua")) {
         const path = try allocator.dupe(u8, target);
-        std.fs.cwd().access(path, .{}) catch {
+        compat.accessPath(path, .{}) catch {
             allocator.free(path);
             return null;
         };
@@ -423,7 +421,7 @@ pub fn resolveConfigPath(allocator: std.mem.Allocator, arg: []const u8) !?Resolv
     for (registry.entries) |entry| {
         if (!std.mem.eql(u8, entry.name, target)) continue;
         const path = try resolveRegistryEntryPath(allocator, entry);
-        std.fs.cwd().access(path, .{}) catch {
+        compat.accessPath(path, .{}) catch {
             allocator.free(path);
             return null;
         };
@@ -546,7 +544,7 @@ fn extractLegacyFromRuntime(allocator: std.mem.Allocator, runtime: *LuaRuntime, 
     // Set last so error-returning parses above never leak this (config is
     // discarded without deinit on the error paths). Gates on_start/on_stop
     // against the trust ledger (PLAN 1.9).
-    config.source_path = std.fs.cwd().realpathAlloc(allocator, path) catch allocator.dupe(u8, path) catch null;
+    config.source_path = compat.realpathAlloc(allocator, path) catch allocator.dupe(u8, path) catch null;
 
     return config;
 }
@@ -606,7 +604,7 @@ fn extractLayoutFromRuntime(allocator: std.mem.Allocator, runtime: *LuaRuntime, 
     // it the hooks would run ungated (null source_path means "user's own
     // config, implicitly trusted").
     if (layout.source_path == null) {
-        layout.source_path = std.fs.cwd().realpathAlloc(allocator, path) catch allocator.dupe(u8, path) catch null;
+        layout.source_path = compat.realpathAlloc(allocator, path) catch allocator.dupe(u8, path) catch null;
     }
 
     return layout;
@@ -793,8 +791,8 @@ test "parseSessionLua reads canonical hexe.setup layout config" {
         "  floats = { hexe.float('codex', { key = '3', command = 'codex', size = { width = 80, height = 70 }, attrs = { global = true } }) },\n" ++
         "}) } } })\n";
 
-    try tmp.dir.writeFile(.{ .sub_path = "layout.lua", .data = code });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "layout.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "layout.lua", .data = code });
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "layout.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
     var cfg = try parseSessionLua(std.testing.allocator, path);
@@ -827,8 +825,8 @@ test "parseSessionLayoutLua preserves saved tabs and split panes" {
         "  },\n" ++
         "}) } } })\n";
 
-    try tmp.dir.writeFile(.{ .sub_path = "layout.lua", .data = code });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "layout.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "layout.lua", .data = code });
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "layout.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
     var layout = try parseSessionLayoutLua(std.testing.allocator, path);
@@ -864,8 +862,8 @@ test "parseSessionLua rejects old top-level layout wrapper" {
     const code =
         "return { layout = { name = 'old', tabs = { { name = 'main', split = {} } } } }\n";
 
-    try tmp.dir.writeFile(.{ .sub_path = "old.lua", .data = code });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "old.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "old.lua", .data = code });
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "old.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
     try std.testing.expectError(error.InvalidConfig, parseSessionLua(std.testing.allocator, path));
@@ -890,12 +888,12 @@ test "loadProjectConfig sandboxes an UNTRUSTED project file" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const dir_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(compat.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir_path);
 
     // Point the ledger somewhere empty so the fixture is definitively untrusted
     // (and so this test can never consult the developer's real ledger).
-    const prev_ledger = std.posix.getenv("HEXE_TRUST_LEDGER");
+    const prev_ledger = compat.getenv("HEXE_TRUST_LEDGER");
     defer trust.restoreEnvForTest("HEXE_TRUST_LEDGER", prev_ledger);
     const ledger_path = try std.fmt.allocPrint(std.testing.allocator, "{s}/empty-ledger", .{dir_path});
     defer std.testing.allocator.free(ledger_path);
@@ -921,8 +919,8 @@ test "loadProjectConfig sandboxes an UNTRUSTED project file" {
     , .{dir_path});
     defer std.testing.allocator.free(code);
 
-    try tmp.dir.writeFile(.{ .sub_path = "layout.lua", .data = code });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "layout.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "layout.lua", .data = code });
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "layout.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
     var layout = try parseSessionLayoutLua(std.testing.allocator, path);
@@ -936,7 +934,7 @@ test "loadProjectConfig sandboxes an UNTRUSTED project file" {
     try std.testing.expectEqualStrings("require-blocked", layout.tabs[2].name);
 
     // ...and must not have touched the filesystem on the way.
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access("pwned", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(compat.io(), "pwned", .{}));
 }
 
 test "the sandbox revokes fs and stream, and their natives" {
@@ -952,10 +950,10 @@ test "the sandbox revokes fs and stream, and their natives" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const dir_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(compat.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir_path);
 
-    const prev_ledger = std.posix.getenv("HEXE_TRUST_LEDGER");
+    const prev_ledger = compat.getenv("HEXE_TRUST_LEDGER");
     defer trust.restoreEnvForTest("HEXE_TRUST_LEDGER", prev_ledger);
     const ledger_path = try std.fmt.allocPrint(std.testing.allocator, "{s}/empty-ledger", .{dir_path});
     defer std.testing.allocator.free(ledger_path);
@@ -980,8 +978,8 @@ test "the sandbox revokes fs and stream, and their natives" {
         \\}) } } })
     ;
 
-    try tmp.dir.writeFile(.{ .sub_path = "layout.lua", .data = code });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "layout.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "layout.lua", .data = code });
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "layout.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
     var layout = try parseSessionLayoutLua(std.testing.allocator, path);
@@ -1002,10 +1000,10 @@ test "a declaration is granted only when it is BOTH asked for and approved" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const dir_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(compat.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir_path);
 
-    const prev_ledger = std.posix.getenv("HEXE_TRUST_LEDGER");
+    const prev_ledger = compat.getenv("HEXE_TRUST_LEDGER");
     defer trust.restoreEnvForTest("HEXE_TRUST_LEDGER", prev_ledger);
     const ledger_path = try std.fmt.allocPrint(std.testing.allocator, "{s}/empty-ledger", .{dir_path});
     defer std.testing.allocator.free(ledger_path);
@@ -1027,8 +1025,8 @@ test "a declaration is granted only when it is BOTH asked for and approved" {
         \\  },
         \\}) } } })
     ;
-    try tmp.dir.writeFile(.{ .sub_path = "layout.lua", .data = code });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "layout.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "layout.lua", .data = code });
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "layout.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
     // Asked for, and approved.
@@ -1054,9 +1052,9 @@ test "a declaration is granted only when it is BOTH asked for and approved" {
 test "approval without a declaration grants nothing" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(compat.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir_path);
-    const prev_ledger = std.posix.getenv("HEXE_TRUST_LEDGER");
+    const prev_ledger = compat.getenv("HEXE_TRUST_LEDGER");
     defer trust.restoreEnvForTest("HEXE_TRUST_LEDGER", prev_ledger);
     const ledger_path = try std.fmt.allocPrint(std.testing.allocator, "{s}/empty-ledger", .{dir_path});
     defer std.testing.allocator.free(ledger_path);
@@ -1070,8 +1068,8 @@ test "approval without a declaration grants nothing" {
         \\  tabs = { hexe.tab(reach and 'REACH-ESCAPED' or 'reach-no', { root = hexe.pane({ command = 'sh' }) }) },
         \\}) } } })
     ;
-    try tmp.dir.writeFile(.{ .sub_path = "layout.lua", .data = code });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "layout.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "layout.lua", .data = code });
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "layout.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
     var layout = try parseSessionLayoutLuaApproving(std.testing.allocator, path, .{ .tools = true });
@@ -1091,8 +1089,8 @@ test "loadProjectConfig refuses a precompiled bytecode chunk" {
     // Lua's binary signature. `lua_load` dispatches on this first byte alone,
     // so the chunk does not need to be a valid one to prove the mode.
     const bytecode = "\x1bLua\x54\x00\x19\x93\r\n\x1a\n";
-    try tmp.dir.writeFile(.{ .sub_path = "bytecode.lua", .data = bytecode });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "bytecode.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "bytecode.lua", .data = bytecode });
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "bytecode.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
     var runtime = try LuaRuntime.init(std.testing.allocator);
@@ -1111,7 +1109,7 @@ test "loadProjectConfig keeps full capabilities for a TRUSTED project file" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const dir_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const dir_path = try tmp.dir.realPathFileAlloc(compat.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(dir_path);
 
     const code = try std.fmt.allocPrint(std.testing.allocator,
@@ -1126,11 +1124,11 @@ test "loadProjectConfig keeps full capabilities for a TRUSTED project file" {
     , .{dir_path});
     defer std.testing.allocator.free(code);
 
-    try tmp.dir.writeFile(.{ .sub_path = "layout.lua", .data = code });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "layout.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "layout.lua", .data = code });
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "layout.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
-    const prev_ledger = std.posix.getenv("HEXE_TRUST_LEDGER");
+    const prev_ledger = compat.getenv("HEXE_TRUST_LEDGER");
     defer trust.restoreEnvForTest("HEXE_TRUST_LEDGER", prev_ledger);
     try trustFixtureForTest(dir_path, path);
 
@@ -1138,14 +1136,14 @@ test "loadProjectConfig keeps full capabilities for a TRUSTED project file" {
     defer layout.deinit(std.testing.allocator);
 
     try std.testing.expectEqualStrings("io-ok", layout.tabs[0].name);
-    try tmp.dir.access("allowed", .{});
+    try tmp.dir.access(compat.io(), "allowed", .{});
 }
 
 test "parseSessionLuaOnce: canonical layout carries on_start and executes the file once" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const counter_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const counter_path = try tmp.dir.realPathFileAlloc(compat.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(counter_path);
 
     // The file appends to a counter on every execution: the old two-parser
@@ -1161,11 +1159,11 @@ test "parseSessionLuaOnce: canonical layout carries on_start and executes the fi
         "}}) }} }} }})\n", .{counter_path});
     defer std.testing.allocator.free(code);
 
-    try tmp.dir.writeFile(.{ .sub_path = "layout.lua", .data = code });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "layout.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "layout.lua", .data = code });
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "layout.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
-    const prev_ledger = std.posix.getenv("HEXE_TRUST_LEDGER");
+    const prev_ledger = compat.getenv("HEXE_TRUST_LEDGER");
     defer trust.restoreEnvForTest("HEXE_TRUST_LEDGER", prev_ledger);
     try trustFixtureForTest(counter_path, path);
 
@@ -1185,7 +1183,7 @@ test "parseSessionLuaOnce: canonical layout carries on_start and executes the fi
     }
 
     // Exactly one execution.
-    const count = try tmp.dir.readFileAlloc(std.testing.allocator, "count", 16);
+    const count = try tmp.dir.readFileAlloc(compat.io(), "count", std.testing.allocator, .limited(16));
     defer std.testing.allocator.free(count);
     try std.testing.expectEqualStrings("x", count);
 }
@@ -1194,7 +1192,7 @@ test "parseSessionLuaOnce: legacy fallback still executes the file once" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const counter_path = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const counter_path = try tmp.dir.realPathFileAlloc(compat.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(counter_path);
 
     // Legacy shape (plain returned table, no hexe.setup builder): the
@@ -1210,11 +1208,11 @@ test "parseSessionLuaOnce: legacy fallback still executes the file once" {
         "}} }} }} }}\n", .{counter_path});
     defer std.testing.allocator.free(code);
 
-    try tmp.dir.writeFile(.{ .sub_path = "cfg.lua", .data = code });
-    const path = try tmp.dir.realpathAlloc(std.testing.allocator, "cfg.lua");
+    try tmp.dir.writeFile(compat.io(), .{ .sub_path = "cfg.lua", .data = code });
+    const path = try tmp.dir.realPathFileAlloc(compat.io(), "cfg.lua", std.testing.allocator);
     defer std.testing.allocator.free(path);
 
-    const prev_ledger = std.posix.getenv("HEXE_TRUST_LEDGER");
+    const prev_ledger = compat.getenv("HEXE_TRUST_LEDGER");
     defer trust.restoreEnvForTest("HEXE_TRUST_LEDGER", prev_ledger);
     try trustFixtureForTest(counter_path, path);
 
@@ -1228,7 +1226,7 @@ test "parseSessionLuaOnce: legacy fallback still executes the file once" {
         },
     }
 
-    const count = try tmp.dir.readFileAlloc(std.testing.allocator, "count", 16);
+    const count = try tmp.dir.readFileAlloc(compat.io(), "count", std.testing.allocator, .limited(16));
     defer std.testing.allocator.free(count);
     try std.testing.expectEqualStrings("x", count);
 }

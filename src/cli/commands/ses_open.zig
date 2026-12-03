@@ -66,7 +66,7 @@ pub fn runSesOpen(
 
     // Change to root directory before launching the terminal frontend
     if (root_path) |rp| {
-        std.posix.chdir(rp) catch |err| {
+        core.compat.chdir(rp) catch |err| {
             cli_ui.printErr("cannot chdir to root '{s}': {s}", .{ rp, @errorName(err) });
             std.process.exit(1);
         };

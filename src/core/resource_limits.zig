@@ -1,5 +1,6 @@
 /// Resource limits and monitoring for preventing resource exhaustion
 const std = @import("std");
+const compat = @import("compat.zig");
 const constants = @import("constants.zig");
 
 /// Resource usage statistics for monitoring
@@ -49,23 +50,23 @@ pub const ResourceLimits = struct {
     pub fn fromEnv() ResourceLimits {
         var limits = ResourceLimits{};
 
-        if (std.posix.getenv("HEXE_MAX_CONNECTIONS")) |val| {
+        if (compat.getenv("HEXE_MAX_CONNECTIONS")) |val| {
             limits.max_connections = std.fmt.parseInt(usize, val, 10) catch limits.max_connections;
         }
 
-        if (std.posix.getenv("HEXE_MAX_PANES_PER_SESSION")) |val| {
+        if (compat.getenv("HEXE_MAX_PANES_PER_SESSION")) |val| {
             limits.max_panes_per_session = std.fmt.parseInt(usize, val, 10) catch limits.max_panes_per_session;
         }
 
-        if (std.posix.getenv("HEXE_MAX_SESSIONS")) |val| {
+        if (compat.getenv("HEXE_MAX_SESSIONS")) |val| {
             limits.max_sessions = std.fmt.parseInt(usize, val, 10) catch limits.max_sessions;
         }
 
-        if (std.posix.getenv("HEXE_MAX_MEMORY_PER_SESSION_MB")) |val| {
+        if (compat.getenv("HEXE_MAX_MEMORY_PER_SESSION_MB")) |val| {
             limits.max_memory_per_session_mb = std.fmt.parseInt(usize, val, 10) catch limits.max_memory_per_session_mb;
         }
 
-        if (std.posix.getenv("HEXE_MAX_CONNECTIONS_PER_MINUTE")) |val| {
+        if (compat.getenv("HEXE_MAX_CONNECTIONS_PER_MINUTE")) |val| {
             const parsed = std.fmt.parseInt(usize, val, 10) catch limits.max_connections_per_minute;
             // The rate limiter counts at most RATE_LIMIT_CAPACITY timestamps in
             // the window; a higher configured limit could never be reached, so
@@ -90,7 +91,7 @@ pub const RATE_LIMIT_CAPACITY: usize = 256;
 /// Connection rate limiter for preventing DoS
 pub const RateLimiter = struct {
     /// Timestamps of recent connections (circular buffer)
-    connection_times: [RATE_LIMIT_CAPACITY]i64 = [_]i64{0} ** RATE_LIMIT_CAPACITY,
+    connection_times: [RATE_LIMIT_CAPACITY]i64 = @splat(0),
     /// Current write position in circular buffer
     write_pos: usize = 0,
     /// Window size in milliseconds (default: 60 seconds)
@@ -144,7 +145,7 @@ pub const ResourceMonitor = struct {
         self.stats.active_sessions = sessions;
         self.stats.active_panes = panes;
         self.stats.memory_bytes = memory_bytes;
-        self.stats.last_update_ms = std.time.milliTimestamp();
+        self.stats.last_update_ms = compat.milliTimestamp();
     }
 
     /// Hard ceiling on concurrent connections. Cheap, and safe to apply before
@@ -165,7 +166,7 @@ pub const ResourceMonitor = struct {
     /// which channel it is, so pod reconnect traffic can no longer consume the
     /// budget that attach depends on.
     pub fn allowNewConnectionRate(self: *ResourceMonitor) bool {
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         return !self.rate_limiter.isRateLimited(now, self.limits.max_connections_per_minute);
     }
 
@@ -176,7 +177,7 @@ pub const ResourceMonitor = struct {
 
     /// Record a new connection
     pub fn recordConnection(self: *ResourceMonitor) void {
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         self.rate_limiter.recordConnection(now);
         self.stats.recent_connections = self.rate_limiter.getRecentConnections(now);
     }

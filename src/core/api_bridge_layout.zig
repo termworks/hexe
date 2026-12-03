@@ -72,7 +72,7 @@ fn layoutRatioFromChildSizes(lua: *Lua, idx: i32, start: i32, end: i32) f32 {
 
     var i = start;
     while (i <= end) : (i += 1) {
-        _ = lua.rawGetIndex(idx, i);
+        _ = lua.getIndexRaw(idx, i);
         const size = layoutNodeSize(lua, -1);
         lua.pop(1);
         if (size) |s| {
@@ -121,12 +121,12 @@ fn parseLayoutSplitChildren(
 ) ?*config.LayoutSplitDef {
     if (start > end) return null;
     if (start == end) {
-        _ = lua.rawGetIndex(idx, start);
+        _ = lua.getIndexRaw(idx, start);
         defer lua.pop(1);
         return parseLayoutSplit(lua, -1, allocator);
     }
 
-    _ = lua.rawGetIndex(idx, start);
+    _ = lua.getIndexRaw(idx, start);
     const first_child = parseLayoutSplit(lua, -1, allocator) orelse {
         lua.pop(1);
         return null;
@@ -134,7 +134,7 @@ fn parseLayoutSplitChildren(
     lua.pop(1);
 
     const second_child = if (start + 1 == end) blk: {
-        _ = lua.rawGetIndex(idx, end);
+        _ = lua.getIndexRaw(idx, end);
         const child = parseLayoutSplit(lua, -1, allocator) orelse {
             lua.pop(1);
             first_child.deinit(allocator);
@@ -182,7 +182,7 @@ fn parseLayoutSplitChildren(
 /// Parse a layout split recursively from Lua table
 pub fn parseLayoutSplit(lua: *Lua, idx: i32, allocator: std.mem.Allocator) ?*config.LayoutSplitDef {
     // Check if this is a split (has array elements) or a pane.
-    const array_len = lua.rawLen(idx);
+    const array_len = lua.lenRaw(idx);
 
     if (array_len >= 2) {
         const dir_tag = canonicalLayoutDir(lua, idx);
