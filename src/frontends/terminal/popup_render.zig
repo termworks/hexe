@@ -10,6 +10,7 @@ const text_width = @import("text_width.zig");
 const DEFAULT_CONFIRM_HINT = "←/→/Tab toggle · Enter confirm · y/n · Esc cancel";
 const DEFAULT_PICKER_HINT = "↑↓/jk move · / filter · Enter select · Esc cancel";
 const FILTER_PICKER_HINT = "Type to filter · ↑↓ move · Enter select · Esc clear";
+const DEFAULT_INPUT_HINT = "Enter confirm · Ctrl+U clear · Esc cancel";
 
 fn putChar(renderer: *Renderer, x: u16, y: u16, cp: u21, fg: Color, bg: Color, bold: bool, dim: bool) void {
     var buf: [4]u8 = undefined;
@@ -145,6 +146,7 @@ pub fn drawInBounds(renderer: *Renderer, popup: pop.Popup, cfg: anytype, bounds_
     switch (popup) {
         .confirm => |confirm| drawConfirmInBounds(renderer, confirm, cfg.confirm, bounds_x, bounds_y, bounds_w, bounds_h),
         .picker => |picker| drawPickerInBounds(renderer, picker, cfg.choose, bounds_x, bounds_y, bounds_w, bounds_h),
+        .input => |inp| drawInputInBounds(renderer, inp, cfg.confirm, bounds_x, bounds_y, bounds_w, bounds_h),
     }
 }
 
@@ -429,6 +431,90 @@ pub fn drawPickerInBounds(renderer: *Renderer, picker: *pop.Picker, cfg: pop.Cho
         if (hint_y > cur_y) {
             drawHorizontalRule(renderer, box_x, hint_y - 1, box_width, fg, bg);
             _ = drawText(renderer, inner_x, hint_y, inner_right, hint, fg, bg, false, secondary_dim);
+        }
+    }
+}
+
+pub fn drawInputInBounds(renderer: *Renderer, inp: *pop.Input, cfg: pop.ConfirmStyle, bounds_x: u16, bounds_y: u16, bounds_w: u16, bounds_h: u16) void {
+    if (bounds_w < 14 or bounds_h < 6) return;
+
+    const hint = inp.hint orelse DEFAULT_INPUT_HINT;
+    const msg_w = textWidth(inp.message);
+    const sub_w = if (inp.subtitle) |s| textWidth(s) else 0;
+    const ph_w = if (inp.placeholder) |p| textWidth(p) + 4 else 24;
+    const hint_w = textWidth(hint);
+    const content_w = @max(@max(msg_w, sub_w), @max(@max(ph_w, hint_w), @as(u16, 36)));
+
+    const max_w = if (bounds_w > 4) bounds_w - 2 else bounds_w;
+    const max_h = if (bounds_h > 2) bounds_h - 2 else bounds_h;
+    const box_width = @min(content_w + cfg.padding_x * 2 + 2, max_w);
+    const want_h: u16 = 7 + cfg.padding_y * 2 + @as(u16, if (inp.subtitle != null) 1 else 0);
+    const box_height = @min(want_h, max_h);
+
+    const box_x = bounds_x + (bounds_w -| box_width) / 2;
+    const box_y = bounds_y + (bounds_h -| box_height) / 2;
+
+    const fg: Color = .{ .palette = cfg.fg };
+    const bg: Color = .{ .palette = cfg.bg };
+    const secondary_dim = canDimText(fg, bg);
+    const padding_x: u16 = @min(cfg.padding_x, (box_width -| 4) / 2);
+    const padding_y: u16 = if (box_height >= want_h) cfg.padding_y else 0;
+
+    const inner_x = box_x + 1;
+    const inner_right = box_x + box_width -| 1;
+    const inner_width = box_width -| 2;
+    const field_x = inner_x + padding_x;
+    const field_right = inner_right -| padding_x;
+
+    drawPopupFrame(renderer, box_x, box_y, box_width, box_height, fg, bg, inp.message, null);
+
+    var cur_y = box_y + 1 + padding_y;
+
+    if (inp.subtitle) |sub| {
+        if (cur_y + 3 < box_y + box_height) {
+            _ = drawText(renderer, field_x, cur_y, field_right, sub, fg, bg, false, secondary_dim);
+            cur_y += 1;
+        }
+    }
+
+    if (cur_y + 3 < box_y + box_height) cur_y += 1;
+    const input_y = @min(cur_y, box_y + box_height -| 2);
+    const field_fg: Color = bg;
+    const field_bg: Color = fg;
+
+    var fx = field_x;
+    while (fx < field_right) : (fx += 1) {
+        putChar(renderer, fx, input_y, ' ', field_fg, field_bg, false, false);
+    }
+
+    const value = inp.text();
+    const field_avail: u16 = field_right -| field_x;
+    if (value.len == 0) {
+        if (inp.placeholder) |ph| {
+            _ = drawText(renderer, field_x + 1, input_y, field_right, ph, field_fg, field_bg, false, canDimText(field_fg, field_bg));
+        }
+        if (field_avail > 1) {
+            putChar(renderer, field_x + 1, input_y, if (inp.placeholder != null and inp.placeholder.?.len > 0) inp.placeholder.?[0] else ' ', fg, bg, true, false);
+        }
+    } else if (field_avail > 2) {
+        const view_w: usize = @intCast(field_avail - 2);
+        const scroll: usize = if (inp.cursor >= view_w) inp.cursor - view_w + 1 else 0;
+        const visible = value[scroll..@min(value.len, scroll + view_w)];
+        _ = drawText(renderer, field_x + 1, input_y, field_right, visible, field_fg, field_bg, false, false);
+        const cur_col: u16 = field_x + 1 + @as(u16, @intCast(inp.cursor - scroll));
+        if (cur_col < field_right) {
+            const cur_ch: u21 = if (inp.cursor < value.len) value[inp.cursor] else ' ';
+            putChar(renderer, cur_col, input_y, cur_ch, fg, bg, true, false);
+        }
+    }
+
+    if (box_height >= 6) {
+        const hint_y = box_y + box_height - 2;
+        if (hint_y > input_y + 1) {
+            drawHorizontalRule(renderer, box_x, hint_y - 1, box_width, fg, bg);
+            const hint_len = textWidth(hint);
+            const hint_x = inner_x + (inner_width -| hint_len) / 2;
+            _ = drawText(renderer, hint_x, hint_y, inner_right, hint, fg, bg, false, secondary_dim);
         }
     }
 }
