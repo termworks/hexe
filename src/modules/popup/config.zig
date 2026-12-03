@@ -115,7 +115,7 @@ pub const PopConfig = struct {
         // Pop config return value (if any) from stack
         runtime.pop();
 
-        if (std.posix.getenv("HEXE_SKIP_LOCAL_CONFIG")) |v| {
+        if (core.compat.getenv("HEXE_SKIP_LOCAL_CONFIG")) |v| {
             if (std.mem.eql(u8, v, "1")) return config;
         }
 
@@ -124,7 +124,7 @@ pub const PopConfig = struct {
         defer allocator.free(local_path);
 
         // Check if local config exists
-        std.fs.cwd().access(local_path, .{}) catch {
+        core.compat.accessPath(local_path, .{}) catch {
             // No local config, use global only
             return config;
         };

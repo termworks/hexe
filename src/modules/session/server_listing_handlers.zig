@@ -22,8 +22,7 @@ pub fn handleBinaryListOrphaned(self: *Server, fd: posix.fd_t, buf: []u8) void {
     const entry_count: usize = resp_hdr.pane_count;
     var payload: std.ArrayList(u8) = .empty;
     defer payload.deinit(self.allocator);
-    var writer = payload.writer(self.allocator);
-    writer.writeAll(std.mem.asBytes(&resp_hdr)) catch |err| {
+    payload.appendSlice(self.allocator, std.mem.asBytes(&resp_hdr)) catch |err| {
         core.logging.logError("ses", "failed to build orphaned panes list header", err);
         self.sendBinaryError(fd, "list_orphaned: response alloc failed");
         return;
@@ -35,13 +34,13 @@ pub fn handleBinaryListOrphaned(self: *Server, fd: posix.fd_t, buf: []u8) void {
             .pid = pane.child_pid,
             .name_len = @intCast(@min(name.len, 64)),
         };
-        writer.writeAll(std.mem.asBytes(&entry)) catch |err| {
+        payload.appendSlice(self.allocator, std.mem.asBytes(&entry)) catch |err| {
             core.logging.logError("ses", "failed to build orphaned panes list entry", err);
             self.sendBinaryError(fd, "list_orphaned: response alloc failed");
             return;
         };
         if (entry.name_len > 0) {
-            writer.writeAll(name[0..entry.name_len]) catch |err| {
+            payload.appendSlice(self.allocator, name[0..entry.name_len]) catch |err| {
                 core.logging.logError("ses", "failed to build orphaned pane name", err);
                 self.sendBinaryError(fd, "list_orphaned: response alloc failed");
                 return;
@@ -77,8 +76,7 @@ pub fn handleBinaryListSessions(self: *Server, fd: posix.fd_t, buf: []u8) void {
     var resp_hdr = wire.SessionsList{ .session_count = @intCast(total_count) };
     var payload: std.ArrayList(u8) = .empty;
     defer payload.deinit(self.allocator);
-    var writer = payload.writer(self.allocator);
-    writer.writeAll(std.mem.asBytes(&resp_hdr)) catch |err| {
+    payload.appendSlice(self.allocator, std.mem.asBytes(&resp_hdr)) catch |err| {
         core.logging.logError("ses", "failed to build detached sessions list header", err);
         self.sendBinaryError(fd, "list_sessions: response alloc failed");
         return;
@@ -101,20 +99,20 @@ pub fn handleBinaryListSessions(self: *Server, fd: posix.fd_t, buf: []u8) void {
             .base_root_len = @intCast(s.base_root.len),
             .attached = 0,
         };
-        writer.writeAll(std.mem.asBytes(&entry)) catch |err| {
+        payload.appendSlice(self.allocator, std.mem.asBytes(&entry)) catch |err| {
             core.logging.logError("ses", "failed to build detached sessions list entry", err);
             self.sendBinaryError(fd, "list_sessions: response alloc failed");
             return;
         };
         if (s.session_name.len > 0) {
-            writer.writeAll(s.session_name) catch |err| {
+            payload.appendSlice(self.allocator, s.session_name) catch |err| {
                 core.logging.logError("ses", "failed to build detached sessions list name", err);
                 self.sendBinaryError(fd, "list_sessions: response alloc failed");
                 return;
             };
         }
         if (s.base_root.len > 0) {
-            writer.writeAll(s.base_root) catch |err| {
+            payload.appendSlice(self.allocator, s.base_root) catch |err| {
                 core.logging.logError("ses", "failed to build detached sessions list base root", err);
                 self.sendBinaryError(fd, "list_sessions: response alloc failed");
                 return;
@@ -137,17 +135,17 @@ pub fn handleBinaryListSessions(self: *Server, fd: posix.fd_t, buf: []u8) void {
             .base_root_len = @intCast(base_root.len),
             .attached = 1,
         };
-        writer.writeAll(std.mem.asBytes(&entry)) catch |err| {
+        payload.appendSlice(self.allocator, std.mem.asBytes(&entry)) catch |err| {
             core.logging.logError("ses", "failed to build attached session list entry", err);
             self.sendBinaryError(fd, "list_sessions: response alloc failed");
             return;
         };
-        if (name.len > 0) writer.writeAll(name) catch |err| {
+        if (name.len > 0) payload.appendSlice(self.allocator, name) catch |err| {
             core.logging.logError("ses", "failed to build attached session list name", err);
             self.sendBinaryError(fd, "list_sessions: response alloc failed");
             return;
         };
-        if (base_root.len > 0) writer.writeAll(base_root) catch |err| {
+        if (base_root.len > 0) payload.appendSlice(self.allocator, base_root) catch |err| {
             core.logging.logError("ses", "failed to build attached session list base root", err);
             self.sendBinaryError(fd, "list_sessions: response alloc failed");
             return;

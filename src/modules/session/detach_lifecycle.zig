@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
+const compat = core.compat;
 const wire = core.wire;
 const ses = @import("main.zig");
 const server = @import("server.zig");
@@ -205,7 +206,7 @@ pub fn detachSessionDirect(self: anytype, client: *store_mod.Client, session_id:
         .session_id = session_id,
         .session_snapshot = session_snapshot,
         .pane_uuids = owned_uuids,
-        .detached_at = std.time.timestamp(),
+        .detached_at = compat.timestamp(),
         .allocator = self.allocator,
     };
 
@@ -235,7 +236,7 @@ pub fn detachSessionDirect(self: anytype, client: *store_mod.Client, session_id:
                     core.logging.logError("ses", "failed to queue detached POD VT fd removal", err);
                 };
                 self.store.noteClosedFd(vt_fd);
-                posix.close(vt_fd);
+                compat.closeFd(vt_fd);
                 pane.pod_vt_fd = null;
             }
         }
@@ -307,7 +308,7 @@ pub fn detachSession(self: anytype, client_id: usize, session_id: [16]u8) bool {
             .session_id = session_id,
             .session_snapshot = session_snapshot,
             .pane_uuids = owned_uuids,
-            .detached_at = std.time.timestamp(),
+            .detached_at = compat.timestamp(),
             .allocator = self.allocator,
         };
 
@@ -336,7 +337,7 @@ pub fn detachSession(self: anytype, client_id: usize, session_id: [16]u8) bool {
                         core.logging.logError("ses", "failed to queue atomic detach POD VT fd removal", err);
                     };
                     self.store.noteClosedFd(vt_fd);
-                    posix.close(vt_fd);
+                    compat.closeFd(vt_fd);
                     pane.pod_vt_fd = null;
                 }
             }
@@ -370,7 +371,7 @@ pub fn reattachSession(self: anytype, session_id: [16]u8, client_id: usize) !?Re
     if (self.getClient(client_id)) |client| {
         client.updateSessionSnapshot(try detached_state.session_snapshot.clone(self.allocator));
         client.pending_reattach_session_id = session_id;
-        client.pending_reattach_started_at = std.time.timestamp();
+        client.pending_reattach_started_at = compat.timestamp();
     }
 
     return .{
@@ -412,7 +413,7 @@ pub fn cancelPendingReattach(self: anytype, session_id: [16]u8, client_id: usize
                 core.logging.logError("ses", "failed to queue canceled reattach POD VT fd removal", err);
             };
             self.store.noteClosedFd(vt_fd);
-            posix.close(vt_fd);
+            compat.closeFd(vt_fd);
             pane.pod_vt_fd = null;
         }
     }

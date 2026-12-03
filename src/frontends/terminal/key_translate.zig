@@ -1,5 +1,6 @@
 const std = @import("std");
 const ghostty = @import("ghostty-vt");
+const vaxis = @import("vaxis");
 const core = @import("core");
 const log = std.log.scoped(.terminal_key_translate);
 
@@ -150,6 +151,122 @@ fn charToGhosttyKey(ch: u8) ghostty.input.Key {
         '\r', '\n' => .enter,
         0x7f, 0x08 => .backspace,
         0x1b => .escape,
+        else => .unidentified,
+    };
+}
+
+/// Encode a full `vaxis.Key` (including F1..F24, navigation, and keypad keys)
+/// according to the target pane's terminal keyboard modes.
+pub fn encodeVaxisKey(
+    out: *[64]u8,
+    vk: vaxis.Key,
+    action: Action,
+    terminal: *const ghostty.Terminal,
+) ?[]const u8 {
+    // Preserve modified keypad sequences unchanged when the pane isn't in Kitty keyboard mode.
+    if (vk.codepoint >= vaxis.Key.kp_0 and vk.codepoint <= vaxis.Key.kp_begin and
+        (vk.mods.ctrl or vk.mods.alt or vk.mods.super) and
+        terminal.screens.active.kitty_keyboard.current().int() == 0)
+    {
+        return null;
+    }
+    const gk = vaxisCodepointToGhosttyKey(vk.codepoint);
+    if (gk == .unidentified) return null;
+
+    const utf8: []const u8 = vk.text orelse "";
+    const event: ghostty.input.KeyEvent = .{
+        .action = action,
+        .key = gk,
+        .utf8 = utf8,
+        .unshifted_codepoint = if (vk.base_layout_codepoint) |b| b else if (vk.codepoint < 0xE000) vk.codepoint else 0,
+        .mods = .{
+            .shift = vk.mods.shift,
+            .ctrl = vk.mods.ctrl,
+            .alt = vk.mods.alt,
+            .super = vk.mods.super,
+            .caps_lock = vk.mods.caps_lock,
+            .num_lock = vk.mods.num_lock,
+        },
+        .consumed_mods = .{ .shift = vk.mods.shift and utf8.len > 0 and !isControlText(utf8) },
+    };
+
+    var writer = std.Io.Writer.fixed(out);
+    var opts = ghostty.input.KeyEncodeOptions.fromTerminal(terminal);
+    opts.macos_option_as_alt = .false;
+    ghostty.input.encodeKey(&writer, event, opts) catch |err| {
+        log.debug("failed to encode vaxis key event: {}", .{err});
+        return null;
+    };
+    const encoded = writer.buffered();
+    if (encoded.len == 0) return null;
+    return encoded;
+}
+
+fn vaxisCodepointToGhosttyKey(cp: u21) ghostty.input.Key {
+    return switch (cp) {
+        vaxis.Key.up => .arrow_up,
+        vaxis.Key.down => .arrow_down,
+        vaxis.Key.left => .arrow_left,
+        vaxis.Key.right => .arrow_right,
+        vaxis.Key.home => .home,
+        vaxis.Key.end => .end,
+        vaxis.Key.page_up => .page_up,
+        vaxis.Key.page_down => .page_down,
+        vaxis.Key.insert => .insert,
+        vaxis.Key.delete => .delete,
+        vaxis.Key.f1 => .f1,
+        vaxis.Key.f2 => .f2,
+        vaxis.Key.f3 => .f3,
+        vaxis.Key.f4 => .f4,
+        vaxis.Key.f5 => .f5,
+        vaxis.Key.f6 => .f6,
+        vaxis.Key.f7 => .f7,
+        vaxis.Key.f8 => .f8,
+        vaxis.Key.f9 => .f9,
+        vaxis.Key.f10 => .f10,
+        vaxis.Key.f11 => .f11,
+        vaxis.Key.f12 => .f12,
+        vaxis.Key.f13 => .f13,
+        vaxis.Key.f14 => .f14,
+        vaxis.Key.f15 => .f15,
+        vaxis.Key.f16 => .f16,
+        vaxis.Key.f17 => .f17,
+        vaxis.Key.f18 => .f18,
+        vaxis.Key.f19 => .f19,
+        vaxis.Key.f20 => .f20,
+        vaxis.Key.f21 => .f21,
+        vaxis.Key.f22 => .f22,
+        vaxis.Key.f23 => .f23,
+        vaxis.Key.f24 => .f24,
+        vaxis.Key.kp_0 => .numpad_0,
+        vaxis.Key.kp_1 => .numpad_1,
+        vaxis.Key.kp_2 => .numpad_2,
+        vaxis.Key.kp_3 => .numpad_3,
+        vaxis.Key.kp_4 => .numpad_4,
+        vaxis.Key.kp_5 => .numpad_5,
+        vaxis.Key.kp_6 => .numpad_6,
+        vaxis.Key.kp_7 => .numpad_7,
+        vaxis.Key.kp_8 => .numpad_8,
+        vaxis.Key.kp_9 => .numpad_9,
+        vaxis.Key.kp_decimal => .numpad_decimal,
+        vaxis.Key.kp_divide => .numpad_divide,
+        vaxis.Key.kp_multiply => .numpad_multiply,
+        vaxis.Key.kp_subtract => .numpad_subtract,
+        vaxis.Key.kp_add => .numpad_add,
+        vaxis.Key.kp_enter => .numpad_enter,
+        vaxis.Key.kp_equal => .numpad_equal,
+        vaxis.Key.kp_separator => .numpad_separator,
+        vaxis.Key.kp_left => .numpad_left,
+        vaxis.Key.kp_right => .numpad_right,
+        vaxis.Key.kp_up => .numpad_up,
+        vaxis.Key.kp_down => .numpad_down,
+        vaxis.Key.kp_page_up => .numpad_page_up,
+        vaxis.Key.kp_page_down => .numpad_page_down,
+        vaxis.Key.kp_home => .numpad_home,
+        vaxis.Key.kp_end => .numpad_end,
+        vaxis.Key.kp_insert => .numpad_insert,
+        vaxis.Key.kp_delete => .numpad_delete,
+        vaxis.Key.kp_begin => .numpad_begin,
         else => .unidentified,
     };
 }

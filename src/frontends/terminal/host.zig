@@ -42,9 +42,9 @@ fn handleStopRequest(state: *State, request: frontend_core.StopRequest) void {
 }
 
 fn applyPostQueryFeatureModes(state: *State) void {
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     var tty_buf: [1024]u8 = undefined;
-    var tty = stdout.writer(&tty_buf);
+    var tty = stdout.writerStreaming(core.compat.io(), &tty_buf);
 
     // Prefer Unicode width handling when explicit-width modifiers are supported.
     // This lets render output use richer grapheme width semantics without relying
@@ -76,15 +76,18 @@ fn logTerminalCapabilities(state: *State, timed_out: bool) void {
     const caps = state.renderer.vx.caps;
     core.logging.debug(
         "terminal",
-        "terminal caps: kitty_keyboard={} kitty_graphics={} rgb={} unicode={s} sgr_pixels={} color_updates={} multi_cursor={} explicit_width={} scaled_text={} timeout={}",
+        "terminal caps: version=\"{s}\" kitty_keyboard={} kitty_graphics={} rgb={} no_color={} unicode={s} sgr_pixels={} color_updates={} multi_cursor={} program_status={} explicit_width={} scaled_text={} timeout={}",
         .{
+            state.renderer.vx.terminalVersion(),
             caps.kitty_keyboard,
             caps.kitty_graphics,
             caps.rgb,
+            caps.no_color,
             @tagName(caps.unicode),
             caps.sgr_pixels,
             caps.color_scheme_updates,
             caps.multi_cursor,
+            caps.program_status,
             caps.explicit_width,
             caps.scaled_text,
             timed_out,
@@ -96,10 +99,74 @@ fn logTerminalCapabilities(state: *State, timed_out: bool) void {
     }
 }
 
+const COMPRESS_INTERVAL_MS: i64 = 250;
+var last_compress_ms: i64 = 0;
+var compress_pane_cursor: usize = 0;
+
+/// Incrementally LZ4-compress cold scrollback pages across panes during idle ticks.
+fn compressIdleScrollback(state: *State, now_ms: i64) void {
+    if (now_ms - last_compress_ms < COMPRESS_INTERVAL_MS) return;
+    last_compress_ms = now_ms;
+
+    var idx: usize = 0;
+    const target = compress_pane_cursor;
+    for (state.view.tab_views.items) |*tab| {
+        var it = tab.layout.splitIterator();
+        while (it.next()) |pane| {
+            if (idx == target) {
+                _ = pane.*.vt.compressIncremental();
+                compress_pane_cursor = target + 1;
+                return;
+            }
+            idx += 1;
+        }
+    }
+    for (state.view.float_views.items) |pane| {
+        if (idx == target) {
+            _ = pane.vt.compressIncremental();
+            compress_pane_cursor = target + 1;
+            return;
+        }
+        idx += 1;
+    }
+    compress_pane_cursor = 0;
+}
+
+/// Advance active Kitty image animations on visible panes.
+fn tickPaneAnimations(state: *State, now_ms: i64) void {
+    const now_u64: u64 = @intCast(@max(now_ms, 0));
+    var changed = false;
+    if (state.view.tab_views.items.len > 0) {
+        var split_it = state.currentLayout().splitIterator();
+        while (split_it.next()) |pane| {
+            if (pane.*.vt.tickAnimations(now_u64)) changed = true;
+        }
+        const active_tab = state.activeTabIndex();
+        for (state.view.float_views.items) |pane| {
+            if (!float_util.isFloatRenderableOnTab(state, pane, active_tab)) continue;
+            if (pane.vt.tickAnimations(now_u64)) changed = true;
+        }
+    }
+    if (state.search_mode.active and !state.search_mode.complete) {
+        if (state.view.tab_views.items.len > 0) {
+            if (state.currentLayout().getFocusedPane()) |fp| {
+                if (state.search_mode.step(state.allocator, fp, 2)) {
+                    state.needs_render = true;
+                }
+            }
+        }
+    }
+    if (changed) state.needs_render = true;
+}
+
 fn finalizeCapabilities(state: *State, now_ms: i64) void {
     state.host_colors.expire(now_ms);
     if (!state.terminal_query_in_flight) {
-        if (state.terminal_caps_ready) pollHostColors(state, now_ms);
+        if (state.terminal_caps_ready) {
+            pollHostColors(state, now_ms);
+            compressIdleScrollback(state, now_ms);
+            tickPaneAnimations(state, now_ms);
+        }
         return;
     }
 
@@ -107,9 +174,11 @@ fn finalizeCapabilities(state: *State, now_ms: i64) void {
     const timed_out = now_ms >= state.terminal_query_deadline_ms;
     if (!query_done and !timed_out) return;
 
-    const stdout = std.fs.File.stdout();
+    state.renderer.vx.finishQueries();
+
+    const stdout = std.Io.File.stdout();
     var tty_buf: [1024]u8 = undefined;
-    var tty = stdout.writer(&tty_buf);
+    var tty = stdout.writerStreaming(core.compat.io(), &tty_buf);
     state.renderer.vx.enableDetectedFeatures(&tty.interface) catch |err| {
         core.logging.logError("terminal", "failed to enable detected terminal features", err);
     };
@@ -118,7 +187,6 @@ fn finalizeCapabilities(state: *State, now_ms: i64) void {
         core.logging.logError("terminal", "failed to flush terminal feature enablement", err);
     };
 
-    state.renderer.vx.queries_done.store(true, .unordered);
     state.terminal_query_in_flight = false;
     state.terminal_query_deadline_ms = 0;
     state.terminal_caps_ready = true;
@@ -128,9 +196,9 @@ fn finalizeCapabilities(state: *State, now_ms: i64) void {
 }
 
 fn startHostColorDiscovery(state: *State, now_ms: i64) void {
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     var buffer: [1024]u8 = undefined;
-    var writer = stdout.writer(&buffer);
+    var writer = stdout.writerStreaming(core.compat.io(), &buffer);
     state.host_colors.queryAll(&writer.interface, now_ms) catch |err| {
         core.logging.logError("terminal", "failed to query host colours", err);
     };
@@ -140,9 +208,9 @@ fn startHostColorDiscovery(state: *State, now_ms: i64) void {
 }
 
 fn pollHostColors(state: *State, now_ms: i64) void {
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     var buffer: [1024]u8 = undefined;
-    var writer = stdout.writer(&buffer);
+    var writer = stdout.writerStreaming(core.compat.io(), &buffer);
     const queried = state.host_colors.pollUsed(&writer.interface, now_ms) catch |err| {
         core.logging.logError("terminal", "failed to poll host colours", err);
         return;
@@ -166,11 +234,11 @@ fn pollResize(state: *State) void {
     // second. The flag starts set so the initial size is still read once.
     const signalled = terminal_main.winch_pending.swap(false, .acquire);
     if (!signalled) {
-        const now = std.time.milliTimestamp();
+        const now = core.compat.milliTimestamp();
         if (now - last_resize_check_ms < RESIZE_BACKSTOP_MS) return;
         last_resize_check_ms = now;
     } else {
-        last_resize_check_ms = std.time.milliTimestamp();
+        last_resize_check_ms = core.compat.milliTimestamp();
     }
     const new_size = terminal.getTermSize();
     if (new_size.cols != state.term_width or new_size.rows != state.term_height) {
@@ -183,7 +251,7 @@ fn readInput(fd: posix.fd_t, buffer: []u8) !usize {
 }
 
 fn render(state: *State) !void {
-    const stdout = std.fs.File.stdout();
+    const stdout = std.Io.File.stdout();
     try loop_render.renderTo(state, stdout);
 }
 
@@ -227,7 +295,7 @@ fn terminalWriteGone(err: anyerror) bool {
 fn renderIfDue(state: *State, last_render_ms: *i64) void {
     if (!state.needs_render) return;
 
-    const render_now = std.time.milliTimestamp();
+    const render_now = core.compat.milliTimestamp();
     if (render_now - last_render_ms.* < 16) return; // ~60fps
 
     // **Hold the frame while a pane is still building one.** Otherwise a full-screen repaint
@@ -308,9 +376,9 @@ pub const TerminalHost = struct {
     }
 
     fn enterTerminalScreen(self: *TerminalHost) !void {
-        const stdout = std.fs.File.stdout();
+        const stdout = std.Io.File.stdout();
         var tty_init_buf: [1024]u8 = undefined;
-        var tty_init = stdout.writer(&tty_init_buf);
+        var tty_init = stdout.writerStreaming(core.compat.io(), &tty_init_buf);
         try self.state.renderer.vx.enterAltScreen(&tty_init.interface);
         try self.state.renderer.vx.setBracketedPaste(&tty_init.interface, true);
         try self.state.renderer.vx.setMouseMode(&tty_init.interface, true);
@@ -318,27 +386,27 @@ pub const TerminalHost = struct {
         // Keep kitty keyboard available as baseline while capability probing runs.
         self.state.renderer.vx.caps.kitty_keyboard = true;
         self.state.renderer.vx.queryTerminalSend(&tty_init.interface) catch {
+            self.state.renderer.vx.finishQueries();
             try self.state.renderer.vx.enableDetectedFeatures(&tty_init.interface);
             applyPostQueryFeatureModes(self.state);
-            self.state.renderer.vx.queries_done.store(true, .unordered);
             self.state.terminal_query_in_flight = false;
             self.state.terminal_query_deadline_ms = 0;
             self.state.terminal_caps_ready = true;
             self.state.terminal_query_timed_out = true;
             logTerminalCapabilities(self.state, true);
-            startHostColorDiscovery(self.state, std.time.milliTimestamp());
+            startHostColorDiscovery(self.state, core.compat.milliTimestamp());
         };
         if (!self.state.renderer.vx.queries_done.load(.unordered)) {
             self.state.terminal_query_in_flight = true;
-            self.state.terminal_query_deadline_ms = std.time.milliTimestamp() + TERMINAL_QUERY_TIMEOUT_MS;
+            self.state.terminal_query_deadline_ms = core.compat.milliTimestamp() + TERMINAL_QUERY_TIMEOUT_MS;
         }
         try tty_init.interface.flush();
     }
 
     fn restoreTerminalScreen(self: *TerminalHost) void {
-        const stdout = std.fs.File.stdout();
+        const stdout = std.Io.File.stdout();
         var tty_restore_buf: [512]u8 = undefined;
-        var tty_restore = stdout.writer(&tty_restore_buf);
+        var tty_restore = stdout.writerStreaming(core.compat.io(), &tty_restore_buf);
         if (self.state.view.tab_views.items.len > 0) {
             var split_it = self.state.currentLayout().splitIterator();
             while (split_it.next()) |pane| {

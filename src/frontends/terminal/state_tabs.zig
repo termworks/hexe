@@ -94,14 +94,14 @@ pub fn createTab(self: anytype) !void {
         }
         // If pane CWD is null, fall back to the terminal process current directory.
         if (cwd == null) {
-            cwd = std.posix.getcwd(&cwd_buf) catch |err| blk: {
+            cwd = core.compat.getcwd(&cwd_buf) catch |err| blk: {
                 core.logging.logError("terminal", "createNewTab: failed to get focused fallback cwd", err);
                 break :blk null;
             };
         }
     } else {
         // First tab - use the terminal process current directory.
-        cwd = std.posix.getcwd(&cwd_buf) catch |err| blk: {
+        cwd = core.compat.getcwd(&cwd_buf) catch |err| blk: {
             core.logging.logError("terminal", "createNewTab: failed to get first-tab cwd", err);
             break :blk null;
         };
@@ -309,7 +309,7 @@ fn deinitCwdCandidates(self: anytype, cwd_set: *std.StringHashMap(void)) void {
 
 fn collectStickyAdoptionCwds(self: anytype, cwd_set: *std.StringHashMap(void)) void {
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-    addCwdCandidate(self, cwd_set, std.posix.getcwd(&cwd_buf) catch |err| blk: {
+    addCwdCandidate(self, cwd_set, core.compat.getcwd(&cwd_buf) catch |err| blk: {
         core.logging.logError("terminal", "failed to get process cwd for sticky pane adoption", err);
         break :blk null;
     });

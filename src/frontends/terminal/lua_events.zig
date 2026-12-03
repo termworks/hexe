@@ -31,7 +31,7 @@ pub fn emit(state: anytype, runtime: *LuaRuntime, event_name: []const u8, fields
 
     _ = lua.pushString(event_name);
     lua.setField(-2, "event");
-    lua.pushInteger(@intCast(std.time.milliTimestamp()));
+    lua.pushInteger(@intCast(core.compat.milliTimestamp()));
     lua.setField(-2, "now_ms");
 
     for (fields) |f| {
@@ -72,16 +72,16 @@ fn broadcastToApi(state: anytype, runtime: *LuaRuntime, event_name: []const u8) 
     const server = if (state.api_server) |*s| s else return;
     if (!server.hasSubscribers()) return;
 
-    var buf: std.ArrayList(u8) = .empty;
-    defer buf.deinit(state.allocator);
+    var buf: std.Io.Writer.Allocating = .init(state.allocator);
+    defer buf.deinit();
     const api_json = @import("api_json.zig");
-    buf.appendSlice(state.allocator, "{\"event\":\"") catch return;
-    buf.appendSlice(state.allocator, event_name) catch return;
-    buf.appendSlice(state.allocator, "\",\"payload\":") catch return;
-    api_json.write(runtime.lua, -1, buf.writer(state.allocator), 0) catch return;
-    buf.appendSlice(state.allocator, "}") catch return;
+    buf.writer.writeAll("{\"event\":\"") catch return;
+    buf.writer.writeAll(event_name) catch return;
+    buf.writer.writeAll("\",\"payload\":") catch return;
+    api_json.write(runtime.lua, -1, &buf.writer, 0) catch return;
+    buf.writer.writeAll("}") catch return;
 
-    server.broadcast(event_name, buf.items);
+    server.broadcast(event_name, buf.written());
 }
 
 /// Whether anything would run for `event_name`.
@@ -91,7 +91,7 @@ fn broadcastToApi(state: anytype, runtime: *LuaRuntime, event_name: []const u8) 
 /// the event. This is the same three lookups the emit does, without the table.
 pub fn hasHandlers(runtime: *LuaRuntime, event_name: []const u8) bool {
     const lua = runtime.lua;
-    _ = lua.getGlobal("hexe") catch return false;
+    _ = lua.getGlobal("hexe");
     defer lua.pop(1);
     if (lua.typeOf(-1) != .table) return false;
 
@@ -120,7 +120,7 @@ pub fn emitAutocmdWithPayloadOnStack(runtime: *LuaRuntime, event_name: []const u
     const payload_idx = lua.getTop();
     defer lua.pop(1); // payload
 
-    _ = lua.getGlobal("hexe") catch return;
+    _ = lua.getGlobal("hexe");
     if (lua.typeOf(-1) != .table) {
         lua.pop(1);
         return;
@@ -154,10 +154,10 @@ pub fn emitAutocmdWithPayloadOnStack(runtime: *LuaRuntime, event_name: []const u
             lua.pushNil();
         },
         .table => {
-            const len: i32 = @intCast(lua.rawLen(-1));
+            const len: i32 = @intCast(lua.lenRaw(-1));
             var i: i32 = 1;
             while (i <= len) : (i += 1) {
-                _ = lua.rawGetIndex(-1, i);
+                _ = lua.getIndexRaw(-1, i);
                 if (lua.typeOf(-1) != .function) {
                     lua.pop(1);
                     continue;
@@ -184,9 +184,10 @@ test "emitAutocmdWithPayloadOnStack calls single function handler" {
     var rt = try LuaRuntime.init(std.testing.allocator);
     defer rt.deinit();
 
-    const setup_z = try rt.allocator.dupeZ(
+    const setup_z = try rt.allocator.dupeSentinel(
         u8,
         "__t_count = 0; __t_last = ''; hexe.events.on('test_event', function(ev) __t_count = __t_count + 1; __t_last = ev.kind or '' end)",
+        0,
     );
     defer rt.allocator.free(setup_z);
     try rt.lua.loadString(setup_z);
@@ -197,12 +198,12 @@ test "emitAutocmdWithPayloadOnStack calls single function handler" {
     rt.lua.setField(-2, "kind");
     emitAutocmdWithPayloadOnStack(&rt, "test_event");
 
-    _ = try rt.lua.getGlobal("__t_count");
+    _ = rt.lua.getGlobal("__t_count");
     defer rt.lua.pop(1);
     try std.testing.expect(rt.lua.typeOf(-1) == .number);
     try std.testing.expectEqual(@as(i32, 1), rt.lua.toInteger(-1) catch 0);
 
-    _ = try rt.lua.getGlobal("__t_last");
+    _ = rt.lua.getGlobal("__t_last");
     defer rt.lua.pop(1);
     try std.testing.expect(rt.lua.typeOf(-1) == .string);
     try std.testing.expectEqualStrings("alpha", rt.lua.toString(-1) catch "");
@@ -215,12 +216,13 @@ test "a handler that raises does not stop the ones after it" {
     var rt = try LuaRuntime.init(std.testing.allocator);
     defer rt.deinit();
 
-    const setup_z = try rt.allocator.dupeZ(
+    const setup_z = try rt.allocator.dupeSentinel(
         u8,
         "__ran = 0;" ++
             "hexe.on.test_event(function() __ran = __ran + 1 end);" ++
             "hexe.on.test_event(function() error('deliberate') end);" ++
             "hexe.on.test_event(function() __ran = __ran + 1 end)",
+        0,
     );
     defer rt.allocator.free(setup_z);
     try rt.lua.loadString(setup_z);
@@ -229,7 +231,7 @@ test "a handler that raises does not stop the ones after it" {
     rt.lua.createTable(0, 0);
     emitAutocmdWithPayloadOnStack(&rt, "test_event");
 
-    _ = try rt.lua.getGlobal("__ran");
+    _ = rt.lua.getGlobal("__ran");
     defer rt.lua.pop(1);
     // The third ran even though the second raised.
     try std.testing.expectEqual(@as(i32, 2), rt.lua.toInteger(-1) catch 0);
@@ -239,9 +241,10 @@ test "emitAutocmdWithPayloadOnStack calls handler list" {
     var rt = try LuaRuntime.init(std.testing.allocator);
     defer rt.deinit();
 
-    const setup_z = try rt.allocator.dupeZ(
+    const setup_z = try rt.allocator.dupeSentinel(
         u8,
         "__t_a = 0; __t_b = 0; hexe.events.on('test_event', function(ev) __t_a = __t_a + (ev.v or 0) end); hexe.events.on('test_event', function(ev) __t_b = __t_b + 1 end)",
+        0,
     );
     defer rt.allocator.free(setup_z);
     try rt.lua.loadString(setup_z);
@@ -252,12 +255,12 @@ test "emitAutocmdWithPayloadOnStack calls handler list" {
     rt.lua.setField(-2, "v");
     emitAutocmdWithPayloadOnStack(&rt, "test_event");
 
-    _ = try rt.lua.getGlobal("__t_a");
+    _ = rt.lua.getGlobal("__t_a");
     defer rt.lua.pop(1);
     try std.testing.expect(rt.lua.typeOf(-1) == .number);
     try std.testing.expectEqual(@as(i32, 7), rt.lua.toInteger(-1) catch 0);
 
-    _ = try rt.lua.getGlobal("__t_b");
+    _ = rt.lua.getGlobal("__t_b");
     defer rt.lua.pop(1);
     try std.testing.expect(rt.lua.typeOf(-1) == .number);
     try std.testing.expectEqual(@as(i32, 1), rt.lua.toInteger(-1) catch 0);
@@ -267,9 +270,10 @@ test "emitAutocmdWithPayloadOnStack continues after handler error" {
     var rt = try LuaRuntime.init(std.testing.allocator);
     defer rt.deinit();
 
-    const setup_z = try rt.allocator.dupeZ(
+    const setup_z = try rt.allocator.dupeSentinel(
         u8,
         "__t_ok = 0; hexe.events.on('test_event', function(_) error('boom') end); hexe.events.on('test_event', function(_) __t_ok = __t_ok + 1 end)",
+        0,
     );
     defer rt.allocator.free(setup_z);
     try rt.lua.loadString(setup_z);
@@ -278,7 +282,7 @@ test "emitAutocmdWithPayloadOnStack continues after handler error" {
     rt.lua.createTable(0, 0);
     emitAutocmdWithPayloadOnStack(&rt, "test_event");
 
-    _ = try rt.lua.getGlobal("__t_ok");
+    _ = rt.lua.getGlobal("__t_ok");
     defer rt.lua.pop(1);
     try std.testing.expect(rt.lua.typeOf(-1) == .number);
     try std.testing.expectEqual(@as(i32, 1), rt.lua.toInteger(-1) catch 0);

@@ -186,7 +186,7 @@ fn waitForPodCondition(
             if (std.mem.indexOf(u8, got.text, cond.pattern) != null) {
                 return .{
                     .reason = "pattern",
-                    .elapsed_ms = std.time.milliTimestamp() - start_ms,
+                    .elapsed_ms = core.compat.milliTimestamp() - start_ms,
                 };
             }
         } else |err| switch (err) {
@@ -199,7 +199,7 @@ fn waitForPodCondition(
         if (err == error.PodNotRunning and cond == .exit) {
             return .{
                 .reason = "exit",
-                .elapsed_ms = std.time.milliTimestamp() - start_ms,
+                .elapsed_ms = core.compat.milliTimestamp() - start_ms,
                 .exited = true,
             };
         }
@@ -209,12 +209,12 @@ fn waitForPodCondition(
 
     var reader = PodFrameReader{};
     var backlog_done = false;
-    var last_activity_ms: i64 = std.time.milliTimestamp();
+    var last_activity_ms: i64 = core.compat.milliTimestamp();
     var last_pattern_check_ms: i64 = start_ms;
     var dirty_for_pattern = false;
 
     while (true) {
-        const now_ms = std.time.milliTimestamp();
+        const now_ms = core.compat.milliTimestamp();
         if (deadline_ms) |dl| {
             if (now_ms >= dl) return null; // timed out
         }
@@ -238,7 +238,7 @@ fn waitForPodCondition(
                 if (std.mem.indexOf(u8, got.text, cond.pattern) != null) {
                     return .{
                         .reason = "pattern",
-                        .elapsed_ms = std.time.milliTimestamp() - start_ms,
+                        .elapsed_ms = core.compat.milliTimestamp() - start_ms,
                     };
                 }
             } else |_| {}
@@ -266,7 +266,7 @@ fn waitForPodCondition(
         const rc = try posix.poll(&pfds, poll_ms);
 
         if (rc == 0) {
-            if (cond == .idle and !backlog_done and (std.time.milliTimestamp() - last_activity_ms) >= 250) {
+            if (cond == .idle and !backlog_done and (core.compat.milliTimestamp() - last_activity_ms) >= 250) {
                 backlog_done = true;
             }
             continue;
@@ -277,7 +277,7 @@ fn waitForPodCondition(
                 if (cond == .exit) {
                     return .{
                         .reason = "exit",
-                        .elapsed_ms = std.time.milliTimestamp() - start_ms,
+                        .elapsed_ms = core.compat.milliTimestamp() - start_ms,
                         .exited = true,
                     };
                 }
@@ -285,11 +285,11 @@ fn waitForPodCondition(
             };
             if (step.saw_backlog_end) {
                 backlog_done = true;
-                last_activity_ms = std.time.milliTimestamp();
+                last_activity_ms = core.compat.milliTimestamp();
             }
             if (step.saw_output) {
                 if (backlog_done) {
-                    last_activity_ms = std.time.milliTimestamp();
+                    last_activity_ms = core.compat.milliTimestamp();
                 }
                 dirty_for_pattern = true;
             }
@@ -297,7 +297,7 @@ fn waitForPodCondition(
                 if (cond == .exit) {
                     return .{
                         .reason = "exit",
-                        .elapsed_ms = std.time.milliTimestamp() - start_ms,
+                        .elapsed_ms = core.compat.milliTimestamp() - start_ms,
                         .exited = true,
                     };
                 }
@@ -308,7 +308,7 @@ fn waitForPodCondition(
                         if (std.mem.indexOf(u8, got.text, cond.pattern) != null) {
                             return .{
                                 .reason = "pattern",
-                                .elapsed_ms = std.time.milliTimestamp() - start_ms,
+                                .elapsed_ms = core.compat.milliTimestamp() - start_ms,
                                 .exited = true,
                             };
                         }
@@ -339,7 +339,7 @@ fn readFramedJsonWithPoll(
     var hdr: [4]u8 = undefined;
     var got: usize = 0;
     while (got < 4) {
-        const now_ms = std.time.milliTimestamp();
+        const now_ms = core.compat.milliTimestamp();
         const rem = remainingTimeoutMs(deadline_ms, now_ms);
         if (rem != null and rem.? == 0) return null;
 
@@ -361,7 +361,7 @@ fn readFramedJsonWithPoll(
     errdefer allocator.free(buf);
     got = 0;
     while (got < len) {
-        const now_ms = std.time.milliTimestamp();
+        const now_ms = core.compat.milliTimestamp();
         const rem = remainingTimeoutMs(deadline_ms, now_ms);
         if (rem != null and rem.? == 0) {
             allocator.free(buf);
@@ -396,13 +396,14 @@ fn waitForStatusCondition(
 
     // 1. Subscribe FIRST so no status transition can slip between the initial
     //    snapshot query and subscription activation (eliminates TOCTOU race).
-    const stream = try std.net.connectUnixSocket(endpoint.path);
-    defer stream.close();
+    const io = core.compat.io();
+    const stream = try core.compat.connectUnixSocket(endpoint.path);
+    defer stream.close(io);
     const sub_body = "{\"subscribe\":[\"pane_status_changed\",\"pane_exited\"]}";
     var hdr: [4]u8 = undefined;
     std.mem.writeInt(u32, &hdr, @intCast(sub_body.len), .big);
-    try stream.writeAll(&hdr);
-    try stream.writeAll(sub_body);
+    try core.compat.fileWriteAll(stream, &hdr);
+    try core.compat.fileWriteAll(stream, sub_body);
 
     // Read subscribe ack.
     const ack = (try readFramedJsonWithPoll(allocator, stream.handle, deadline_ms)) orelse return null;
@@ -438,7 +439,7 @@ fn waitForStatusCondition(
                                 .reason = @tagName(cond),
                                 .status = owned_st,
                                 .note = owned_note,
-                                .elapsed_ms = std.time.milliTimestamp() - start_ms,
+                                .elapsed_ms = core.compat.milliTimestamp() - start_ms,
                             },
                             .owned_status = owned_st,
                             .owned_note = owned_note,
@@ -479,7 +480,7 @@ fn waitForStatusCondition(
                     .result = .{
                         .reason = "exit",
                         .status = "exited",
-                        .elapsed_ms = std.time.milliTimestamp() - start_ms,
+                        .elapsed_ms = core.compat.milliTimestamp() - start_ms,
                         .exited = true,
                     },
                 };
@@ -502,7 +503,7 @@ fn waitForStatusCondition(
                         .reason = @tagName(cond),
                         .status = owned_st,
                         .note = owned_note,
-                        .elapsed_ms = std.time.milliTimestamp() - start_ms,
+                        .elapsed_ms = core.compat.milliTimestamp() - start_ms,
                     },
                     .owned_status = owned_st,
                     .owned_note = owned_note,
@@ -522,7 +523,7 @@ pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
     };
 
     const resolved = com.resolvePaneTarget(allocator, args.target) catch |err| com.exitUnresolved(err, args.target);
-    const start_ms = std.time.milliTimestamp();
+    const start_ms = core.compat.milliTimestamp();
     const deadline_ms: ?i64 = if (args.timeout_ms > 0) start_ms + @as(i64, @intCast(args.timeout_ms)) else null;
     const session_opt: ?[]const u8 = if (args.target.session.len > 0) args.target.session else null;
 
@@ -570,18 +571,24 @@ pub fn runWait(allocator: std.mem.Allocator, args: WaitArgs) !void {
 
     const res = final_result orelse {
         if (args.json) {
-            var out = std.fs.File.stdout().deprecatedWriter();
+            var out_buf: [512]u8 = undefined;
+            var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+            const out = &out_w.interface;
             try out.print("{{\"ok\":false,\"timed_out\":true,\"uuid\":\"{s}\",\"elapsed_ms\":{d}}}\n", .{
                 resolved.uuid[0..],
-                std.time.milliTimestamp() - start_ms,
+                core.compat.milliTimestamp() - start_ms,
             });
+            try out.flush();
         } else {
             cli_ui.printErr("timed out after {d}ms", .{args.timeout_ms});
         }
         std.process.exit(124);
     };
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     if (args.json) {
         try out.writeAll("{\"ok\":true,\"uuid\":");
         try core.regions.writeJsonString(out, &resolved.uuid);

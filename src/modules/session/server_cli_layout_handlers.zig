@@ -13,6 +13,7 @@
 const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
+const compat = core.compat;
 const wire = core.wire;
 const pane_spawn_names = @import("pane_spawn.zig");
 const ses = @import("main.zig");
@@ -29,7 +30,7 @@ pub fn handleKillSession(self: *Server, fd: posix.fd_t, payload_len: u32, buf: [
     // reused the fd number (the double-close family).
     defer {
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     if (payload_len < @sizeOf(wire.KillSession)) {
@@ -91,7 +92,7 @@ pub fn handleClearSessions(self: *Server, fd: posix.fd_t) void {
     // reused the fd number (the double-close family).
     defer {
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     ses.debugLog("clear_sessions: starting", .{});
@@ -113,7 +114,7 @@ pub fn handleClearOrphanedPanes(self: *Server, fd: posix.fd_t) void {
     // reused the fd number (the double-close family).
     defer {
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     ses.debugLog("clear_orphaned_panes: starting", .{});
@@ -192,9 +193,9 @@ fn writeLayoutExportNode(
 }
 
 pub fn buildLayoutExportJson(self: *Server, snapshot: *const state.SessionSnapshot) ![]u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    errdefer buf.deinit(self.allocator);
-    var writer = buf.writer(self.allocator);
+    var out: std.Io.Writer.Allocating = .init(self.allocator);
+    errdefer out.deinit();
+    const writer = &out.writer;
     const active_float_index = blk: {
         if (snapshot.active_float_uuid) |active_uuid| {
             for (snapshot.floats.items, 0..) |float_state, idx| {
@@ -279,7 +280,8 @@ pub fn buildLayoutExportJson(self: *Server, snapshot: *const state.SessionSnapsh
         try writer.writeAll("}");
     }
     try writer.writeAll("]}");
-    return buf.toOwnedSlice(self.allocator);
+    var list = out.toArrayList();
+    return list.toOwnedSlice(self.allocator);
 }
 
 /// Handle get_layout CLI request — derive layout export JSON from the
@@ -291,7 +293,7 @@ pub fn handleGetLayout(self: *Server, fd: posix.fd_t, payload_len: u32, buf: []u
     // reused the fd number (the double-close family).
     defer {
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     if (payload_len < @sizeOf(wire.PaneUuid)) {
@@ -334,7 +336,7 @@ pub fn handleGetSessionState(self: *Server, fd: posix.fd_t, payload_len: u32, bu
     // reused the fd number (the double-close family).
     defer {
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     // Expect exactly 32 bytes (hex UUID)
@@ -383,7 +385,7 @@ pub fn handleApplyLayout(self: *Server, fd: posix.fd_t, payload_len: u32, buf: [
     // reused the fd number (the double-close family).
     defer {
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     if (payload_len < @sizeOf(wire.ApplyLayout)) {
@@ -444,7 +446,7 @@ pub fn handleApplyLayout(self: *Server, fd: posix.fd_t, payload_len: u32, buf: [
 pub fn handleKillTarget(self: *Server, fd: posix.fd_t, payload_len: u32, buf: []u8) void {
     defer {
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     if (payload_len < @sizeOf(wire.KillTarget)) {
@@ -554,7 +556,7 @@ pub fn handleKillTarget(self: *Server, fd: posix.fd_t, payload_len: u32, buf: []
 pub fn handleResolvePaneTarget(self: *Server, fd: posix.fd_t, payload_len: u32, buf: []u8) void {
     defer {
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     if (payload_len < @sizeOf(wire.ResolvePaneTarget)) {
@@ -647,7 +649,7 @@ fn replyResolve(
 ) void {
     var r: wire.ResolvePaneTargetResult = .{
         .outcome = @intFromEnum(outcome),
-        .uuid = uuid orelse [_]u8{'0'} ** 32,
+        .uuid = uuid orelse @splat('0'),
         .attached = @intFromBool(attached),
         .error_len = @intCast(err_msg.len),
     };
@@ -756,7 +758,7 @@ fn replyDetachSession(
 pub fn handleDetachSession(self: *Server, fd: posix.fd_t, payload_len: u32, buf: []u8) void {
     defer {
         self.ses_state.store.noteClosedFd(fd);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 
     if (payload_len < @sizeOf(wire.DetachSession)) {

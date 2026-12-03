@@ -1,4 +1,5 @@
 const std = @import("std");
+const core = @import("core");
 
 /// oslo's init, which is **Lua rather than shell**.
 ///
@@ -18,10 +19,10 @@ const std = @import("std");
 /// `--shell=bash` is deliberate in the prompt calls: the zsh spelling wraps escapes in `%{ %}` so
 /// zsh can count columns, and oslo measures visible width itself, so those markers would be
 /// printed literally.
-pub fn printInit(stdout: std.fs.File, no_comms: bool) !void {
+pub fn printInit(stdout: std.Io.File, no_comms: bool) !void {
     if (no_comms) return;
 
-    try stdout.writeAll(
+    try core.compat.fileWriteAll(stdout,
         \\
         \\-- Hexe shell->mux communication hooks (oslo)
         \\

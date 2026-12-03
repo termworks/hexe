@@ -1,5 +1,6 @@
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 const ipc = @import("ipc.zig");
 const liblink_transport = @import("frontend_liblink_transport.zig");
 const logging = @import("logging.zig");
@@ -43,11 +44,7 @@ const REATTACH_RESPONSE_TIMEOUT_MS: i64 = 15_000;
 pub const COMMAND_ACK_TIMEOUT_MS: i64 = 5_000;
 
 fn deleteSocketPath(path: []const u8) void {
-    if (std.fs.path.isAbsolute(path)) {
-        std.fs.deleteFileAbsolute(path) catch {};
-    } else {
-        std.fs.cwd().deleteFile(path) catch {};
-    }
+    compat.deleteFile(path) catch {};
 }
 
 /// How long to wait for a stale daemon to exit and release the instance
@@ -55,10 +52,10 @@ fn deleteSocketPath(path: []const u8) void {
 const STALE_DAEMON_WAIT_MS: u64 = 3_000;
 
 fn readLockPid(lock_path: []const u8) ?posix.pid_t {
-    const file = std.fs.cwd().openFile(lock_path, .{}) catch return null;
-    defer file.close();
+    const file = compat.openFile(lock_path, .{}) catch return null;
+    defer file.close(compat.io());
     var buf: [32]u8 = undefined;
-    const n = file.read(&buf) catch return null;
+    const n = compat.fileRead(file, &buf) catch return null;
     const trimmed = std.mem.trim(u8, buf[0..n], " \t\r\n");
     const pid = std.fmt.parseInt(posix.pid_t, trimmed, 10) catch return null;
     if (pid <= 1) return null;
@@ -71,10 +68,10 @@ fn readLockPid(lock_path: []const u8) ?posix.pid_t {
 fn pidIsSesDaemon(pid: posix.pid_t) bool {
     var path_buf: [64]u8 = undefined;
     const path = std.fmt.bufPrint(&path_buf, "/proc/{d}/cmdline", .{pid}) catch return false;
-    const file = std.fs.cwd().openFile(path, .{}) catch return false;
-    defer file.close();
+    const file = compat.openFile(path, .{}) catch return false;
+    defer file.close(compat.io());
     var buf: [512]u8 = undefined;
-    const n = file.read(&buf) catch return false;
+    const n = compat.fileRead(file, &buf) catch return false;
     const cmd = buf[0..n];
     return std.mem.indexOf(u8, cmd, "hexe") != null and
         std.mem.indexOf(u8, cmd, "ses") != null and
@@ -87,7 +84,7 @@ fn pidIsSesDaemon(pid: posix.pid_t) bool {
 /// running a second build, and only one of those is worth disconnecting every
 /// session in the instance for.
 fn replaceStaleDaemonRequested() bool {
-    const v = posix.getenv("HEXE_REPLACE_STALE_DAEMON") orelse return false;
+    const v = compat.getenv("HEXE_REPLACE_STALE_DAEMON") orelse return false;
     return v.len > 0 and !std.mem.eql(u8, v, "0");
 }
 
@@ -123,7 +120,9 @@ fn reportSocketPathTooLong(socket_path: []const u8) void {
 }
 
 test "a socket path over the limit is diagnosed with its length" {
-    const long = "/" ++ "d" ** 150 ++ "/ses.sock";
+    const ds: [150]u8 = @splat('d');
+    var long_buf: [160]u8 = undefined;
+    const long = std.fmt.bufPrint(&long_buf, "/{s}/ses.sock", .{&ds}) catch unreachable;
     reportSocketPathTooLong(long);
     const text = takeStartupDiagnosis() orelse return error.NoDiagnosis;
     try std.testing.expect(std.mem.indexOf(u8, text, "socket path is too long") != null);
@@ -160,10 +159,10 @@ fn reportStaleDaemon(socket_path: []const u8) void {
 /// Probe whether the daemon instance flock is currently held. A shared
 /// non-blocking flock succeeds iff no daemon holds the exclusive lock.
 fn instanceLockFree(lock_path: []const u8) bool {
-    const fd = posix.open(lock_path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch return true;
-    defer posix.close(fd);
-    posix.flock(fd, posix.LOCK.SH | posix.LOCK.NB) catch return false;
-    posix.flock(fd, posix.LOCK.UN) catch {};
+    const fd = compat.open(lock_path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch return true;
+    defer compat.closeFd(fd);
+    compat.flockFd(fd, posix.LOCK.SH | posix.LOCK.NB) catch return false;
+    compat.flockFd(fd, posix.LOCK.UN) catch {};
     return true;
 }
 
@@ -220,7 +219,7 @@ pub const SesClient = struct {
         pub fn deinit(self: *PendingPaneInfoResponse, allocator: std.mem.Allocator) void {
             if (self.name) |name| allocator.free(name);
             if (self.fg_name) |fg_name| allocator.free(fg_name);
-            self.* = .{ .uuid = .{0} ** 32 };
+            self.* = .{ .uuid = @splat(0) };
         }
     };
     pub const PendingControlResponse = struct {
@@ -396,8 +395,8 @@ pub const SesClient = struct {
     }
 
     pub fn deinit(self: *SesClient) void {
-        if (self.ctl_fd) |fd| posix.close(fd);
-        if (self.vt_fd) |fd| posix.close(fd);
+        if (self.ctl_fd) |fd| compat.closeFd(fd);
+        if (self.vt_fd) |fd| compat.closeFd(fd);
         if (self.bridge) |bridge| bridge.deinit();
         if (self.resolved_name) |rn| self.allocator.free(rn);
         for (self.pending_cwd_responses.items) |resp| self.allocator.free(resp.cwd);
@@ -470,11 +469,11 @@ pub const SesClient = struct {
     /// stale fds simply leak.
     fn resetConnectionState(self: *SesClient) void {
         if (self.ctl_fd) |old_fd| {
-            posix.close(old_fd);
+            compat.closeFd(old_fd);
             self.ctl_fd = null;
         }
         if (self.vt_fd) |old_fd| {
-            posix.close(old_fd);
+            compat.closeFd(old_fd);
             self.vt_fd = null;
         }
         for (self.pending_cwd_responses.items) |resp| self.allocator.free(resp.cwd);
@@ -561,8 +560,8 @@ pub const SesClient = struct {
         self.vt_fd = transport.vt_fd;
         self.just_started_daemon = false;
         errdefer {
-            if (self.ctl_fd) |fd| posix.close(fd);
-            if (self.vt_fd) |fd| posix.close(fd);
+            if (self.ctl_fd) |fd| compat.closeFd(fd);
+            if (self.vt_fd) |fd| compat.closeFd(fd);
             self.ctl_fd = null;
             self.vt_fd = null;
         }
@@ -571,11 +570,11 @@ pub const SesClient = struct {
         self.setCtlNonBlocking();
 
         const O_NONBLOCK: usize = 0o4000;
-        const flags = posix.fcntl(transport.vt_fd, posix.F.GETFL, 0) catch |err| {
+        const flags = compat.fcntl(transport.vt_fd, posix.F.GETFL, 0) catch |err| {
             logging.logError("frontend-client", "failed to read preconnected VT fd flags", err);
             return error.ConnectionRefused;
         };
-        _ = posix.fcntl(transport.vt_fd, posix.F.SETFL, flags | O_NONBLOCK) catch |err| {
+        _ = compat.fcntl(transport.vt_fd, posix.F.SETFL, flags | O_NONBLOCK) catch |err| {
             logging.logError("frontend-client", "failed to set preconnected VT fd nonblocking", err);
             return error.ConnectionRefused;
         };
@@ -648,7 +647,7 @@ pub const SesClient = struct {
             self.just_started_daemon = true;
 
             // Wait for daemon to be ready
-            std.Thread.sleep(200 * std.time.ns_per_ms);
+            compat.sleepNs(200 * std.time.ns_per_ms);
 
             // Retry connection
             if (!self.connectCtl(socket_path)) {
@@ -723,7 +722,7 @@ pub const SesClient = struct {
         var waited_ms: u64 = 0;
         while (waited_ms <= STALE_DAEMON_WAIT_MS) : (waited_ms += 100) {
             if (instanceLockFree(lock_path)) return true;
-            std.Thread.sleep(100 * std.time.ns_per_ms);
+            compat.sleepNs(100 * std.time.ns_per_ms);
         }
         return false;
     }
@@ -746,13 +745,13 @@ pub const SesClient = struct {
         };
 
         wire.sendHandshake(ctl_fd, wire.SES_HANDSHAKE_FRONTEND_CTL) catch {
-            posix.close(ctl_fd);
+            compat.closeFd(ctl_fd);
             return false;
         };
         wire.readAndValidateServerHello(ctl_fd) catch |err| {
             self.debugLog("ses ctl runtime hello failed: {s}", .{@errorName(err)});
             self.stale_runtime_detected = true;
-            posix.close(ctl_fd);
+            compat.closeFd(ctl_fd);
             return false;
         };
         self.ctl_fd = ctl_fd;
@@ -766,11 +765,11 @@ pub const SesClient = struct {
     fn setCtlNonBlocking(self: *SesClient) void {
         const fd = self.ctl_fd orelse return;
         const O_NONBLOCK: usize = 0o4000;
-        const flags = posix.fcntl(fd, posix.F.GETFL, 0) catch |err| {
+        const flags = compat.fcntl(fd, posix.F.GETFL, 0) catch |err| {
             logging.logError("frontend-client", "failed to read SES control fd flags", err);
             return;
         };
-        _ = posix.fcntl(fd, posix.F.SETFL, flags | O_NONBLOCK) catch |err| {
+        _ = compat.fcntl(fd, posix.F.SETFL, flags | O_NONBLOCK) catch |err| {
             logging.logError("frontend-client", "failed to set SES control fd nonblocking", err);
         };
         // Clear the socket timeouts now that we're non-blocking.
@@ -793,22 +792,22 @@ pub const SesClient = struct {
 
         // Set non-blocking — the VT fd is polled in the event loop, must not block.
         const O_NONBLOCK: usize = 0o4000;
-        const flags = posix.fcntl(vt_fd, posix.F.GETFL, 0) catch {
-            posix.close(vt_fd);
+        const flags = compat.fcntl(vt_fd, posix.F.GETFL, 0) catch {
+            compat.closeFd(vt_fd);
             return false;
         };
-        _ = posix.fcntl(vt_fd, posix.F.SETFL, flags | O_NONBLOCK) catch {
-            posix.close(vt_fd);
+        _ = compat.fcntl(vt_fd, posix.F.SETFL, flags | O_NONBLOCK) catch {
+            compat.closeFd(vt_fd);
             return false;
         };
 
         wire.sendHandshake(vt_fd, wire.SES_HANDSHAKE_FRONTEND_VT) catch {
-            posix.close(vt_fd);
+            compat.closeFd(vt_fd);
             return false;
         };
         // Send 32-byte hex session_id so SES can match us to the registered client.
         wire.writeAll(vt_fd, &self.session_id) catch {
-            posix.close(vt_fd);
+            compat.closeFd(vt_fd);
             return false;
         };
         self.vt_fd = vt_fd;
@@ -964,8 +963,8 @@ pub const SesClient = struct {
             self.debugLog("disconnect notify write failed: {s}", .{@errorName(err)});
         };
         // Close fds after notifying
-        if (self.ctl_fd) |cfd| posix.close(cfd);
-        if (self.vt_fd) |vfd| posix.close(vfd);
+        if (self.ctl_fd) |cfd| compat.closeFd(cfd);
+        if (self.vt_fd) |vfd| compat.closeFd(vfd);
         self.ctl_fd = null;
         self.vt_fd = null;
     }
@@ -1006,16 +1005,15 @@ pub const SesClient = struct {
 
         var trail: std.ArrayList(u8) = .empty;
         defer trail.deinit(self.allocator);
-        var tw = trail.writer(self.allocator);
-        try tw.writeAll(shell_bytes);
-        try tw.writeAll(cwd_bytes);
-        try tw.writeAll(sticky_pwd_bytes);
-        try tw.writeAll(isolation_profile_bytes);
-        try tw.writeAll(parent_uuid_bytes);
+        try trail.appendSlice(self.allocator, shell_bytes);
+        try trail.appendSlice(self.allocator, cwd_bytes);
+        try trail.appendSlice(self.allocator, sticky_pwd_bytes);
+        try trail.appendSlice(self.allocator, isolation_profile_bytes);
+        try trail.appendSlice(self.allocator, parent_uuid_bytes);
         for (env_items) |entry| {
             const entry_len: u16 = @intCast(entry.len);
-            try tw.writeAll(std.mem.asBytes(&entry_len));
-            try tw.writeAll(entry);
+            try trail.appendSlice(self.allocator, std.mem.asBytes(&entry_len));
+            try trail.appendSlice(self.allocator, entry);
         }
 
         var msg: wire.CreatePane = .{
@@ -1319,8 +1317,8 @@ pub const SesClient = struct {
 
         var msg: wire.UpdatePaneAux = .{
             .uuid = uuid,
-            .created_from = if (created_from) |cf| cf else .{0} ** 32,
-            .focused_from = if (focused_from) |ff| ff else .{0} ** 32,
+            .created_from = if (created_from) |cf| cf else @splat(0),
+            .focused_from = if (focused_from) |ff| ff else @splat(0),
             .active_tab = @intCast(active_tab orelse 0),
             .has_created_from = if (created_from != null) 1 else 0,
             .has_focused_from = if (focused_from != null) 1 else 0,
@@ -1424,7 +1422,7 @@ pub const SesClient = struct {
                 if (self.ctl_fd == fd) self.ctl_fd = null;
                 return err;
             };
-            var name_buf: [64]u8 = .{0} ** 64;
+            var name_buf: [64]u8 = @splat(0);
             const copy_len = @min(@as(usize, entry.name_len), name_buf.len);
             if (copy_len > 0) {
                 read.readExact(self, fd, name_buf[0..copy_len]) catch |err| {
@@ -1505,7 +1503,7 @@ pub const SesClient = struct {
         // We explicitly queue async `.ok`/`.get_pane_cwd`/`.pane_info`
         // replies here instead of dropping them.
         self.debugLog("reattachSession: waiting for response...", .{});
-        const deadline_ms = std.time.milliTimestamp() + REATTACH_RESPONSE_TIMEOUT_MS;
+        const deadline_ms = compat.milliTimestamp() + REATTACH_RESPONSE_TIMEOUT_MS;
         var read = blk: {
             while (true) {
                 var h = self.readSyncResponseUntilForRequest(fd, request_id, deadline_ms, "reattachSession") catch |e| {
@@ -1671,20 +1669,20 @@ pub const SesClient = struct {
         var args_list: std.ArrayList([]const u8) = .empty;
         defer args_list.deinit(self.allocator);
 
-        const exe_path = try std.fs.selfExePathAlloc(self.allocator);
+        const exe_path = try compat.selfExePathAlloc(self.allocator);
         defer self.allocator.free(exe_path);
 
         try args_list.append(self.allocator, exe_path);
         try args_list.append(self.allocator, "ses");
         try args_list.append(self.allocator, "daemon");
 
-        if (std.posix.getenv("HEXE_INSTANCE")) |inst| {
+        if (compat.getenv("HEXE_INSTANCE")) |inst| {
             if (inst.len > 0) {
                 try args_list.append(self.allocator, "--instance");
                 try args_list.append(self.allocator, inst);
             }
         }
-        if (std.posix.getenv("HEXE_TEST_ONLY")) |v| {
+        if (compat.getenv("HEXE_TEST_ONLY")) |v| {
             if (v.len > 0 and !std.mem.eql(u8, v, "0")) {
                 try args_list.append(self.allocator, "--test-only");
             }
@@ -1705,34 +1703,29 @@ pub const SesClient = struct {
             self.traceLog("startSes argv: {s}", .{arg});
         }
 
-        var child = std.process.Child.init(args_list.items, std.heap.page_allocator);
-        child.spawn() catch |err| {
+        var child = std.process.spawn(compat.io(), .{
+            .argv = args_list.items,
+        }) catch |err| {
             self.debugLog("failed to start ses daemon: {s}", .{@errorName(err)});
             return err;
         };
-        self.traceLog("startSes: spawned pid={d}", .{child.id});
+        self.traceLog("startSes: spawned pid={?d}", .{child.id});
 
-        // The starter daemonizes and exits immediately, so this normally returns
-        // at once — but a plain child.wait() here is an UNBOUNDED wait on the
-        // frontend's event loop. A daemon binary that fails to fork off (a
-        // crash-loop, a wrapper that keeps stdio, a build that runs in the
-        // foreground) would freeze the UI forever, and this runs from the 2s
-        // reconnect retry, not just at startup.
-        const deadline = std.time.milliTimestamp() + SES_STARTER_WAIT_MS;
-        while (std.time.milliTimestamp() < deadline) {
-            if (std.posix.waitpid(child.id, std.posix.W.NOHANG).pid != 0) {
-                self.traceLog("startSes: child exited", .{});
-                return;
+        if (child.id) |pid| {
+            const deadline = compat.milliTimestamp() + SES_STARTER_WAIT_MS;
+            while (compat.milliTimestamp() < deadline) {
+                if (compat.waitpid(pid, posix.W.NOHANG).pid != 0) {
+                    self.traceLog("startSes: child exited", .{});
+                    child.id = null;
+                    return;
+                }
+                compat.sleepNs(5 * std.time.ns_per_ms);
             }
-            std.Thread.sleep(5 * std.time.ns_per_ms);
         }
 
-        // Still running. Don't wait on it and don't leave a zombie: hand it to
-        // the background reaper. (Short-lived processes have no reaper — they
-        // exit momentarily anyway, so a blocking wait is fine there.)
         logging.warn("frontend-client", "ses daemon starter has not exited after {d}ms; not waiting on it", .{SES_STARTER_WAIT_MS});
         if (!cmd_mod.reapLater(child)) {
-            _ = child.wait() catch |err| {
+            _ = child.wait(compat.io()) catch |err| {
                 logging.logError("frontend-client", "failed to wait for ses daemon starter", err);
             };
         }
@@ -1806,7 +1799,7 @@ pub const SesClient = struct {
 pub const OrphanedPaneInfo = struct {
     uuid: [32]u8,
     pid: posix.pid_t,
-    name: [64]u8 = .{0} ** 64,
+    name: [64]u8 = @splat(0),
     name_len: usize = 0,
 
     pub fn nameSlice(self: *const OrphanedPaneInfo) []const u8 {
@@ -1825,12 +1818,16 @@ pub const DetachedSessionInfo = struct {
     attached: bool = false,
 };
 
+fn repeatUuid(comptime ch: u8) [32]u8 {
+    return @splat(ch);
+}
+
 test "SesClient: queues multiple pending CWD responses FIFO" {
-    var client = SesClient.init(std.testing.allocator, [_]u8{'s'} ** 32, "test", false, null, null);
+    var client = SesClient.init(std.testing.allocator, repeatUuid('s'), "test", false, null, null);
     defer client.deinit();
 
-    const first_uuid = [_]u8{'1'} ** 32;
-    const second_uuid = [_]u8{'2'} ** 32;
+    const first_uuid = repeatUuid('1');
+    const second_uuid = repeatUuid('2');
     client.queuePendingCwdResponse(first_uuid, "/tmp/one");
     client.queuePendingCwdResponse(second_uuid, "/tmp/two");
 
@@ -1848,11 +1845,11 @@ test "SesClient: queues multiple pending CWD responses FIFO" {
 }
 
 test "SesClient: queues multiple pending pane-info responses FIFO" {
-    var client = SesClient.init(std.testing.allocator, [_]u8{'s'} ** 32, "test", false, null, null);
+    var client = SesClient.init(std.testing.allocator, repeatUuid('s'), "test", false, null, null);
     defer client.deinit();
 
-    const first_uuid = [_]u8{'a'} ** 32;
-    const second_uuid = [_]u8{'b'} ** 32;
+    const first_uuid = repeatUuid('a');
+    const second_uuid = repeatUuid('b');
     client.queuePendingPaneInfoResponse(.{
         .uuid = first_uuid,
         .name = try std.testing.allocator.dupe(u8, "one"),
@@ -1884,7 +1881,7 @@ test "SesClient: queues multiple pending pane-info responses FIFO" {
 }
 
 test "SesClient: pending control responses are retrieved by request id" {
-    var client = SesClient.init(std.testing.allocator, [_]u8{'s'} ** 32, "test", false, null, null);
+    var client = SesClient.init(std.testing.allocator, repeatUuid('s'), "test", false, null, null);
     defer client.deinit();
 
     client.queuePendingControlResponse(.{
@@ -1914,14 +1911,14 @@ test "SesClient: pending control responses are retrieved by request id" {
 }
 
 test "SesClient: command ack reader queues out-of-order request ids" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try compat.pipe();
+    defer compat.closeFd(pipe_fds[0]);
+    defer compat.closeFd(pipe_fds[1]);
 
     try wire.writeControlWithRequestId(pipe_fds[1], .ok, 20, &.{});
     try wire.writeControlWithRequestId(pipe_fds[1], .ok, 10, &.{});
 
-    var client = SesClient.init(std.testing.allocator, [_]u8{'s'} ** 32, "test", false, null, null);
+    var client = SesClient.init(std.testing.allocator, repeatUuid('s'), "test", false, null, null);
     defer client.deinit();
 
     try client.readCommandAckForRequest(pipe_fds[0], 10);
@@ -1933,18 +1930,18 @@ test "SesClient: command ack reader queues out-of-order request ids" {
 }
 
 test "SesClient: sync response reader queues and replays out-of-order direct payloads" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try compat.pipe();
+    defer compat.closeFd(pipe_fds[0]);
+    defer compat.closeFd(pipe_fds[1]);
 
     const first_body = wire.PaneFound{
-        .uuid = [_]u8{'a'} ** 32,
+        .uuid = repeatUuid('a'),
         .pid = 11,
         .pane_id = 1,
         .socket_path_len = 0,
     };
     const second_body = wire.PaneFound{
-        .uuid = [_]u8{'b'} ** 32,
+        .uuid = repeatUuid('b'),
         .pid = 22,
         .pane_id = 2,
         .socket_path_len = 0,
@@ -1953,7 +1950,7 @@ test "SesClient: sync response reader queues and replays out-of-order direct pay
     try wire.writeControlWithRequestId(pipe_fds[1], .pane_found, 20, std.mem.asBytes(&second_body));
     try wire.writeControlWithRequestId(pipe_fds[1], .pane_found, 10, std.mem.asBytes(&first_body));
 
-    var client = SesClient.init(std.testing.allocator, [_]u8{'s'} ** 32, "test", false, null, null);
+    var client = SesClient.init(std.testing.allocator, repeatUuid('s'), "test", false, null, null);
     defer client.deinit();
 
     var first = try client.readSyncResponseForRequest(pipe_fds[0], 10);
@@ -1973,12 +1970,12 @@ test "SesClient: sync response reader queues and replays out-of-order direct pay
 }
 
 test "SesClient: sync pane cwd reader replays queued payload-bearing response" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try compat.pipe();
+    defer compat.closeFd(pipe_fds[0]);
+    defer compat.closeFd(pipe_fds[1]);
 
-    const first_uuid = [_]u8{'a'} ** 32;
-    const second_uuid = [_]u8{'b'} ** 32;
+    const first_uuid = repeatUuid('a');
+    const second_uuid = repeatUuid('b');
     const first_cwd = "/tmp/first";
     const second_cwd = "/tmp/second";
     const first_body = wire.PaneCwd{
@@ -1993,7 +1990,7 @@ test "SesClient: sync pane cwd reader replays queued payload-bearing response" {
     try wire.writeControlWithTrailAndRequestId(pipe_fds[1], .get_pane_cwd, 20, std.mem.asBytes(&second_body), second_cwd);
     try wire.writeControlWithTrailAndRequestId(pipe_fds[1], .get_pane_cwd, 10, std.mem.asBytes(&first_body), first_cwd);
 
-    var client = SesClient.init(std.testing.allocator, [_]u8{'s'} ** 32, "test", false, null, null);
+    var client = SesClient.init(std.testing.allocator, repeatUuid('s'), "test", false, null, null);
     defer client.deinit();
 
     var first = try client.readExpectedPaneCwdResponse(pipe_fds[0], first_uuid, 10);
@@ -2010,18 +2007,16 @@ test "SesClient: sync pane cwd reader replays queued payload-bearing response" {
 }
 
 test "SesClient: replayable pushes are queued FIFO; non-replayable are skipped" {
-    var client = SesClient.init(std.testing.allocator, [_]u8{'s'} ** 32, "test", false, null, null);
+    var client = SesClient.init(std.testing.allocator, repeatUuid('s'), "test", false, null, null);
     defer client.deinit();
 
-    var fds: [2]posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expect(rc == 0);
-    defer posix.close(fds[0]);
-    defer posix.close(fds[1]);
+    const fds = try compat.socketPair(posix.AF.UNIX, posix.SOCK.STREAM, 0);
+    defer compat.closeFd(fds[0]);
+    defer compat.closeFd(fds[1]);
 
     // A replayable notify push: payload staged on the socket, header passed in.
     const payload1 = "hello";
-    _ = try posix.write(fds[1], payload1);
+    _ = try compat.writeFd(fds[1], payload1);
     client.queuePendingPush(fds[0], .{
         .msg_type = @intFromEnum(wire.MsgType.notify),
         .request_id = 7,
@@ -2029,7 +2024,7 @@ test "SesClient: replayable pushes are queued FIFO; non-replayable are skipped" 
     });
 
     const payload2 = "float!";
-    _ = try posix.write(fds[1], payload2);
+    _ = try compat.writeFd(fds[1], payload2);
     client.queuePendingPush(fds[0], .{
         .msg_type = @intFromEnum(wire.MsgType.float_request),
         .request_id = 8,
@@ -2037,7 +2032,7 @@ test "SesClient: replayable pushes are queued FIFO; non-replayable are skipped" 
     });
 
     // A non-replayable response type is consumed (skipped), never queued.
-    _ = try posix.write(fds[1], "xxxx");
+    _ = try compat.writeFd(fds[1], "xxxx");
     client.queuePendingPush(fds[0], .{
         .msg_type = @intFromEnum(wire.MsgType.pong),
         .request_id = 9,

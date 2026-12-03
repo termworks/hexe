@@ -1,5 +1,6 @@
 const std = @import("std");
 const core = @import("core");
+const compat = core.compat;
 const posix = std.posix;
 
 /// Transaction log for crash recovery during critical operations.
@@ -53,7 +54,7 @@ pub const TxLog = struct {
 
     pub fn deinit(self: *TxLog) void {
         if (self.log_fd) |fd| {
-            posix.close(fd);
+            compat.closeFd(fd);
         }
     }
 
@@ -61,12 +62,12 @@ pub const TxLog = struct {
     pub fn open(self: *TxLog) !void {
         if (self.log_fd != null) return; // Already open
 
-        const fd = try posix.open(
+        const fd = try compat.open(
             self.log_path,
             .{ .ACCMODE = .RDWR, .CREAT = true, .APPEND = true, .CLOEXEC = true },
             0o600,
         );
-        errdefer posix.close(fd);
+        errdefer compat.closeFd(fd);
 
         try self.ensureCompatibleFile(fd);
         self.log_fd = fd;
@@ -74,7 +75,7 @@ pub const TxLog = struct {
 
     fn ensureCompatibleFile(self: *TxLog, fd: posix.fd_t) !void {
         _ = self;
-        try posix.lseek_SET(fd, 0);
+        try lseekSet(fd, 0);
 
         var header: [FILE_HEADER.len]u8 = undefined;
         var off: usize = 0;
@@ -85,16 +86,16 @@ pub const TxLog = struct {
         }
 
         if (off == header.len and std.mem.eql(u8, header[0..], FILE_HEADER)) {
-            try posix.lseek_END(fd, 0);
+            try lseekEnd(fd, 0);
             return;
         }
 
         // Old dev builds wrote raw TxEntry records with no file magic/version.
         // They are intentionally not replayed into a newer daemon.
-        try posix.ftruncate(fd, 0);
-        try posix.lseek_SET(fd, 0);
+        try compat.ftruncate(fd, 0);
+        try lseekSet(fd, 0);
         try writeAll(fd, FILE_HEADER[0..]);
-        try posix.fsync(fd);
+        try fsyncFd(fd);
     }
 
     /// Write a transaction entry to the log (fsync for durability).
@@ -106,20 +107,20 @@ pub const TxLog = struct {
         var entry = std.mem.zeroes(TxEntry);
         entry = .{
             .tx_type = tx_type,
-            .timestamp = std.time.timestamp(),
+            .timestamp = compat.timestamp(),
             .session_id = session_id,
             .payload_len = @intCast(payload.len),
         };
 
         const fd = self.log_fd.?;
 
-        try posix.lseek_END(fd, 0);
+        try lseekEnd(fd, 0);
         const header_bytes = std.mem.asBytes(&entry);
         try writeAll(fd, header_bytes);
         try writeAll(fd, payload);
 
         // Ensure durability (critical for crash recovery)
-        try posix.fsync(fd);
+        try fsyncFd(fd);
 
         switch (tx_type) {
             .detach_start, .reattach_start => self.open_transactions +|= 1,
@@ -131,7 +132,7 @@ pub const TxLog = struct {
                 // MAX_REPLAY_BYTES and poisoning the next restart's replay.
                 if (self.open_transactions == 0) {
                     const size: u64 = blk: {
-                        const st = posix.fstat(fd) catch break :blk 0;
+                        const st = compat.fstat(fd) catch break :blk 0;
                         break :blk @intCast(st.size);
                     };
                     if (size > COMPACT_THRESHOLD_BYTES) {
@@ -174,7 +175,7 @@ pub const TxLog = struct {
         if (self.log_fd == null) try self.open();
 
         const fd = self.log_fd.?;
-        try posix.lseek_SET(fd, 0); // Rewind to start
+        try lseekSet(fd, 0); // Rewind to start
 
         var file_header: [FILE_HEADER.len]u8 = undefined;
         var file_header_off: usize = 0;
@@ -218,10 +219,10 @@ pub const TxLog = struct {
             // Validate the enum tag before it is ever switched on: a corrupt
             // byte here would otherwise be safety-checked illegal behavior
             // during recovery, crash-looping the daemon at startup.
-            const tx_type = std.meta.intToEnum(
+            const tx_type = std.enums.fromInt(
                 TxType,
                 header_bytes[@offsetOf(TxEntry, "tx_type")],
-            ) catch break; // Corrupt record: stop replay at the bad tail.
+            ) orelse break; // Corrupt record: stop replay at the bad tail.
 
             // Read payload with loop to handle partial reads
             var payload: []u8 = &.{};
@@ -264,25 +265,42 @@ pub const TxLog = struct {
     /// Truncate the log (after successful recovery or cleanup).
     pub fn truncate(self: *TxLog) !void {
         if (self.log_fd) |fd| {
-            posix.close(fd);
+            compat.closeFd(fd);
             self.log_fd = null;
         }
 
         // Reopen with TRUNC
-        const fd = try posix.open(
+        const fd = try compat.open(
             self.log_path,
             .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true, .CLOEXEC = true },
             0o600,
         );
         try writeAll(fd, FILE_HEADER[0..]);
-        posix.close(fd);
+        compat.closeFd(fd);
     }
 };
+
+fn lseekSet(fd: posix.fd_t, offset: i64) !void {
+    if (std.c.lseek(fd, @intCast(offset), posix.SEEK.SET) < 0) return error.Unexpected;
+}
+
+fn lseekEnd(fd: posix.fd_t, offset: i64) !void {
+    if (std.c.lseek(fd, @intCast(offset), posix.SEEK.END) < 0) return error.Unexpected;
+}
+
+fn fsyncFd(fd: posix.fd_t) !void {
+    while (true) {
+        const rc = std.c.fsync(fd);
+        if (rc == 0) return;
+        if (compat.errnoFromRet(rc) == .INTR) continue;
+        return error.InputOutput;
+    }
+}
 
 fn writeAll(fd: posix.fd_t, data: []const u8) !void {
     var off: usize = 0;
     while (off < data.len) {
-        const written = try posix.write(fd, data[off..]);
+        const written = try compat.writeFd(fd, data[off..]);
         if (written == 0) return error.WriteZero;
         off += written;
     }
@@ -374,14 +392,15 @@ test "txlog compacts a settled log instead of growing past the replay cap" {
     defer tmp.cleanup();
 
     var path_buf: [512]u8 = undefined;
-    const dir = try tmp.dir.realpath(".", &path_buf);
+    const dir_len = try tmp.dir.realPath(compat.io(), &path_buf);
+    const dir = path_buf[0..dir_len];
     const log_path = try std.fmt.allocPrint(testing.allocator, "{s}/tx", .{dir});
     defer testing.allocator.free(log_path);
 
     var log = TxLog{ .allocator = testing.allocator, .log_fd = null, .log_path = log_path };
-    defer if (log.log_fd) |fd| posix.close(fd);
+    defer if (log.log_fd) |fd| compat.closeFd(fd);
 
-    const sid = [_]u8{'s'} ** 16;
+    const sid: [16]u8 = @splat('s');
     // A payload big enough that a handful of settled transactions crosses the
     // compaction threshold. Before this, truncate() only ran at startup, so the
     // log grew without bound until a restart replayed a partial prefix and
@@ -398,7 +417,7 @@ test "txlog compacts a settled log instead of growing past the replay cap" {
 
     // Stat the PATH, not log_fd: truncate() deliberately leaves the fd null so
     // the next write reopens lazily.
-    const stat = try std.fs.cwd().statFile(log_path);
+    const stat = try std.Io.Dir.cwd().statFile(compat.io(), log_path, .{});
     // Settled after every commit, so the log should have been compacted rather
     // than accumulating ~4MB.
     try testing.expect(stat.size < TxLog.COMPACT_THRESHOLD_BYTES);
@@ -410,15 +429,16 @@ test "txlog does not compact while a transaction is still open" {
     defer tmp.cleanup();
 
     var path_buf: [512]u8 = undefined;
-    const dir = try tmp.dir.realpath(".", &path_buf);
+    const dir_len = try tmp.dir.realPath(compat.io(), &path_buf);
+    const dir = path_buf[0..dir_len];
     const log_path = try std.fmt.allocPrint(testing.allocator, "{s}/tx2", .{dir});
     defer testing.allocator.free(log_path);
 
     var log = TxLog{ .allocator = testing.allocator, .log_fd = null, .log_path = log_path };
-    defer if (log.log_fd) |fd| posix.close(fd);
+    defer if (log.log_fd) |fd| compat.closeFd(fd);
 
-    const sid_a = [_]u8{'a'} ** 16;
-    const sid_b = [_]u8{'b'} ** 16;
+    const sid_a: [16]u8 = @splat('a');
+    const sid_b: [16]u8 = @splat('b');
     const payload = try testing.allocator.alloc(u8, 256 * 1024);
     defer testing.allocator.free(payload);
     @memset(payload, 'q');

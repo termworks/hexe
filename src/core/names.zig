@@ -11,6 +11,7 @@
 //! dictionary is exhausted.
 
 const std = @import("std");
+const compat = @import("compat.zig");
 const logging = @import("logging.zig");
 
 /// How to walk the dictionary looking for a free entry.
@@ -93,7 +94,7 @@ pub fn fromCommand(allocator: std.mem.Allocator, cmd: []const u8) ?[][]const u8 
     }) catch "2.000s";
 
     const argv = [_][]const u8{ "timeout", timeout_arg, "/bin/sh", "-c", cmd };
-    const result = std.process.Child.run(.{ .allocator = allocator, .argv = &argv }) catch |err| {
+    const result = std.process.run(allocator, compat.io(), .{ .argv = &argv }) catch |err| {
         logging.warn("names", "dictionary command failed to start ({s}): {s}", .{ cmd, @errorName(err) });
         return null;
     };
@@ -101,7 +102,7 @@ pub fn fromCommand(allocator: std.mem.Allocator, cmd: []const u8) ?[][]const u8 
     defer allocator.free(result.stderr);
 
     const status: i32 = switch (result.term) {
-        .Exited => |code| @intCast(code),
+        .exited => |code| @intCast(code),
         else => 127,
     };
     if (status == 124) {
@@ -158,7 +159,7 @@ pub fn pick(
         .sequential => 0,
         .random => blk: {
             var b: [8]u8 = undefined;
-            std.crypto.random.bytes(&b);
+            compat.randomBytes(&b);
             break :blk @as(usize, @intCast(std.mem.readInt(u64, &b, .little) % entries.len));
         },
     };
@@ -197,7 +198,8 @@ test "entry ids are constrained to what a filename and a CLI argument allow" {
     try std.testing.expect(!validEntry(".hidden"));
     try std.testing.expect(!validEntry("has space"));
     try std.testing.expect(!validEntry("has/slash")); // would escape the socket dir
-    try std.testing.expect(!validEntry("a" ** (MAX_ENTRY_LEN + 1)));
+    const too_long: [MAX_ENTRY_LEN + 1]u8 = @splat('a');
+    try std.testing.expect(!validEntry(&too_long));
 }
 
 const TakenSet = struct {

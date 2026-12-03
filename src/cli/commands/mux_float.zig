@@ -69,7 +69,7 @@ pub fn runMuxFloat(
     defer env_list.deinit(allocator);
 
     if (pass_env) {
-        var env_map = std.process.getEnvMap(allocator) catch std.process.EnvMap.init(allocator);
+        var env_map = core.compat.getEnvMap(allocator) catch std.process.Environ.Map.init(allocator);
         defer env_map.deinit();
         var it = env_map.iterator();
         while (it.next()) |entry| {
@@ -135,15 +135,15 @@ pub fn runMuxFloat(
     // stable, so fall back to it — SES maps it to the session that currently
     // owns the pane. Without this the request is untargeted and, with more than
     // one session open, the float surfaced in the wrong one.
-    var source_session_id: [32]u8 = .{0} ** 32;
-    if (std.posix.getenv("HEXE_SESSION")) |sid| {
+    var source_session_id: [32]u8 = @splat(0);
+    if (core.compat.getenv("HEXE_SESSION")) |sid| {
         if (sid.len == 32) {
             @memcpy(&source_session_id, sid);
         }
     }
-    const zero_id: [32]u8 = .{0} ** 32;
+    const zero_id: [32]u8 = @splat(0);
     if (std.mem.eql(u8, &source_session_id, &zero_id)) {
-        if (std.posix.getenv("HEXE_PANE_UUID")) |pane_uuid| {
+        if (core.compat.getenv("HEXE_PANE_UUID")) |pane_uuid| {
             if (pane_uuid.len == 32) {
                 @memcpy(&source_session_id, pane_uuid);
             }
@@ -155,9 +155,9 @@ pub fn runMuxFloat(
     // environment rather than asked for, because the caller cannot know its own
     // uuid any other way, and naming someone else's float would let one agent
     // hang panes off another's.
-    var parent_pane: [32]u8 = .{0} ** 32;
+    var parent_pane: [32]u8 = @splat(0);
     if (sub) {
-        const own = std.posix.getenv("HEXE_PANE_UUID") orelse {
+        const own = core.compat.getenv("HEXE_PANE_UUID") orelse {
             cli_ui.printErr("--sub needs a parent, and this is not running inside a hexe pane", .{});
             std.process.exit(1);
         };
@@ -194,9 +194,9 @@ pub fn runMuxFloat(
     };
 
     // Build trailing data: cmd + title + cwd + result_path + exit_key + isolation_profile + env entries (each: u16 len + bytes).
-    var trail: std.ArrayList(u8) = .empty;
-    defer trail.deinit(allocator);
-    var tw = trail.writer(allocator);
+    var trail: std.Io.Writer.Allocating = .init(allocator);
+    defer trail.deinit();
+    const tw = &trail.writer;
     try tw.writeAll(command);
     try tw.writeAll(title);
     try tw.writeAll(cwd);
@@ -210,7 +210,7 @@ pub fn runMuxFloat(
     }
 
     // Send the float_request message.
-    wire.writeControlWithTrail(fd, .float_request, std.mem.asBytes(&req), trail.items) catch |err| {
+    wire.writeControlWithTrail(fd, .float_request, std.mem.asBytes(&req), trail.written()) catch |err| {
         cli_ui.printErr("failed to send float request: {s}", .{@errorName(err)});
         std.process.exit(1);
     };
@@ -246,10 +246,10 @@ pub fn runMuxFloat(
                 };
                 // Only output if not cancelled via exit key (130 = exit key pressed)
                 if (output.len > 0 and exit_code != 130) {
-                    _ = posix.write(posix.STDOUT_FILENO, output) catch |err| {
+                    _ = core.compat.writeFd(posix.STDOUT_FILENO, output) catch |err| {
                         core.logging.logError("mux_float", "failed to write float output", err);
                     };
-                    _ = posix.write(posix.STDOUT_FILENO, "\n") catch |err| {
+                    _ = core.compat.writeFd(posix.STDOUT_FILENO, "\n") catch |err| {
                         core.logging.logError("mux_float", "failed to write float output newline", err);
                     };
                 }
@@ -285,8 +285,11 @@ pub fn runMuxFloat(
                 cli_ui.printErr("reading float uuid failed", .{});
                 std.process.exit(1);
             };
-            var out = std.fs.File.stdout().deprecatedWriter();
+            var out_buf: [128]u8 = undefined;
+            var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+            const out = &out_w.interface;
             out.print("{s}\n", .{created.uuid[0..]}) catch {};
+            out.flush() catch {};
             return;
         },
         else => {

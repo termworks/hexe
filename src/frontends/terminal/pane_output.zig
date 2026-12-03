@@ -19,7 +19,6 @@ fn processVtOutput(self: *Pane, data: []const u8) void {
     }
 
     handleCsiQueries(self, data);
-    handleDcsQueries(self, data);
 
     if (containsClearSeq(self.esc_tail[0..self.esc_tail_len], data)) {
         self.did_clear = true;
@@ -42,32 +41,35 @@ fn feedVtOutput(self: *Pane, data: []const u8) void {
 }
 
 fn feedVtSegments(self: *Pane, data: []const u8) void {
-    var offset: usize = 0;
-    while (offset < data.len) {
-        const remaining = data[offset..];
-        const segment_len = nextResponseBoundary(self, remaining) orelse remaining.len;
-        const segment = remaining[0..segment_len];
-        self.vt.feed(segment) catch |err| {
-            core.logging.logError("terminal", "pane VT feed failed", err);
-            return;
-        };
-        processVtOutput(self, segment);
-        sendImageResponses(self);
-        offset += segment_len;
-    }
+    if (data.len == 0) return;
+    self.vt.feed(data) catch |err| {
+        core.logging.logError("terminal", "pane VT feed failed", err);
+        return;
+    };
+    processVtOutput(self, data);
+    sendPtyResponses(self);
 }
 
-/// Post back whatever the Kitty graphics protocol owes the program.
-///
-/// Answering matters more than it looks: `a=q` is how an image tool decides
-/// whether to send an image at all. Silence reads as "no support", and every
-/// such tool then downgrades itself -- so a pane that could show a picture
-/// showed half blocks instead.
-fn sendImageResponses(self: *Pane) void {
-    const replies = self.vt.takeImageResponses();
-    if (replies.len == 0) return;
-    defer self.vt.allocator.free(replies);
-    writeResponse(self, replies, "failed to answer a Kitty graphics query");
+/// Drain PTY responses (DECRQM, DSR, DECRQSS, XTGETTCAP, XTVERSION, XTWINOPS,
+/// Kitty keyboard/graphics) and OSC 5522 clipboard writes produced by Ghostty's
+/// TerminalStream. Suppresses writes back to the PTY during backlog replay.
+fn sendPtyResponses(self: *Pane) void {
+    const replies = self.vt.takePtyResponses();
+    if (replies.len > 0) {
+        defer self.vt.allocator.free(replies);
+        if (!self.backlog_replaying) {
+            writeResponse(self, replies, "failed to write Ghostty VT response to pane");
+        }
+    }
+    const clip = self.vt.takeClipboardWrites();
+    if (clip.len > 0) {
+        defer self.vt.allocator.free(clip);
+        if (!self.backlog_replaying) {
+            core.compat.stdoutWriteAll(clip) catch |err| {
+                core.logging.logError("terminal", "failed to forward clipboard write to host terminal", err);
+            };
+        }
+    }
 }
 
 /// Split `data` into OSC sequences and everything else, feeding the rest to the
@@ -81,7 +83,7 @@ fn sendImageResponses(self: *Pane) void {
 /// UTF-8 stream, which is why the VT parser does not honour them either.
 pub fn feedOutput(self: *Pane, data: []const u8) void {
     if (data.len > 0 and !self.backlog_replaying) {
-        self.last_output_ms = std.time.milliTimestamp();
+        self.last_output_ms = core.compat.milliTimestamp();
     }
     const ESC: u8 = 0x1b;
 
@@ -126,43 +128,9 @@ pub fn feedOutput(self: *Pane, data: []const u8) void {
     }
 }
 
-pub fn nextResponseBoundary(self: *const Pane, data: []const u8) ?usize {
-    var csi_state = self.csi_query_state;
-    var dcs_state = self.dcs_query_state;
-
-    for (data, 0..) |byte, index| {
-        switch (csi_state) {
-            .idle => if (byte == 0x1b) {
-                csi_state = .esc;
-            },
-            .esc => csi_state = if (byte == '[') .csi else .idle,
-            .csi => if (byte >= 0x40 and byte <= 0x7e) {
-                csi_state = .idle;
-                if (std.mem.indexOfScalar(u8, "cnpqu", byte) != null) return index + 1;
-            },
-        }
-
-        switch (dcs_state) {
-            .idle => if (byte == 0x1b) {
-                dcs_state = .esc;
-            },
-            .esc => dcs_state = if (byte == 'P') .dcs else .idle,
-            .dcs => if (byte == 0x1b) {
-                dcs_state = .dcs_esc;
-            },
-            .dcs_esc => {
-                if (byte == '\\') return index + 1;
-                dcs_state = .dcs;
-            },
-        }
-    }
-    return null;
-}
-
 fn canSkipControlScanners(self: *const Pane, data: []const u8) bool {
     if (data.len == 0) return true;
     if (self.csi_query_state != .idle) return false;
-    if (self.dcs_query_state != .idle) return false;
     if (self.osc_in_progress or self.osc_pending_esc or self.osc_prev_esc) return false;
     if (std.mem.indexOfScalar(u8, self.esc_tail[0..self.esc_tail_len], 0x1b) != null) return false;
 
@@ -213,16 +181,26 @@ fn scanCsi(scanner: anytype, data: []const u8, context: anytype, comptime on_fin
     }
 }
 
+/// Handle only the two CSI queries Ghostty's TerminalStream intentionally
+/// leaves to the embedder: hexe's prompt anchor (`CSI ? 1440 n`) and host
+/// device-attribute passthrough (`CSI c` / `CSI 0 c` / `CSI > c`).
 fn handleCsiQueryFinal(self: *Pane, final: u8, params: []const u8) void {
-    var reply_buf: [128]u8 = undefined;
-    switch (pane_respond.csiDisposition(&self.vt, final, params, &reply_buf)) {
-        .ignore => return,
-        .reply => |reply| {
-            writeResponse(self, reply, "local CSI response write failed");
-            return;
-        },
-        .forward_to_host => {},
+    if (final == 'n' and std.mem.eql(u8, params, "?1440")) {
+        var reply_buf: [128]u8 = undefined;
+        switch (pane_respond.csiDisposition(&self.vt, final, params, &reply_buf)) {
+            .reply => |reply| {
+                if (!self.backlog_replaying) {
+                    writeResponse(self, reply, "local CSI response write failed");
+                }
+            },
+            else => {},
+        }
+        return;
     }
+
+    if (final != 'c') return;
+    if (!(params.len == 0 or std.mem.eql(u8, params, "0") or params[0] == '>')) return;
+    if (self.backlog_replaying) return;
 
     var seq_buf: [80]u8 = undefined;
     var n: usize = 0;
@@ -238,95 +216,9 @@ fn handleCsiQueryFinal(self: *Pane, final: u8, params: []const u8) void {
     n += 1;
 
     self.csi_expected_responses +|= 1;
-    const stdout = std.fs.File.stdout();
-    stdout.writeAll(seq_buf[0..n]) catch |err| {
+    core.compat.stdoutWriteAll(seq_buf[0..n]) catch |err| {
         core.logging.logError("terminal", "forward CSI query to terminal stdout", err);
     };
-}
-
-fn handleDcsQueries(self: *Pane, data: []const u8) void {
-    const ESC: u8 = 0x1b;
-
-    for (data) |b| {
-        switch (self.dcs_query_state) {
-            .idle => {
-                if (b == ESC) self.dcs_query_state = .esc;
-            },
-            .esc => {
-                if (b == 'P') {
-                    self.dcs_query_state = .dcs;
-                    self.dcs_query_len = 0;
-                } else {
-                    self.dcs_query_state = .idle;
-                }
-            },
-            .dcs => {
-                if (b == ESC) {
-                    self.dcs_query_state = .dcs_esc;
-                } else if (self.dcs_query_len < self.dcs_query_buf.len) {
-                    self.dcs_query_buf[self.dcs_query_len] = b;
-                    self.dcs_query_len += 1;
-                } else {
-                    self.dcs_query_state = .idle;
-                    self.dcs_query_len = 0;
-                }
-            },
-            .dcs_esc => {
-                if (b == '\\') {
-                    handleDcsQuery(self, self.dcs_query_buf[0..self.dcs_query_len]);
-                    self.dcs_query_state = .idle;
-                    self.dcs_query_len = 0;
-                } else if (self.dcs_query_len + 2 <= self.dcs_query_buf.len) {
-                    self.dcs_query_buf[self.dcs_query_len] = ESC;
-                    self.dcs_query_len += 1;
-                    self.dcs_query_buf[self.dcs_query_len] = b;
-                    self.dcs_query_len += 1;
-                    self.dcs_query_state = .dcs;
-                } else {
-                    self.dcs_query_state = .idle;
-                    self.dcs_query_len = 0;
-                }
-            },
-        }
-    }
-}
-
-fn handleDcsQuery(self: *Pane, payload: []const u8) void {
-    // DECRQSS: DCS $ q <request> ST
-    if (!std.mem.startsWith(u8, payload, "$q")) return;
-    const req = std.mem.trim(u8, payload[2..], " ");
-
-    // SGR request
-    if (std.mem.eql(u8, req, "m")) {
-        writeResponse(self, "\x1bP1$r 0m\x1b\\", "DCS SGR response write failed");
-        return;
-    }
-
-    // DECSCUSR request (SP q)
-    if (std.mem.eql(u8, req, "q")) {
-        const style = self.vt.getCursorStyle();
-        var buf: [64]u8 = undefined;
-        const resp = std.fmt.bufPrint(&buf, "\x1bP1$r q{d}\x1b\\", .{style}) catch |err| {
-            core.logging.logError("terminal", "DCS cursor-style response format failed", err);
-            return;
-        };
-        writeResponse(self, resp, "DCS cursor-style response write failed");
-        return;
-    }
-
-    // DECSTBM request
-    if (std.mem.eql(u8, req, "r")) {
-        var buf: [64]u8 = undefined;
-        const resp = std.fmt.bufPrint(&buf, "\x1bP1$r 1;{d}r\x1b\\", .{self.height}) catch |err| {
-            core.logging.logError("terminal", "DCS margin response format failed", err);
-            return;
-        };
-        writeResponse(self, resp, "DCS margin response write failed");
-        return;
-    }
-
-    // Invalid/unavailable request
-    writeResponse(self, "\x1bP0$r\x1b\\", "DCS unavailable response write failed");
 }
 
 fn beginOsc(self: *Pane, c1: bool) void {
@@ -430,6 +322,10 @@ fn finishOsc(self: *Pane) void {
         consumeStatusOsc(self, self.osc_buf.items);
         return;
     }
+    if (code == 7501) {
+        consumeProgramStatusOsc(self, self.osc_buf.items);
+        return;
+    }
     if (isConsumedOscCode(code)) {
         consumeOsc(self, self.osc_buf.items);
         return;
@@ -448,8 +344,7 @@ fn finishOsc(self: *Pane) void {
         self.osc_expected_responses +|= 1;
     }
     if (hostColorInvalidation(self.osc_buf.items, code)) |invalidation| self.host_color_invalidation.merge(invalidation);
-    const stdout = std.fs.File.stdout();
-    stdout.writeAll(self.osc_buf.items) catch |err| {
+    core.compat.stdoutWriteAll(self.osc_buf.items) catch |err| {
         core.logging.logError("terminal", "forward OSC sequence to terminal stdout", err);
     };
 }
@@ -509,11 +404,65 @@ fn consumeStretchOsc(self: *Pane, seq: []const u8) void {
 /// OSC 1333 — per-pane lifecycle status (`idle`, `working`, `blocked`, `done`).
 fn consumeStatusOsc(self: *Pane, seq: []const u8) void {
     const params = oscParams(seq) orelse return;
-    switch (self.status_state.applyOsc(params, self.focused, std.time.milliTimestamp())) {
+    switch (self.status_state.applyOsc(params, self.focused, core.compat.milliTimestamp())) {
         .ignore => {},
         .have => writeResponse(self, "\x1b]1333;have;1\x1b\\", "OSC 1333 capability response write failed"),
         .changed => {
             self.status_changed = true;
+        },
+    }
+}
+
+/// OSC 7501 — Program Status Protocol (parsed via libghostty-vt).
+fn consumeProgramStatusOsc(self: *Pane, seq: []const u8) void {
+    const start: usize = if (std.mem.startsWith(u8, seq, "\x1b]")) 2 else if (seq.len > 0 and seq[0] == 0x9d) 1 else return;
+    var end = seq.len;
+    var term_byte: ?u8 = null;
+    if (end > start and seq[end - 1] == 0x07) {
+        end -= 1;
+        term_byte = 0x07;
+    } else if (end > start and seq[end - 1] == 0x9c) {
+        end -= 1;
+        term_byte = 0x1b;
+    } else if (end >= start + 2 and seq[end - 2] == 0x1b and seq[end - 1] == '\\') {
+        end -= 2;
+        term_byte = 0x1b;
+    } else return;
+
+    var parser = core.vt.ghostty.osc.Parser.init(self.allocator);
+    defer parser.deinit();
+    parser.nextSlice(seq[start..end]);
+    const cmd = parser.end(term_byte) orelse return;
+    const ps = switch (cmd.*) {
+        .program_status => |v| v,
+        else => return,
+    };
+
+    switch (ps) {
+        .query => |term| {
+            const reply = switch (term) {
+                .bel => "\x1b]7501;" ++ core.vt.ghostty.osc.program_status.query_reply ++ "\x07",
+                .st => "\x1b]7501;" ++ core.vt.ghostty.osc.program_status.query_reply ++ "\x1b\\",
+            };
+            writeResponse(self, reply, "OSC 7501 capability response write failed");
+        },
+        .report => |rep| {
+            const now_ms = core.compat.milliTimestamp();
+            if (rep.state == .clear) {
+                if (self.status_state.clear(now_ms)) self.status_changed = true;
+                return;
+            }
+            const next: core.pane_status.Status = switch (rep.state) {
+                .idle => .idle,
+                .working => .working,
+                .done => .done,
+                .blocked, .@"error" => .blocked,
+                .clear => unreachable,
+            };
+            const note = rep.readOption(.msg) orelse rep.readOption(.title);
+            if (self.status_state.set(next, note, self.focused, now_ms)) {
+                self.status_changed = true;
+            }
         },
     }
 }
@@ -541,7 +490,7 @@ fn oscParams(seq: []const u8) ?[]const u8 {
 }
 
 fn consumeOsc(self: *Pane, seq: []const u8) void {
-    switch (self.osc_consumer.consume(seq, std.time.milliTimestamp())) {
+    switch (self.osc_consumer.consume(seq, core.compat.milliTimestamp())) {
         .ignore => {},
         .notification => |notification| {
             if (self.osc_notifications.items.len >= 16) return;
@@ -778,11 +727,9 @@ fn readTestExact(fd: std.posix.fd_t, buffer: []u8) !void {
 }
 
 test "Kitty replies return to the pane across every query split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -809,11 +756,9 @@ test "Kitty replies return to the pane across every query split" {
 }
 
 test "DECRQM replies return to the pane across every query split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -837,11 +782,9 @@ test "DECRQM replies return to the pane across every query split" {
 }
 
 test "DSR replies use pane-local coordinates across every query split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 31, 12, 80, 24, 7, fds[0], @splat('0'));
@@ -863,15 +806,45 @@ test "DSR replies use pane-local coordinates across every query split" {
     pane.feedPodOutput("\x1b[24;80H");
     pane.feedPodOutput("\x1b[?6n");
     const decxcpr = try readTestFrame(fds[1], &frame_buf);
-    try std.testing.expectEqualStrings("\x1b[?24;80R", decxcpr.payload[16..]);
+    try std.testing.expectEqualStrings("\x1b[?24;80;1R", decxcpr.payload[16..]);
+}
+
+test "DECRQSS reports real SGR/margins and XTGETTCAP answers TN" {
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
+
+    var pane: Pane = undefined;
+    try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
+    defer pane.deinit();
+
+    var frame_buf: [256]u8 = undefined;
+    _ = try readTestFrame(fds[1], &frame_buf);
+
+    // Real SGR DECRQSS reflects active attributes rather than hardcoded 0m.
+    pane.feedPodOutput("\x1b[1;3m\x1bP$qm\x1b\\");
+    const sgr_frame = try readTestFrame(fds[1], &frame_buf);
+    try std.testing.expectEqualStrings("\x1bP1$r0;1;3m\x1b\\", sgr_frame.payload[16..]);
+
+    // Real DECSTBM reflects the configured scroll region.
+    pane.feedPodOutput("\x1b[3;18r\x1bP$qr\x1b\\");
+    const margin_frame = try readTestFrame(fds[1], &frame_buf);
+    try std.testing.expectEqualStrings("\x1bP1$r3;18r\x1b\\", margin_frame.payload[16..]);
+
+    // XTGETTCAP query for TN (544E) returns hex-encoded "xterm-256color".
+    pane.feedPodOutput("\x1bP+q544E\x1b\\");
+    const tcap_frame = try readTestFrame(fds[1], &frame_buf);
+    try std.testing.expectEqualStrings(
+        "\x1bP1+r" ++ std.fmt.bytesToHex("TN", .upper) ++ "=" ++
+            std.fmt.bytesToHex("xterm-256color", .upper) ++ "\x1b\\",
+        tcap_frame.payload[16..],
+    );
 }
 
 test "local replies preserve byte ordering within one output frame" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -898,11 +871,9 @@ test "local replies preserve byte ordering within one output frame" {
 }
 
 test "XTVERSION replies return to the pane across every query split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -925,11 +896,9 @@ test "XTVERSION replies return to the pane across every query split" {
 }
 
 test "consumed OSC notifications and progress survive every split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -957,11 +926,9 @@ test "consumed OSC notifications and progress survive every split" {
 }
 
 test "OSC 99 capability replies return to the pane across every split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -980,11 +947,9 @@ test "OSC 99 capability replies return to the pane across every split" {
 }
 
 test "OSC 1331 scopes survive every split and both terminators" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -998,18 +963,16 @@ test "OSC 1331 scopes survive every split and both terminators" {
         pane.feedPodOutput(sequence[0..split]);
         pane.feedPodOutput(sequence[split..]);
         try std.testing.expectEqual(@as(u8, 30), pane.vt.cursorBlendPercent());
-        try std.testing.expectEqual(@as(u8, 30), pane.vt.terminal.screens.active.cursor.style.fg_mix_percent);
+        try std.testing.expectEqual(@as(u8, 30), pane.vt.terminal.screens.active.cursor.style.fgMixPercent());
         pane.feedPodOutput("\x1b]1331;end\x07");
         try std.testing.expectEqual(@as(u8, 100), pane.vt.cursorBlendPercent());
     }
 }
 
 test "OSC 1331 ask replies exactly once" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -1030,11 +993,9 @@ test "OSC 1331 ask replies exactly once" {
 }
 
 test "OSC 1331 refresh is queued across every split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
@@ -1053,11 +1014,9 @@ test "OSC 1331 refresh is queued across every split" {
 }
 
 test "OSC 1333 pane status updates and capability replies survive every split" {
-    var fds: [2]std.posix.fd_t = undefined;
-    const rc = std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds);
-    try std.testing.expectEqual(@as(usize, 0), rc);
-    defer std.posix.close(fds[0]);
-    defer std.posix.close(fds[1]);
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
 
     var pane: Pane = undefined;
     try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));

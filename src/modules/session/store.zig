@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
+const compat = core.compat;
 const ses = @import("main.zig");
 const session_model = core.session_model;
 
@@ -172,7 +173,7 @@ pub const Pane = struct {
 
         self.state = new_state;
         if (new_state == .orphaned and old_state != .orphaned) {
-            self.orphaned_at = std.time.timestamp();
+            self.orphaned_at = compat.timestamp();
         }
 
         return true;
@@ -182,7 +183,7 @@ pub const Pane = struct {
         // Closed here rather than beside the pod descriptors: SES is the only
         // owner of this one, so every path that drops a pane drops it too.
         if (self.env_fd) |fd| {
-            posix.close(fd);
+            compat.closeFd(fd);
             self.env_fd = null;
         }
         if (self.name) |n| self.allocator.free(n);
@@ -209,7 +210,7 @@ pub const Pane = struct {
             core.logging.logError("ses", "failed to format pane cwd path", err);
             return null;
         };
-        const link = posix.readlink(path, &proc_cwd_buf) catch |err| {
+        const link = compat.readlinkPath(path, &proc_cwd_buf) catch |err| {
             if (err != error.FileNotFound) {
                 core.logging.logError("ses", "failed to read pane cwd link", err);
             }
@@ -281,11 +282,24 @@ pub const Pane = struct {
     /// whenever it likes. That is the whole point — a shell blocked in
     /// `waitpid` cannot answer a question, and opening a float during a build
     /// is exactly when this gets asked.
+    fn preadFd(fd: posix.fd_t, buf: []u8, offset: u64) !usize {
+        while (true) {
+            const rc = std.c.pread(fd, buf.ptr, buf.len, @intCast(offset));
+            if (rc >= 0) return @intCast(rc);
+            switch (compat.errnoFromRet(rc)) {
+                .INTR => continue,
+                .AGAIN => return error.WouldBlock,
+                .IO => return error.InputOutput,
+                else => return error.Unexpected,
+            }
+        }
+    }
+
     fn getPublishedEnviron(self: *const Pane, allocator: std.mem.Allocator) ?[]const []const u8 {
         const fd = self.env_fd orelse return null;
 
         const size = blk: {
-            const st = posix.fstat(fd) catch |err| {
+            const st = compat.fstat(fd) catch |err| {
                 core.logging.logError("ses", "failed to stat pane env descriptor", err);
                 return null;
             };
@@ -299,7 +313,7 @@ pub const Pane = struct {
 
         var off: usize = 0;
         while (off < data.len) {
-            const n = posix.pread(fd, data[off..], off) catch |err| {
+            const n = preadFd(fd, data[off..], off) catch |err| {
                 core.logging.logError("ses", "failed to read pane environment", err);
                 return null;
             };
@@ -324,17 +338,11 @@ pub const Pane = struct {
             core.logging.logError("ses", "failed to format process environ path", err);
             return null;
         };
-        const file = std.fs.openFileAbsolute(path, .{}) catch |err| {
-            if (err != error.FileNotFound) {
-                core.logging.logError("ses", "failed to open process environ", err);
-            }
-            return null;
-        };
-        defer file.close();
-
         const max_size: usize = 128 * 1024;
-        const data = file.readToEndAlloc(allocator, max_size) catch |err| {
-            core.logging.logError("ses", "failed to read process environ", err);
+        const data = compat.readFileAlloc(allocator, path, max_size) catch |err| {
+            if (err != error.FileNotFound) {
+                core.logging.logError("ses", "failed to read process environ", err);
+            }
             return null;
         };
         defer allocator.free(data);
@@ -351,15 +359,15 @@ pub const Pane = struct {
             core.logging.logError("ses", "failed to format process comm path", err);
             return null;
         };
-        const file = std.fs.openFileAbsolute(path, .{}) catch |err| {
+        const file = compat.openFile(path, .{}) catch |err| {
             if (err != error.FileNotFound) {
                 core.logging.logError("ses", "failed to open process comm", err);
             }
             return null;
         };
-        defer file.close();
+        defer file.close(compat.io());
 
-        const len = file.read(&proc_comm_buf) catch |err| {
+        const len = compat.fileRead(file, &proc_comm_buf) catch |err| {
             core.logging.logError("ses", "failed to read process comm", err);
             return null;
         };
@@ -381,15 +389,15 @@ pub const Pane = struct {
             core.logging.logError("ses", "failed to format process stat path", err);
             return null;
         };
-        const file = std.fs.openFileAbsolute(path, .{}) catch |err| {
+        const file = compat.openFile(path, .{}) catch |err| {
             if (err != error.FileNotFound) {
                 core.logging.logError("ses", "failed to open process stat", err);
             }
             return null;
         };
-        defer file.close();
+        defer file.close(compat.io());
 
-        const len = file.read(&proc_stat_buf) catch |err| {
+        const len = compat.fileRead(file, &proc_stat_buf) catch |err| {
             core.logging.logError("ses", "failed to read process stat", err);
             return null;
         };
@@ -431,7 +439,7 @@ pub const Pane = struct {
             core.logging.logError("ses", "failed to format process tty path", err);
             return null;
         };
-        const link = posix.readlink(path, &proc_tty_buf) catch |err| {
+        const link = compat.readlinkPath(path, &proc_tty_buf) catch |err| {
             if (err != error.FileNotFound) {
                 core.logging.logError("ses", "failed to read process tty link", err);
             }
@@ -583,7 +591,7 @@ fn closeUniqueFd(fd: posix.fd_t, closed: *[3]posix.fd_t, closed_count: *usize) v
     for (closed[0..closed_count.*]) |existing| {
         if (existing == fd) return;
     }
-    posix.close(fd);
+    compat.closeFd(fd);
     closed[closed_count.*] = fd;
     closed_count.* += 1;
 }
@@ -730,8 +738,8 @@ pub const SessionStore = struct {
         var pane_iter = self.panes.valueIterator();
         while (pane_iter.next()) |pane| {
             var p = pane;
-            if (p.pod_vt_fd) |fd| posix.close(fd);
-            if (p.pod_ctl_fd) |fd| posix.close(fd);
+            if (p.pod_vt_fd) |fd| compat.closeFd(fd);
+            if (p.pod_ctl_fd) |fd| compat.closeFd(fd);
             p.deinit();
         }
         self.panes.deinit();

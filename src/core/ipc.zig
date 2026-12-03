@@ -1,15 +1,16 @@
 const std = @import("std");
 const posix = std.posix;
 const linux = std.os.linux;
+const compat = @import("compat.zig");
 
 const log = std.log.scoped(.ipc);
 
 fn setCloexec(fd: posix.fd_t) void {
-    const flags = posix.fcntl(fd, posix.F.GETFD, 0) catch |err| {
+    const flags = compat.fcntl(fd, posix.F.GETFD, 0) catch |err| {
         log.warn("failed to read fd flags for fd={d}: {}", .{ fd, err });
         return;
     };
-    _ = posix.fcntl(fd, posix.F.SETFD, flags | 1) catch |err| {
+    _ = compat.fcntl(fd, posix.F.SETFD, flags | 1) catch |err| {
         log.warn("failed to set cloexec for fd={d}: {}", .{ fd, err });
     };
 }
@@ -21,16 +22,16 @@ pub const O_NONBLOCK: usize = 0o4000;
 /// Set a file descriptor non-blocking. Canonical helper; callers that prefer
 /// log-and-continue wrap it with `catch`.
 pub fn setNonBlocking(fd: posix.fd_t) !void {
-    const flags = try posix.fcntl(fd, posix.F.GETFL, 0);
-    _ = try posix.fcntl(fd, posix.F.SETFL, flags | O_NONBLOCK);
+    const flags = try compat.fcntl(fd, posix.F.GETFL, 0);
+    _ = try compat.fcntl(fd, posix.F.SETFL, flags | O_NONBLOCK);
 }
 
 /// Clear O_NONBLOCK. `connect()` must hand back a blocking fd — that is what
 /// every caller has always got, and the ones that want otherwise call
 /// setNonBlocking themselves right after.
 pub fn setBlocking(fd: posix.fd_t) !void {
-    const flags = try posix.fcntl(fd, posix.F.GETFL, 0);
-    _ = try posix.fcntl(fd, posix.F.SETFL, flags & ~O_NONBLOCK);
+    const flags = try compat.fcntl(fd, posix.F.GETFL, 0);
+    _ = try compat.fcntl(fd, posix.F.SETFL, flags & ~O_NONBLOCK);
 }
 
 /// How long a connect() may take before we give up.
@@ -67,7 +68,7 @@ pub fn getPeerCredentials(fd: posix.fd_t) ?PeerCredentials {
 /// Set HEXE_ALLOW_CROSS_UID=1 in the environment to allow cross-UID access
 /// (intended for test setups that legitimately need it).
 pub fn verifyPeerUid(fd: posix.fd_t) bool {
-    if (std.posix.getenv("HEXE_ALLOW_CROSS_UID")) |v| {
+    if (compat.getenv("HEXE_ALLOW_CROSS_UID")) |v| {
         if (std.mem.eql(u8, v, "1")) return true;
     }
     const cred = getPeerCredentials(fd) orelse return false;
@@ -85,17 +86,11 @@ pub const Server = struct {
     allocator: std.mem.Allocator,
 
     fn accessSocketPath(path: []const u8) !void {
-        if (std.fs.path.isAbsolute(path)) {
-            return std.fs.accessAbsolute(path, .{});
-        }
-        return std.fs.cwd().access(path, .{});
+        return compat.accessPath(path, .{});
     }
 
     fn deleteSocketPath(path: []const u8) !void {
-        if (std.fs.path.isAbsolute(path)) {
-            return std.fs.deleteFileAbsolute(path);
-        }
-        return std.fs.cwd().deleteFile(path);
+        return compat.deleteFile(path);
     }
 
     fn makeSocketParentPath(path: []const u8) !void {
@@ -113,14 +108,14 @@ pub const Server = struct {
         // Check if socket file exists and if something is listening
         if (accessSocketPath(path)) |_| {
             // Socket file exists - try to connect to see if something is listening
-            const test_fd = posix.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0) catch {
+            const test_fd = compat.socketFd(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0) catch {
                 // Can't create socket, just try to delete the file
                 deleteSocketPath(path) catch |err| {
                     if (err != error.FileNotFound) log.warn("failed to remove stale socket '{s}': {}", .{ path, err });
                 };
                 return initSocket(allocator, path);
             };
-            defer posix.close(test_fd);
+            defer compat.closeFd(test_fd);
 
             var addr: posix.sockaddr.un = .{
                 .family = posix.AF.UNIX,
@@ -130,7 +125,7 @@ pub const Server = struct {
             const path_len = @min(path.len, addr.path.len - 1);
             @memcpy(addr.path[0..path_len], path[0..path_len]);
 
-            if (posix.connect(test_fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un))) |_| {
+            if (compat.connectFd(test_fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un))) |_| {
                 // Connect succeeded - something is actually listening
                 return error.AddressInUse;
             } else |_| {
@@ -148,8 +143,8 @@ pub const Server = struct {
 
     fn initSocket(allocator: std.mem.Allocator, path: []const u8) !Server {
         // Create socket
-        const fd = try posix.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0);
-        errdefer posix.close(fd);
+        const fd = try compat.socketFd(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0);
+        errdefer compat.closeFd(fd);
         setCloexec(fd);
 
         // Ensure parent directory exists
@@ -169,10 +164,10 @@ pub const Server = struct {
         const path_len = @min(path.len, addr.path.len - 1);
         @memcpy(addr.path[0..path_len], path[0..path_len]);
 
-        try posix.bind(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un));
+        try compat.bindFd(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un));
 
         // Listen for connections
-        try posix.listen(fd, 16);
+        try compat.listenFd(fd, 16);
 
         // Store path for cleanup
         const owned_path = try allocator.dupe(u8, path);
@@ -185,7 +180,7 @@ pub const Server = struct {
     }
 
     pub fn deinit(self: *Server) void {
-        posix.close(self.fd);
+        compat.closeFd(self.fd);
         deleteSocketPath(self.path) catch |err| {
             if (err != error.FileNotFound) log.warn("failed to delete server socket '{s}': {}", .{ self.path, err });
         };
@@ -193,7 +188,7 @@ pub const Server = struct {
     }
 
     pub fn accept(self: *Server) !Connection {
-        const client_fd = try posix.accept(self.fd, null, null, posix.SOCK.CLOEXEC);
+        const client_fd = try compat.acceptFd(self.fd, null, null, posix.SOCK.CLOEXEC);
         setCloexec(client_fd);
         return Connection{ .fd = client_fd };
     }
@@ -201,21 +196,21 @@ pub const Server = struct {
     /// Non-blocking accept, returns null if no connection pending
     pub fn tryAccept(self: *Server) !?Connection {
         // Set server socket to non-blocking temporarily for the accept check.
-        const flags = posix.fcntl(self.fd, posix.F.GETFL, 0) catch |err| {
+        const flags = compat.fcntl(self.fd, posix.F.GETFL, 0) catch |err| {
             log.warn("failed to read server fd flags for fd={d}: {}", .{ self.fd, err });
             return null;
         };
-        _ = posix.fcntl(self.fd, posix.F.SETFL, flags | O_NONBLOCK) catch |err| {
+        _ = compat.fcntl(self.fd, posix.F.SETFL, flags | O_NONBLOCK) catch |err| {
             log.warn("failed to set server fd nonblocking for fd={d}: {}", .{ self.fd, err });
             return null;
         };
-        defer _ = posix.fcntl(self.fd, posix.F.SETFL, flags) catch |err| {
+        defer _ = compat.fcntl(self.fd, posix.F.SETFL, flags) catch |err| {
             log.warn("failed to restore server fd flags for fd={d}: {}", .{ self.fd, err });
         };
 
         // Accept WITHOUT SOCK_NONBLOCK so the client fd is blocking.
         // This allows wire.readExact to work correctly without busy-spinning.
-        const client_fd = posix.accept(self.fd, null, null, posix.SOCK.CLOEXEC) catch |err| {
+        const client_fd = compat.acceptFd(self.fd, null, null, posix.SOCK.CLOEXEC) catch |err| {
             if (err == error.WouldBlock) return null;
             return err;
         };
@@ -246,13 +241,13 @@ pub const Client = struct {
         // Validate path length to avoid silent truncation
         if (path.len >= MAX_SOCKET_PATH) return error.NameTooLong;
 
-        const fd = try posix.socket(
+        const fd = try compat.socketFd(
             posix.AF.UNIX,
             posix.SOCK.STREAM | posix.SOCK.CLOEXEC | posix.SOCK.NONBLOCK,
             0,
         );
         setCloexec(fd);
-        errdefer posix.close(fd);
+        errdefer compat.closeFd(fd);
 
         var addr: posix.sockaddr.un = .{
             .family = posix.AF.UNIX,
@@ -262,9 +257,9 @@ pub const Client = struct {
         const path_len = @min(path.len, addr.path.len - 1);
         @memcpy(addr.path[0..path_len], path[0..path_len]);
 
-        const deadline = std.time.milliTimestamp() + timeout_ms;
+        const deadline = compat.milliTimestamp() + timeout_ms;
         while (true) {
-            posix.connect(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un)) catch |err| switch (err) {
+            compat.connectFd(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un)) catch |err| switch (err) {
                 // For AF_UNIX this is EAGAIN: the listener is alive but its
                 // accept backlog is FULL (a wedged peer that stopped calling
                 // accept). Unlike TCP it is not an "in progress" state — there
@@ -272,8 +267,8 @@ pub const Client = struct {
                 // to be retried. On a blocking fd the kernel does that retrying
                 // for us, forever, with no way to give up; that is the hang.
                 error.WouldBlock => {
-                    if (std.time.milliTimestamp() >= deadline) return error.ConnectionTimedOut;
-                    std.Thread.sleep(5 * std.time.ns_per_ms);
+                    if (compat.milliTimestamp() >= deadline) return error.ConnectionTimedOut;
+                    compat.sleepNs(5 * std.time.ns_per_ms);
                     continue;
                 },
                 else => return err,
@@ -300,7 +295,7 @@ pub const Client = struct {
     }
 
     pub fn close(self: *Client) void {
-        posix.close(self.fd);
+        compat.closeFd(self.fd);
     }
 
     pub fn toConnection(self: Client) Connection {
@@ -313,7 +308,7 @@ pub const Connection = struct {
     fd: posix.fd_t,
 
     pub fn close(self: *Connection) void {
-        posix.close(self.fd);
+        compat.closeFd(self.fd);
     }
 
     pub fn getFd(self: Connection) posix.fd_t {
@@ -324,7 +319,7 @@ pub const Connection = struct {
     pub fn send(self: *Connection, data: []const u8) !void {
         var total_sent: usize = 0;
         while (total_sent < data.len) {
-            const sent = try posix.write(self.fd, data[total_sent..]);
+            const sent = try compat.writeFd(self.fd, data[total_sent..]);
             if (sent == 0) return error.ConnectionClosed;
             total_sent += sent;
         }
@@ -368,7 +363,7 @@ const nato_alphabet_names = [_][]const u8{
 /// Generate a random Greek alphabet name for session naming
 pub fn generateSessionName() []const u8 {
     var rand_byte: [1]u8 = undefined;
-    std.crypto.random.bytes(&rand_byte);
+    compat.randomBytes(&rand_byte);
     const index = rand_byte[0] % greek_alphabet_names.len;
     return greek_alphabet_names[index];
 }
@@ -376,7 +371,7 @@ pub fn generateSessionName() []const u8 {
 /// Fallback pane name when no dictionary is configured.
 pub fn generatePaneName() []const u8 {
     var rand_byte: [1]u8 = undefined;
-    std.crypto.random.bytes(&rand_byte);
+    compat.randomBytes(&rand_byte);
     const index = rand_byte[0] % nato_alphabet_names.len;
     return nato_alphabet_names[index];
 }
@@ -448,9 +443,9 @@ test "sanitizeInstanceName rejects dot-only names but keeps dots elsewhere" {
 /// `/tmp` at all when a private runtime dir is right there.
 pub fn fallbackRuntimeDir(buf: []u8) []const u8 {
     const candidate = std.fmt.bufPrint(buf, "/run/user/{d}", .{linux.getuid()}) catch return "/tmp";
-    var dir = std.fs.cwd().openDir(candidate, .{}) catch return "/tmp";
-    defer dir.close();
-    const st = std.posix.fstat(dir.fd) catch return "/tmp";
+    var dir = compat.openDir(candidate, .{}) catch return "/tmp";
+    defer dir.close(compat.io());
+    const st = compat.fstat(dir.handle) catch return "/tmp";
     if (!std.posix.S.ISDIR(st.mode)) return "/tmp";
     if (st.uid != linux.getuid()) return "/tmp";
     return candidate;
@@ -463,8 +458,8 @@ test "fallbackRuntimeDir prefers a private /run/user over world-writable /tmp" {
     var probe: [64]u8 = undefined;
     const expected = try std.fmt.bufPrint(&probe, "/run/user/{d}", .{linux.getuid()});
     const have_private_runtime = blk: {
-        var d = std.fs.cwd().openDir(expected, .{}) catch break :blk false;
-        d.close();
+        var d = compat.openDir(expected, .{}) catch break :blk false;
+        d.close(compat.io());
         break :blk true;
     };
 
@@ -492,9 +487,9 @@ test "pod socket paths stay inside the sockaddr_un limit" {
 
 pub fn getSocketDir(allocator: std.mem.Allocator) ![]const u8 {
     var fallback_buf: [64]u8 = undefined;
-    const runtime_dir = std.posix.getenv("XDG_RUNTIME_DIR") orelse fallbackRuntimeDir(&fallback_buf);
+    const runtime_dir = compat.getenv("XDG_RUNTIME_DIR") orelse fallbackRuntimeDir(&fallback_buf);
 
-    const instance_raw = std.posix.getenv("HEXE_INSTANCE");
+    const instance_raw = compat.getenv("HEXE_INSTANCE");
     if (instance_raw) |inst| {
         if (inst.len > 0) {
             var buf: [32]u8 = undefined;
@@ -531,14 +526,14 @@ pub fn getPodSocketPath(allocator: std.mem.Allocator, uuid: []const u8) ![]const
 
 /// Path for ses persisted state (atomic overwrite)
 pub fn getSesStatePath(allocator: std.mem.Allocator) ![]const u8 {
-    const state_home_env = posix.getenv("XDG_STATE_HOME");
+    const state_home_env = compat.getenv("XDG_STATE_HOME");
     const state_home = state_home_env orelse blk: {
-        const home = posix.getenv("HOME") orelse "/tmp";
+        const home = compat.getenv("HOME") orelse "/tmp";
         break :blk try std.fmt.allocPrint(allocator, "{s}/.local/state", .{home});
     };
     defer if (state_home_env == null) allocator.free(state_home);
 
-    const instance_raw = posix.getenv("HEXE_INSTANCE");
+    const instance_raw = compat.getenv("HEXE_INSTANCE");
     if (instance_raw) |inst| {
         if (inst.len > 0) {
             var buf: [32]u8 = undefined;
@@ -546,7 +541,7 @@ pub fn getSesStatePath(allocator: std.mem.Allocator) ![]const u8 {
             if (sanitized.len > 0) {
                 const dir = try std.fmt.allocPrint(allocator, "{s}/hexe/{s}", .{ state_home, sanitized });
                 defer allocator.free(dir);
-                try std.fs.cwd().makePath(dir);
+                try compat.makePath(dir);
                 return std.fmt.allocPrint(allocator, "{s}/hexe/{s}/ses_state.json", .{ state_home, sanitized });
             }
         }
@@ -554,7 +549,7 @@ pub fn getSesStatePath(allocator: std.mem.Allocator) ![]const u8 {
 
     const dir = try std.fmt.allocPrint(allocator, "{s}/hexe", .{state_home});
     defer allocator.free(dir);
-    try std.fs.cwd().makePath(dir);
+    try compat.makePath(dir);
 
     return std.fmt.allocPrint(allocator, "{s}/hexe/ses_state.json", .{state_home});
 }
@@ -572,20 +567,20 @@ pub fn getSesStatePath(allocator: std.mem.Allocator) ![]const u8 {
 /// own are tightened where possible and warned about otherwise. That avoids
 /// bricking a daemon over a umask quirk while still refusing the real hazard.
 pub fn ensurePrivateDir(path: []const u8) !void {
-    std.fs.cwd().makePath(path) catch |err| switch (err) {
+    compat.makePath(path) catch |err| switch (err) {
         error.PathAlreadyExists => {},
         else => return err,
     };
 
     // Open the directory and verify the fd, rather than stat-ing the name:
     // checking the path and then using it is a TOCTOU window.
-    var dir = std.fs.cwd().openDir(path, .{}) catch |err| {
+    var dir = compat.openDir(path, .{}) catch |err| {
         log.warn("refusing to use {s}: cannot open it ({s})", .{ path, @errorName(err) });
         return error.PrivateDirUnusable;
     };
-    defer dir.close();
+    defer dir.close(compat.io());
 
-    const st = std.posix.fstat(dir.fd) catch |err| {
+    const st = compat.fstat(dir.handle) catch |err| {
         log.warn("refusing to use {s}: cannot stat it ({s})", .{ path, @errorName(err) });
         return error.PrivateDirUnusable;
     };
@@ -600,7 +595,7 @@ pub fn ensurePrivateDir(path: []const u8) !void {
     }
     if (st.mode & 0o022 != 0) {
         // Ours, but group/world writable. Tighten it; warn if we cannot.
-        std.posix.fchmod(dir.fd, 0o700) catch {
+        compat.fchmod(dir.handle, 0o700) catch {
             log.warn("{s} is group/world writable and could not be tightened", .{path});
         };
     }
@@ -610,7 +605,7 @@ test "ensurePrivateDir accepts a directory we own and rejects a non-directory" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    const base = try tmp.dir.realpathAlloc(std.testing.allocator, ".");
+    const base = try tmp.dir.realPathFileAlloc(compat.io(), ".", std.testing.allocator);
     defer std.testing.allocator.free(base);
 
     // Fresh path: created and accepted.
@@ -626,7 +621,8 @@ test "ensurePrivateDir accepts a directory we own and rejects a non-directory" {
     // exact error would make the test brittle against that ordering.
     const file_path = try std.fmt.allocPrint(std.testing.allocator, "{s}/afile", .{base});
     defer std.testing.allocator.free(file_path);
-    (try std.fs.createFileAbsolute(file_path, .{})).close();
+    const f = try compat.createFile(file_path, .{});
+    f.close(compat.io());
     try std.testing.expect(if (ensurePrivateDir(file_path)) |_| false else |_| true);
 }
 
@@ -638,16 +634,16 @@ test "ensurePrivateDir accepts a directory we own and rejects a non-directory" {
 /// `/tmp` remains only as a last resort when there is no HOME at all, and even
 /// then the directory must pass `ensurePrivateDir`.
 pub fn getLogPath(allocator: std.mem.Allocator) ![]const u8 {
-    const instance_raw = posix.getenv("HEXE_INSTANCE");
+    const instance_raw = compat.getenv("HEXE_INSTANCE");
     const instance = if (instance_raw) |inst| (if (inst.len > 0) inst else "default") else "default";
 
     var sanitized_buf: [32]u8 = undefined;
     const sanitized = sanitizeInstanceName(sanitized_buf[0..], instance);
     const final_instance = if (sanitized.len > 0) sanitized else "default";
 
-    const state_home_env = posix.getenv("XDG_STATE_HOME");
+    const state_home_env = compat.getenv("XDG_STATE_HOME");
     const state_home: []const u8 = state_home_env orelse blk: {
-        const home = posix.getenv("HOME") orelse break :blk "/tmp";
+        const home = compat.getenv("HOME") orelse break :blk "/tmp";
         break :blk try std.fmt.allocPrint(allocator, "{s}/.local/state", .{home});
     };
     const owned_state_home = state_home_env == null and !std.mem.eql(u8, state_home, "/tmp");
@@ -662,10 +658,10 @@ pub fn getLogPath(allocator: std.mem.Allocator) ![]const u8 {
 
 /// Get the layout storage directory path (~/.config/hexe/layouts/).
 pub fn getLayoutDir(allocator: std.mem.Allocator) ![]const u8 {
-    if (posix.getenv("XDG_CONFIG_HOME")) |xdg| {
+    if (compat.getenv("XDG_CONFIG_HOME")) |xdg| {
         return std.fmt.allocPrint(allocator, "{s}/hexe/layouts", .{xdg});
     }
-    const home = posix.getenv("HOME") orelse "/tmp";
+    const home = compat.getenv("HOME") orelse "/tmp";
     return std.fmt.allocPrint(allocator, "{s}/.config/hexe/layouts", .{home});
 }
 
@@ -680,25 +676,25 @@ test "connect() is bounded when the peer's accept backlog is full" {
     // every session with it. connectTimeout must give up instead.
     var path_buf: [64]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buf, "/tmp/hexe-ipc-test-{d}.sock", .{std.os.linux.getpid()});
-    std.fs.deleteFileAbsolute(path) catch {};
-    defer std.fs.deleteFileAbsolute(path) catch {};
+    compat.deleteFile(path) catch {};
+    defer compat.deleteFile(path) catch {};
 
-    const lfd = try posix.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0);
-    defer posix.close(lfd);
+    const lfd = try compat.socketFd(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0);
+    defer compat.closeFd(lfd);
     var addr: posix.sockaddr.un = .{ .family = posix.AF.UNIX, .path = undefined };
     @memset(&addr.path, 0);
     @memcpy(addr.path[0..path.len], path);
-    try posix.bind(lfd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un));
-    try posix.listen(lfd, 1); // tiny backlog, and we never accept
+    try compat.bindFd(lfd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un));
+    try compat.listenFd(lfd, 1); // tiny backlog, and we never accept
 
     // Fill the backlog. Some of these succeed (they sit in the accept queue).
     var held: [64]posix.fd_t = undefined;
     var held_n: usize = 0;
-    defer for (held[0..held_n]) |fd| posix.close(fd);
+    defer for (held[0..held_n]) |fd| compat.closeFd(fd);
 
     var timed_out = false;
     var attempts: usize = 0;
-    const t0 = std.time.milliTimestamp();
+    const t0 = compat.milliTimestamp();
     while (attempts < 64) : (attempts += 1) {
         const conn = Client.connectTimeout(path, 300) catch |err| {
             // Backlog full: the kernel makes us wait, and we refuse to.
@@ -711,7 +707,7 @@ test "connect() is bounded when the peer's accept backlog is full" {
         held[held_n] = conn.fd;
         held_n += 1;
     }
-    const elapsed = std.time.milliTimestamp() - t0;
+    const elapsed = compat.milliTimestamp() - t0;
 
     try testing.expect(timed_out); // a blocking connect() would still be parked
     try testing.expect(elapsed < 5000); // and it gave up promptly
@@ -720,11 +716,11 @@ test "connect() is bounded when the peer's accept backlog is full" {
 test "connect() to a socket nobody is listening on fails fast, not slowly" {
     var path_buf: [64]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buf, "/tmp/hexe-ipc-none-{d}.sock", .{std.os.linux.getpid()});
-    std.fs.deleteFileAbsolute(path) catch {};
+    compat.deleteFile(path) catch {};
 
-    const t0 = std.time.milliTimestamp();
+    const t0 = compat.milliTimestamp();
     const res = Client.connectTimeout(path, 2000);
-    const elapsed = std.time.milliTimestamp() - t0;
+    const elapsed = compat.milliTimestamp() - t0;
 
     try testing.expectError(error.FileNotFound, res);
     try testing.expect(elapsed < 500); // refused immediately; no timeout burned

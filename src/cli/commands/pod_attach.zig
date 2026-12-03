@@ -205,7 +205,7 @@ pub fn runPodAttach(
     var eff_name = name;
 
     if (uuid.len == 0 and name.len == 0 and socket_path.len == 0) {
-        if (std.posix.isatty(std.posix.STDIN_FILENO) and std.posix.isatty(std.posix.STDOUT_FILENO)) {
+        if (core.compat.isatty(std.posix.STDIN_FILENO) and core.compat.isatty(std.posix.STDOUT_FILENO)) {
             if (try pickPodInteractively(allocator, &picked_uuid_buf, &picked_name_owned)) {
                 eff_uuid = picked_uuid_buf[0..];
                 if (picked_name_owned) |pn| eff_name = pn;
@@ -274,23 +274,24 @@ pub fn runPodAttach(
 
     // Winch handling via a self-pipe.
     var pipe_fds: [2]std.posix.fd_t = .{ -1, -1 };
-    if (std.posix.pipe() catch null) |fds| {
+    if (core.compat.pipe() catch null) |fds| {
         pipe_fds = fds;
     }
     defer {
-        if (pipe_fds[0] >= 0) std.posix.close(pipe_fds[0]);
-        if (pipe_fds[1] >= 0) std.posix.close(pipe_fds[1]);
+        if (pipe_fds[0] >= 0) core.compat.closeFd(pipe_fds[0]);
+        if (pipe_fds[1] >= 0) core.compat.closeFd(pipe_fds[1]);
     }
 
     const builtin = @import("builtin");
     if (pipe_fds[1] >= 0 and builtin.os.tag == .linux) {
-        const c = @cImport({
-            @cInclude("signal.h");
-            @cInclude("unistd.h");
-        });
         // Global-ish through a comptime static.
         WinchPipe.write_fd = pipe_fds[1];
-        _ = c.signal(c.SIGWINCH, winchHandler);
+        const sa: std.posix.Sigaction = .{
+            .handler = .{ .handler = winchHandler },
+            .mask = std.posix.sigemptyset(),
+            .flags = 0,
+        };
+        std.posix.sigaction(.WINCH, &sa, null);
     }
 
     var frame_reader = try pod_protocol.Reader.init(allocator, pod_protocol.MAX_FRAME_LEN);
@@ -356,7 +357,7 @@ pub fn runPodAttach(
         const color = core.cli_ui.useColor(std.posix.STDERR_FILENO);
         if (core.cli_ui.formatPodDetachBanner(allocator, color, label, hint)) |banner| {
             defer allocator.free(banner);
-            _ = std.posix.write(std.posix.STDERR_FILENO, banner) catch 0;
+            _ = core.compat.writeFd(std.posix.STDERR_FILENO, banner) catch 0;
         } else |_| {}
     }
 }
@@ -453,13 +454,10 @@ const WinchPipe = struct {
     pub var write_fd: std.posix.fd_t = -1;
 };
 
-fn winchHandler(_: i32) callconv(.c) void {
+fn winchHandler(_: std.posix.SIG) callconv(.c) void {
     if (WinchPipe.write_fd < 0) return;
-    const c = @cImport({
-        @cInclude("unistd.h");
-    });
     var b: [1]u8 = .{0};
-    _ = c.write(WinchPipe.write_fd, &b, 1);
+    _ = std.c.write(WinchPipe.write_fd, &b, 1);
 }
 
 fn sendResize(socket_path: []const u8, size: tty.TermSize) !void {
@@ -478,7 +476,7 @@ fn podFrameCallback(ctx: *anyopaque, frame: pod_protocol.Frame) void {
     const attach: *AttachContext = @ptrCast(@alignCast(ctx));
     switch (frame.frame_type) {
         .output => {
-            _ = std.posix.write(std.posix.STDOUT_FILENO, frame.payload) catch |err| {
+            _ = core.compat.writeFd(std.posix.STDOUT_FILENO, frame.payload) catch |err| {
                 core.logging.logError("pod_attach", "failed to write pod output to stdout", err);
                 attach.running = false;
                 return;

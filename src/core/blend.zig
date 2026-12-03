@@ -17,7 +17,7 @@ pub const Applied = enum {
 
 pub const State = struct {
     current_fg_percent: u8 = OPAQUE_PERCENT,
-    stack: [STACK_DEPTH]u8 = .{OPAQUE_PERCENT} ** STACK_DEPTH,
+    stack: [STACK_DEPTH]u8 = @splat(OPAQUE_PERCENT),
     stack_len: u8 = 0,
 
     pub fn currentFgPercent(self: *const State) u8 {

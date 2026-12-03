@@ -41,32 +41,32 @@ pub fn runPaletteList(allocator: std.mem.Allocator, json_output: bool) !void {
     }
 
     if (json_output) {
-        var out = std.ArrayList(u8).empty;
-        defer out.deinit(allocator);
-        var w = out.writer(allocator);
-        try out.appendSlice(allocator, "[");
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        const w = &out.writer;
+        try w.writeAll("[");
         for (records.items, 0..) |r, i| {
-            if (i > 0) try out.appendSlice(allocator, ",");
+            if (i > 0) try w.writeAll(",");
             try w.print("{{\"uuid\":\"{s}\",\"name\":\"", .{r.uuid[0..]});
             // A pane name comes from `-n` and can hold a quote or a backslash.
-            try core.strings.writeJsonEscaped(&w, r.name);
-            try out.appendSlice(allocator, "\"}");
+            try core.strings.writeJsonEscaped(w, r.name);
+            try w.writeAll("\"}");
         }
-        try out.appendSlice(allocator, "]\n");
-        try std.fs.File.stdout().writeAll(out.items);
+        try w.writeAll("]\n");
+        try core.compat.stdoutWriteAll(out.written());
         return;
     }
 
     // A listing is data, so it goes to stdout. When piped, keep the exact
     // `pane uuid=<uuid> name=<name> <slot>=<count>...` format for shell hooks;
     // on an interactive TTY, render an aligned colored table.
-    var out = std.ArrayList(u8).empty;
-    defer out.deinit(allocator);
-    const is_tty = std.posix.isatty(std.posix.STDOUT_FILENO);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    const w = &out.writer;
+    const is_tty = core.compat.isatty(std.posix.STDOUT_FILENO);
     const p = cli_ui.Palette.forStdout();
 
     if (is_tty) {
-        var w = out.writer(allocator);
         try w.print("{s}{s:<10}  {s:<16}  {s}{s}\n", .{ p.dim, "UUID", "NAME", "NAMESPACES", p.reset });
         for (records.items) |r| {
             const disp_name: []const u8 = if (r.name.len > 0) r.name else "-";
@@ -93,12 +93,12 @@ pub fn runPaletteList(allocator: std.mem.Allocator, json_output: bool) !void {
             if (!any_ns) try w.print("{s}-{s}", .{ p.muted, p.reset });
             try w.writeByte('\n');
         }
-        try std.fs.File.stdout().writeAll(out.items);
+        try core.compat.stdoutWriteAll(out.written());
         return;
     }
 
     for (records.items) |r| {
-        try out.writer(allocator).print("pane uuid={s} name={s}", .{ r.uuid[0..], r.name });
+        try w.print("pane uuid={s} name={s}", .{ r.uuid[0..], r.name });
         // Which namespaces this pane actually carries colours for, and how
         // many entries each. `default prompt output alt` always exist; saying
         // so for every pane is noise, while saying what is *set* is the thing
@@ -111,12 +111,12 @@ pub fn runPaletteList(allocator: std.mem.Allocator, json_output: bool) !void {
                 if (ns.fg != null) extras += 1;
                 if (ns.bg != null) extras += 1;
                 if (ns.cursor != null) extras += 1;
-                try out.writer(allocator).print(" {d}={d}", .{ ns.slot, ns.count() + extras });
+                try w.print(" {d}={d}", .{ ns.slot, ns.count() + extras });
             }
         }
-        try out.appendSlice(allocator, "\n");
+        try w.writeAll("\n");
     }
-    try std.fs.File.stdout().writeAll(out.items);
+    try core.compat.stdoutWriteAll(out.written());
 }
 
 /// `hexe palette get [--ns <name>] [--pane <uuid>] [<index> …]`
@@ -149,20 +149,20 @@ pub fn runPaletteGet(
         }
     }
 
-    var out = std.ArrayList(u8).empty;
-    defer out.deinit(allocator);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
     const p = cli_ui.Palette.forStdout();
 
     if (pane.len > 0) {
         var uuid: [32]u8 = undefined;
         @memcpy(&uuid, pane[0..32]);
-        try appendPanePalette(allocator, &out, uuid, ns_filter, indices, p);
+        try appendPanePalette(allocator, &out.writer, uuid, ns_filter, indices, p);
     } else {
         for (records.items) |r| {
-            try appendPanePalette(allocator, &out, r.uuid, ns_filter, indices, p);
+            try appendPanePalette(allocator, &out.writer, r.uuid, ns_filter, indices, p);
         }
     }
-    try std.fs.File.stdout().writeAll(out.items);
+    try core.compat.stdoutWriteAll(out.written());
 }
 
 fn writePaletteColorLine(
@@ -195,7 +195,7 @@ fn writePaletteColorLine(
 /// One pane's parked palette, filtered to `ns_filter` and `indices` if given.
 fn appendPanePalette(
     allocator: std.mem.Allocator,
-    out: *std.ArrayList(u8),
+    w: *std.Io.Writer,
     uuid: [32]u8,
     ns_filter: []const u8,
     indices: []const []const u8,
@@ -211,7 +211,6 @@ fn appendPanePalette(
             if (want != namespace.slot) continue;
         }
 
-        const w = out.writer(allocator);
         var i: usize = 0;
         while (i < namespace.count()) : (i += 1) {
             const entry = namespace.at(i);
@@ -326,7 +325,7 @@ fn validEntry(entry: []const u8) bool {
 /// the default would build sequences nothing consumes — and exit 0 having done
 /// nothing. The frontend exports the live value into every pane it spawns.
 fn effectiveOsc() u32 {
-    const raw = std.posix.getenv("HEXE_PALETTE_OSC") orelse return palette.DEFAULT_OSC;
+    const raw = core.compat.getenv("HEXE_PALETTE_OSC") orelse return palette.DEFAULT_OSC;
     return std.fmt.parseUnsigned(u32, raw, 10) catch palette.DEFAULT_OSC;
 }
 
@@ -374,19 +373,19 @@ pub fn runPaletteSet(
     // opened a fresh socket per chunk per pane — a 256-colour file across a
     // twenty-pane session was 160 connections instead of 20, and a pane that
     // died midway could take half a scheme.
-    var payload = std.ArrayList(u8).empty;
-    defer payload.deinit(allocator);
+    var payload: std.Io.Writer.Allocating = .init(allocator);
+    defer payload.deinit();
     var sent: usize = 0;
     while (sent < entries.items.len) {
         const end = @min(sent + palette.SET_CHUNK, entries.items.len);
-        try payload.writer(allocator).print("\x1b]{d};set;{s}", .{ effectiveOsc(), ns });
+        try payload.writer.print("\x1b]{d};set;{s}", .{ effectiveOsc(), ns });
         for (entries.items[sent..end]) |e| {
-            try payload.writer(allocator).print(";{s}", .{e});
+            try payload.writer.print(";{s}", .{e});
         }
-        try payload.appendSlice(allocator, "\x1b\\");
+        try payload.writer.writeAll("\x1b\\");
         sent = end;
     }
-    try inject(allocator, pane, payload.items);
+    try inject(allocator, pane, payload.written());
 }
 
 /// `hexe palette use|end|drop` — the selection verbs, same front door.
@@ -401,18 +400,18 @@ pub fn runPaletteVerb(
         return Error.BadArgument;
     }
 
-    var seq = std.ArrayList(u8).empty;
-    defer seq.deinit(allocator);
+    var seq: std.Io.Writer.Allocating = .init(allocator);
+    defer seq.deinit();
     if (std.mem.eql(u8, verb, "end")) {
-        try seq.writer(allocator).print("\x1b]{d};end\x1b\\", .{effectiveOsc()});
+        try seq.writer.print("\x1b]{d};end\x1b\\", .{effectiveOsc()});
     } else {
         if (ns.len == 0) {
             cli_ui.printErr("{s} requires --ns NAME", .{verb});
             return Error.BadArgument;
         }
-        try seq.writer(allocator).print("\x1b]{d};{s};{s}\x1b\\", .{ effectiveOsc(), verb, ns });
+        try seq.writer.print("\x1b]{d};{s};{s}\x1b\\", .{ effectiveOsc(), verb, ns });
     }
-    try inject(allocator, pane, seq.items);
+    try inject(allocator, pane, seq.written());
 }
 
 /// Read `<key> <colour>` or `<key>=<colour>` lines. This is the shape
@@ -423,7 +422,7 @@ fn readEntriesFile(
     path: []const u8,
     out: *std.ArrayList([]const u8),
 ) !void {
-    const data = std.fs.cwd().readFileAlloc(allocator, path, 1 << 20) catch |err| {
+    const data = core.compat.readFileAlloc(allocator, path, 1 << 20) catch |err| {
         cli_ui.printErr("cannot read {s}: {s}", .{ path, @errorName(err) });
         return err;
     };
@@ -518,8 +517,8 @@ test "colour files parse into set entries" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
-    try tmp.dir.writeFile(.{ .sub_path = "colors", .data = "#112233\n#445566\n# a comment here\nbg=#000000\nfg #ffffff\n" });
-    const path = try tmp.dir.realpathAlloc(allocator, "colors");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "colors", .data = "#112233\n#445566\n# a comment here\nbg=#000000\nfg #ffffff\n" });
+    const path = try tmp.dir.realPathFileAlloc(std.testing.io, "colors", allocator);
     defer allocator.free(path);
 
     var entries = std.ArrayList([]const u8).empty;

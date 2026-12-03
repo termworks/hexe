@@ -23,11 +23,12 @@ fn socketPath(allocator: std.mem.Allocator, session: []const u8) ![]u8 {
 
 /// Every session with a control socket, keyed the way its socket is named.
 fn listeningSessions(allocator: std.mem.Allocator) ![][]u8 {
+    const io = core.compat.io();
     const dir = try core.ipc.getSocketDir(allocator);
     defer allocator.free(dir);
 
-    var d = std.fs.cwd().openDir(dir, .{ .iterate = true }) catch return error.NoControlSocket;
-    defer d.close();
+    var d = core.compat.openDir(dir, .{ .iterate = true }) catch return error.NoControlSocket;
+    defer d.close(io);
 
     var keys: std.ArrayList([]u8) = .empty;
     errdefer {
@@ -35,7 +36,7 @@ fn listeningSessions(allocator: std.mem.Allocator) ![][]u8 {
         keys.deinit(allocator);
     }
     var it = d.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(io)) |entry| {
         if (!std.mem.startsWith(u8, entry.name, "api@")) continue;
         if (!std.mem.endsWith(u8, entry.name, ".sock")) continue;
         try keys.append(allocator, try allocator.dupe(u8, entry.name["api@".len .. entry.name.len - ".sock".len]));
@@ -105,16 +106,17 @@ fn ownsPane(allocator: std.mem.Allocator, path: []const u8, pane_uuid: []const u
 /// Guessing among several would act on the wrong session sooner or later, so
 /// more than one is an error that names the candidates instead.
 fn soleSession(allocator: std.mem.Allocator) ![]u8 {
+    const io = core.compat.io();
     const dir = try core.ipc.getSocketDir(allocator);
     defer allocator.free(dir);
 
-    var d = std.fs.cwd().openDir(dir, .{ .iterate = true }) catch return error.NoControlSocket;
-    defer d.close();
+    var d = core.compat.openDir(dir, .{ .iterate = true }) catch return error.NoControlSocket;
+    defer d.close(io);
 
     var found: ?[]u8 = null;
     var extra: usize = 0;
     var it = d.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(io)) |entry| {
         if (!std.mem.startsWith(u8, entry.name, "api@")) continue;
         if (!std.mem.endsWith(u8, entry.name, ".sock")) continue;
         const name = entry.name["api@".len .. entry.name.len - ".sock".len];
@@ -159,7 +161,7 @@ pub const Endpoint = struct {
 /// sessions that ARE listening are asked whether they answer to it.
 pub fn resolveEndpoint(allocator: std.mem.Allocator, session_opt: ?[]const u8) !Endpoint {
     if (session_opt == null) {
-        if (std.posix.getenv("HEXE_API_SOCKET")) |sock| {
+        if (core.compat.getenv("HEXE_API_SOCKET")) |sock| {
             if (sock.len > 0) return .{
                 .label = try allocator.dupe(u8, "HEXE_API_SOCKET"),
                 .path = try allocator.dupe(u8, sock),
@@ -167,11 +169,11 @@ pub fn resolveEndpoint(allocator: std.mem.Allocator, session_opt: ?[]const u8) !
         }
     }
 
-    const from_env: ?[]const u8 = if (session_opt == null) std.posix.getenv("HEXE_SESSION") else null;
+    const from_env: ?[]const u8 = if (session_opt == null) core.compat.getenv("HEXE_SESSION") else null;
     if (session_opt orelse from_env) |want| {
         if (want.len > 0) {
             const direct = try socketPath(allocator, want);
-            if (std.fs.cwd().access(direct, .{})) |_| {
+            if (core.compat.accessPath(direct, .{})) |_| {
                 return .{ .label = try allocator.dupe(u8, want), .path = direct };
             } else |_| {
                 allocator.free(direct);
@@ -205,7 +207,7 @@ pub fn resolveEndpoint(allocator: std.mem.Allocator, session_opt: ?[]const u8) !
     // probe listening sockets to find the session owning our pane before falling
     // back to soleSession (which would error as ambiguous).
     if (session_opt == null) {
-        if (std.posix.getenv("HEXE_PANE_UUID")) |pane_uuid| {
+        if (core.compat.getenv("HEXE_PANE_UUID")) |pane_uuid| {
             if (pane_uuid.len == 32) {
                 const keys = listeningSessions(allocator) catch try allocator.alloc([]u8, 0);
                 defer freeKeys(allocator, keys);
@@ -238,9 +240,9 @@ pub fn resolveEndpointForPane(
     pane_uuid: []const u8,
 ) !Endpoint {
     if (session_opt == null and pane_uuid.len == 32) {
-        if (std.posix.getenv("HEXE_PANE_API_SOCKET")) |psock| {
+        if (core.compat.getenv("HEXE_PANE_API_SOCKET")) |psock| {
             if (psock.len > 0) {
-                if (std.posix.getenv("HEXE_PANE_UUID")) |self_uuid| {
+                if (core.compat.getenv("HEXE_PANE_UUID")) |self_uuid| {
                     if (std.mem.eql(u8, self_uuid, pane_uuid)) {
                         return .{
                             .label = try allocator.dupe(u8, "HEXE_PANE_API_SOCKET"),
@@ -278,9 +280,9 @@ pub fn run(
     const endpoint = try resolveEndpoint(allocator, session_opt);
     defer endpoint.deinit(allocator);
 
-    var body: std.ArrayList(u8) = .empty;
-    defer body.deinit(allocator);
-    const w = body.writer(allocator);
+    var body: std.Io.Writer.Allocating = .init(allocator);
+    defer body.deinit();
+    const w = &body.writer;
     try w.writeAll("{\"call\":");
     try core.regions.writeJsonString(w, call);
     // Validated here rather than at the far end: a malformed argument should
@@ -316,16 +318,19 @@ pub fn run(
     }
     try w.writeAll("}");
 
-    const reply = try request(allocator, endpoint.label, endpoint.path, body.items, false);
+    const reply = try request(allocator, endpoint.label, endpoint.path, body.written(), false);
     defer allocator.free(reply);
 
     // `hexe api` is a client like any other, so it unwraps. The wire carries a
     // list of return values (`n` + `result`), which is what lets a sibling's
     // client read hexe at all; a person or a script reading this output wants
     // the value, and has done since before the wire changed.
-    var out = std.fs.File.stdout().deprecatedWriter();
-    try writeUnwrapped(&out, reply);
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    try writeUnwrapped(out, reply);
     try out.writeAll("\n");
+    try out.flush();
 
     // The exit code follows the call, so a script can branch on it without
     // parsing the body.
@@ -356,21 +361,22 @@ pub fn request(
     body: []const u8,
     quiet: bool,
 ) ![]u8 {
-    const stream = std.net.connectUnixSocket(path) catch |err| {
+    const io = core.compat.io();
+    const stream = core.compat.connectUnixSocket(path) catch |err| {
         if (!quiet) cli_ui.printErr("cannot reach session '{s}': {s}", .{ label, @errorName(err) });
         return error.NotConnected;
     };
-    defer stream.close();
+    defer stream.close(io);
 
     var hdr: [4]u8 = undefined;
     std.mem.writeInt(u32, &hdr, @intCast(body.len), .big);
-    try stream.writeAll(&hdr);
-    try stream.writeAll(body);
+    try core.compat.fileWriteAll(stream, &hdr);
+    try core.compat.fileWriteAll(stream, body);
 
     var len_buf: [4]u8 = undefined;
     var got: usize = 0;
     while (got < 4) {
-        const n = try stream.read(len_buf[got..]);
+        const n = try std.posix.read(stream.handle, len_buf[got..]);
         if (n == 0) {
             if (!quiet) cli_ui.printErr("session closed the connection without replying", .{});
             return error.UnexpectedEof;
@@ -387,7 +393,7 @@ pub fn request(
     errdefer allocator.free(reply);
     got = 0;
     while (got < len) {
-        const n = try stream.read(reply[got..]);
+        const n = try std.posix.read(stream.handle, reply[got..]);
         if (n == 0) {
             if (!quiet) cli_ui.printErr("reply was truncated", .{});
             return error.UnexpectedEof;

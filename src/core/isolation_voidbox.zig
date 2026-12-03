@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const linux = std.os.linux;
+const compat = @import("compat.zig");
 const voidbox = @import("libvoid");
 const log = std.log.scoped(.isolation_voidbox);
 
@@ -10,7 +11,7 @@ const log = std.log.scoped(.isolation_voidbox);
 
 /// Read isolation profile from environment
 pub fn getProfile() []const u8 {
-    return posix.getenv("HEXE_VOIDBOX_PROFILE") orelse "none";
+    return compat.getenv("HEXE_VOIDBOX_PROFILE") orelse "none";
 }
 
 /// Check if isolation is needed
@@ -78,7 +79,7 @@ pub fn applyParentCgroups(child_pid: posix.pid_t, pane_uuid: ?[]const u8) void {
     };
     defer allocator.free(dir_path);
 
-    std.fs.cwd().makePath(dir_path) catch |err| {
+    compat.makePath(dir_path) catch |err| {
         log.debug("failed to create voidbox cgroup path {s}: {}", .{ dir_path, err });
         return;
     };
@@ -89,21 +90,21 @@ pub fn applyParentCgroups(child_pid: posix.pid_t, pane_uuid: ?[]const u8) void {
     // fast fork-bomb or memory spike at startup is already capped. Writing
     // cgroup.procs first (as before) left a window where the child ran
     // uncapped. This matches the ordering in isolation.zig's cgroup setup.
-    if (posix.getenv("HEXE_CGROUP_MEM_MAX")) |mem| {
+    if (compat.getenv("HEXE_CGROUP_MEM_MAX")) |mem| {
         const line = std.fmt.bufPrint(&buf, "{s}\n", .{mem}) catch |err| {
             log.warn("failed to format voidbox memory.max cgroup value: {}", .{err});
             return;
         };
         _ = tryWriteCgroupFile(dir_path, "memory.max", line);
     }
-    if (posix.getenv("HEXE_CGROUP_PIDS_MAX")) |pids| {
+    if (compat.getenv("HEXE_CGROUP_PIDS_MAX")) |pids| {
         const line = std.fmt.bufPrint(&buf, "{s}\n", .{pids}) catch |err| {
             log.warn("failed to format voidbox pids.max cgroup value: {}", .{err});
             return;
         };
         _ = tryWriteCgroupFile(dir_path, "pids.max", line);
     }
-    if (posix.getenv("HEXE_CGROUP_CPU_MAX")) |cpu| {
+    if (compat.getenv("HEXE_CGROUP_CPU_MAX")) |cpu| {
         const line = std.fmt.bufPrint(&buf, "{s}\n", .{cpu}) catch |err| {
             log.warn("failed to format voidbox cpu.max cgroup value: {}", .{err});
             return;
@@ -249,7 +250,7 @@ fn buildFsActions(allocator: std.mem.Allocator, profile: []const u8) ![]const vo
     }
 
     // Home directory (read-write so user can work)
-    if (posix.getenv("HOME")) |home| {
+    if (compat.getenv("HOME")) |home| {
         if (dirExists(home)) {
             try actions.append(allocator, .{ .bind = .{ .src = home, .dest = home } });
         }
@@ -264,7 +265,7 @@ fn buildFsActions(allocator: std.mem.Allocator, profile: []const u8) ![]const vo
 }
 
 fn dirExists(path: []const u8) bool {
-    std.fs.accessAbsolute(path, .{}) catch |err| {
+    compat.accessPath(path, .{}) catch |err| {
         log.debug("directory not accessible for voidbox bind {s}: {}", .{ path, err });
         return false;
     };
@@ -276,9 +277,7 @@ fn dirExists(path: []const u8) bool {
 // ============================================================================
 
 fn readCgroupV2Path(allocator: std.mem.Allocator) ![]u8 {
-    const file = try std.fs.openFileAbsolute("/proc/self/cgroup", .{});
-    defer file.close();
-    const data = try file.readToEndAlloc(allocator, 16 * 1024);
+    const data = try compat.readFileAlloc(allocator, "/proc/self/cgroup", 16 * 1024);
     defer allocator.free(data);
 
     var it = std.mem.splitScalar(u8, data, '\n');
@@ -296,12 +295,12 @@ fn tryWriteCgroupFile(dir_path: []const u8, file_name: []const u8, data: []const
         log.debug("failed to format voidbox cgroup file path for {s}/{s}: {}", .{ dir_path, file_name, err });
         return false;
     };
-    var file = std.fs.openFileAbsolute(path, .{ .mode = .write_only }) catch |err| {
+    const file = compat.openFile(path, .{ .mode = .write_only }) catch |err| {
         log.debug("failed to open voidbox cgroup file {s}: {}", .{ path, err });
         return false;
     };
-    defer file.close();
-    file.writeAll(data) catch |err| {
+    defer file.close(compat.io());
+    compat.fileWriteAll(file, data) catch |err| {
         log.debug("failed to write voidbox cgroup file {s}: {}", .{ path, err });
         return false;
     };

@@ -58,7 +58,7 @@ fn setSlot(buf: []u8, len: *usize, value: []const u8) bool {
 /// must offset by these, not by freshly computed origins: a zone that changed
 /// width between draw and click would otherwise send the click to the wrong
 /// segment.
-threadlocal var drawn_slots: [3]layout.Slot = .{layout.Slot{}} ** 3;
+threadlocal var drawn_slots: [3]layout.Slot = @splat(layout.Slot{});
 
 /// Latches the "every zone refused" diagnostic to once per outage.
 threadlocal var zones_all_silent_logged: bool = false;
@@ -67,7 +67,7 @@ pub fn deinitThreadlocals() void {
     statusbar_redraw_last_emit_ms = null;
     hover_len = 0;
     press_len = 0;
-    drawn_slots = .{layout.Slot{}} ** 3;
+    drawn_slots = @splat(layout.Slot{});
     zones_all_silent_logged = false;
 }
 
@@ -119,8 +119,8 @@ pub fn buildContext(
     tab_names: *[16][]const u8,
 ) regions.RequestContext {
     var ctx = regions.RequestContext{
-        .now_ms = @intCast(std.time.milliTimestamp()),
-        .home = std.posix.getenv("HOME"),
+        .now_ms = @intCast(core.compat.milliTimestamp()),
+        .home = core.compat.getenv("HOME"),
         .session_name = session_name,
         .hover_region = hoveredId(),
         .press_region = pressedId(),
@@ -183,7 +183,7 @@ pub fn buildContext(
 
 fn emitStatusbarRedrawEventIfDue(state: *State, ctx: *const regions.RequestContext, term_width: u16, term_height: u16, active_tab: usize) void {
     const rt = state.config._lua_runtime orelse return;
-    const raw = std.posix.getenv("HEXE_STATUSBAR_REDRAW_EVENT_MS") orelse "120";
+    const raw = core.compat.getenv("HEXE_STATUSBAR_REDRAW_EVENT_MS") orelse "120";
     const interval_ms = std.fmt.parseInt(u64, raw, 10) catch 120;
     if (statusbar_redraw_last_emit_ms) |last| {
         if (ctx.now_ms >= last and (ctx.now_ms - last) < interval_ms) return;
@@ -300,7 +300,7 @@ fn drawZones(
     term_width: u16,
     y: u16,
 ) void {
-    var snaps: [3]regions.Snapshot = .{regions.Snapshot{}} ** 3;
+    var snaps: [3]regions.Snapshot = @splat(regions.Snapshot{});
     var widths: [3]u16 = .{ 0, 0, 0 };
 
     for (0..3) |i| {
@@ -332,7 +332,7 @@ fn drawZones(
 /// into bar coordinates. Yielding translated copies keeps callers written
 /// against plain `hit.contains(x, 0)`.
 const HitIter = struct {
-    zones: [3]Zone = .{Zone{}} ** 3,
+    zones: [3]Zone = @splat(Zone{}),
     zi: usize = 0,
     hi: usize = 0,
 
@@ -583,17 +583,15 @@ pub fn titleRunsWithFamily(
     var extra_json: []const u8 = "";
 
     if (is_float and family.len >= 2) {
-        var ks = std.io.fixedBufferStream(&key_buf);
-        const kw = ks.writer();
+        var kw = std.Io.Writer.fixed(&key_buf);
         kw.print("{s}#f{d}:", .{ title, family.active_index }) catch {};
         for (family.slice(), 0..) |idx, i| {
             if (i > 0) kw.writeByte(',') catch break;
             kw.print("{d}", .{idx}) catch break;
         }
-        key_suffix = ks.getWritten();
+        key_suffix = kw.buffered();
 
-        var es = std.io.fixedBufferStream(&extra_buf);
-        const ew = es.writer();
+        var ew = std.Io.Writer.fixed(&extra_buf);
         ew.writeAll("\"family\":[") catch {};
         for (family.slice(), 0..) |idx, i| {
             if (i > 0) ew.writeByte(',') catch break;
@@ -602,9 +600,9 @@ pub fn titleRunsWithFamily(
         ew.print("],\"family_index\":{d}", .{family.active_index}) catch {};
         if (border_horizontal.len > 0) {
             ew.writeAll(",\"border_horizontal\":") catch {};
-            regions.writeJsonString(ew, border_horizontal) catch {};
+            regions.writeJsonString(&ew, border_horizontal) catch {};
         }
-        extra_json = es.getWritten();
+        extra_json = ew.buffered();
     }
 
     // Keyed by the title + family state: every float and chip selection gets
@@ -612,8 +610,8 @@ pub fn titleRunsWithFamily(
     var spec = specFor(cfg, view, width, 1);
     spec.key_suffix = key_suffix;
     const snap = registry.snapshot(spec, .{
-        .now_ms = @intCast(std.time.milliTimestamp()),
-        .home = std.posix.getenv("HOME"),
+        .now_ms = @intCast(core.compat.milliTimestamp()),
+        .home = core.compat.getenv("HOME"),
         .title = title,
         // The focused float and a background one must be distinguishable by the
         // painter; this used to report is_float, i.e. always true for floats.

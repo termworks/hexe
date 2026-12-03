@@ -224,7 +224,7 @@ fn createTabFromConfig(self: anytype, tab_config: TabConfig) !void {
     } else {
         // No split defined — create single default pane
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const cwd = std.posix.getcwd(&cwd_buf) catch |err| blk: {
+        const cwd = core.compat.getcwd(&cwd_buf) catch |err| blk: {
             core.logging.logError("terminal", "createTabFromConfig: failed to get default pane cwd", err);
             break :blk null;
         };
@@ -281,7 +281,7 @@ fn createTabFromLayoutDef(self: anytype, tab_config: LayoutTabDef) !void {
         tab.layout.recalculateLayout();
     } else {
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const cwd = std.posix.getcwd(&cwd_buf) catch |err| blk: {
+        const cwd = core.compat.getcwd(&cwd_buf) catch |err| blk: {
             core.logging.logError("terminal", "createTabFromLayout: failed to get default pane cwd", err);
             break :blk null;
         };
@@ -630,7 +630,7 @@ fn resolvePaneCwd(cwd: ?[]const u8, out_buf: *[std.fs.max_path_bytes]u8) ?[]cons
     if (cwd) |c| {
         if (std.fs.path.isAbsolute(c)) return c;
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const base = std.posix.getcwd(&cwd_buf) catch |err| {
+        const base = core.compat.getcwd(&cwd_buf) catch |err| {
             core.logging.logError("terminal", "failed to resolve relative pane cwd base", err);
             return null;
         };
@@ -644,7 +644,7 @@ fn resolvePaneCwd(cwd: ?[]const u8, out_buf: *[std.fs.max_path_bytes]u8) ?[]cons
 }
 
 fn fallbackCwd(out_buf: *[std.fs.max_path_bytes]u8, comptime context: []const u8) ?[]const u8 {
-    return std.posix.getcwd(out_buf) catch |err| {
+    return core.compat.getcwd(out_buf) catch |err| {
         core.logging.logError("terminal", context ++ ": failed to get fallback cwd", err);
         return null;
     };
@@ -664,7 +664,7 @@ fn writePaneCommand(self: anytype, pane: *Pane, cmd: []const u8) void {
 }
 
 fn envFlagSet(name: []const u8) bool {
-    const v = std.posix.getenv(name) orelse return false;
+    const v = core.compat.getenv(name) orelse return false;
     return v.len > 0 and !std.mem.eql(u8, v, "0");
 }
 
@@ -691,7 +691,7 @@ fn runShellCommand(cmd: []const u8) void {
     // HEXE_NO_PROJECT_COMMANDS=1 disables project-sourced command execution for
     // untrusted-directory workflows. A full per-directory trust ledger is the
     // proper long-term fix (see PLAN.md 1.9).
-    if (std.posix.getenv("HEXE_NO_PROJECT_COMMANDS")) |v| {
+    if (core.compat.getenv("HEXE_NO_PROJECT_COMMANDS")) |v| {
         if (v.len > 0 and !std.mem.eql(u8, v, "0")) {
             core.logging.warn("terminal", "skipping project on_start/on_stop command (HEXE_NO_PROJECT_COMMANDS set)", .{});
             return;
@@ -700,24 +700,24 @@ fn runShellCommand(cmd: []const u8) void {
 
     // Use page_allocator for a null-terminated copy since this is fire-and-forget
     const allocator = std.heap.page_allocator;
-    const cmd_z = allocator.dupeZ(u8, cmd) catch |err| {
+    const cmd_z = allocator.dupeSentinel(u8, cmd, 0) catch |err| {
         core.logging.logError("terminal", "failed to allocate layout shell command", err);
         return;
     };
     defer allocator.free(cmd_z);
 
     const argv = [_:null]?[*:0]const u8{ "/bin/sh", "-c", cmd_z, null };
-    const pid = std.posix.fork() catch |err| {
+    const pid = core.compat.forkProcess() catch |err| {
         core.logging.logError("terminal", "failed to fork layout shell command", err);
         return;
     };
     if (pid == 0) {
         // Child
         const envp: [*:null]const ?[*:0]const u8 = @ptrCast(std.c.environ);
-        std.posix.execveZ("/bin/sh", @ptrCast(&argv), envp) catch {
-            _ = std.posix.write(std.posix.STDERR_FILENO, "layout shell command exec failed\n") catch 0;
+        core.compat.execveZ("/bin/sh", @ptrCast(&argv), envp) catch {
+            _ = core.compat.writeFd(std.posix.STDERR_FILENO, "layout shell command exec failed\n") catch 0;
         };
-        std.posix.exit(1);
+        core.compat.exitNow(1);
     }
     // Parent: don't wait — fire and forget
 }

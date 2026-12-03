@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 const logging = @import("logging.zig");
 const setNonBlocking = @import("ipc.zig").setNonBlocking;
 const style_mod = @import("style.zig");
@@ -262,7 +263,7 @@ const Batch = struct {
     out_off: usize = 0,
     /// Index of the member the next answer belongs to.
     next: usize = 0,
-    hdr: [4]u8 = [_]u8{0} ** 4,
+    hdr: [4]u8 = @splat(0),
     hdr_off: usize = 0,
     body: std.ArrayList(u8) = .empty,
     body_need: usize = 0,
@@ -319,11 +320,11 @@ pub const Registry = struct {
     }
 
     pub fn deinit(self: *Registry) void {
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         while (self.batches.items.len > 0) self.abortBatch(0, now);
         for (self.strays.items) |s| {
             posix.kill(s.pid, posix.SIG.KILL) catch {};
-            _ = posix.waitpid(s.pid, 0);
+            _ = compat.waitpid(s.pid, 0);
         }
         self.strays.deinit(self.allocator);
         self.batches.deinit(self.allocator);
@@ -358,7 +359,7 @@ pub const Registry = struct {
     pub fn snapshot(self: *Registry, spec: Spec, ctx: RequestContext) Snapshot {
         // Scheduling runs on the registry's own clock. `ctx.now_ms` is caller
         // data forwarded to the painter, and must not drive deadlines here.
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         const r = self.entry(spec, now) orelse return .{};
 
         r.last_used_ms = now;
@@ -548,7 +549,7 @@ pub const Registry = struct {
     /// Start queued fetches and advance every painter run. Non-blocking
     /// throughout.
     pub fn poll(self: *Registry) void {
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         self.refreshDue(now);
         self.launchPending(now);
 
@@ -619,10 +620,10 @@ pub const Registry = struct {
             if (b.wfd) |wfd| write: {
                 const req = b.members.items[b.next].req.items;
                 while (b.out_off < req.len) {
-                    const n = posix.write(wfd, req[b.out_off..]) catch |err| switch (err) {
+                    const n = compat.writeFd(wfd, req[b.out_off..]) catch |err| switch (err) {
                         error.WouldBlock => return true,
                         else => {
-                            posix.close(wfd);
+                            compat.closeFd(wfd);
                             b.wfd = null;
                             break :write;
                         },
@@ -631,7 +632,7 @@ pub const Registry = struct {
                     b.out_off += n;
                 }
                 if (b.next + 1 == b.members.items.len) {
-                    posix.close(wfd);
+                    compat.closeFd(wfd);
                     b.wfd = null;
                 }
             }
@@ -733,15 +734,15 @@ pub const Registry = struct {
         r.req_split = r.staged_split;
         r.req_key = r.staged_key;
         r.has_staged = false;
-        const now = std.time.milliTimestamp();
+        const now = compat.milliTimestamp();
         if (now >= r.next_try_ms) self.queue(r, @intCast(now), now);
     }
 
     /// Close a finished run and reap its painter without waiting.
     fn endBatch(self: *Registry, i: usize, now: i64) void {
         var b = self.batches.swapRemove(i);
-        if (b.wfd) |fd| posix.close(fd);
-        if (b.rfd) |fd| posix.close(fd);
+        if (b.wfd) |fd| compat.closeFd(fd);
+        if (b.rfd) |fd| compat.closeFd(fd);
         self.release(b.pid, now);
         b.deinit(self.allocator);
     }
@@ -766,10 +767,10 @@ pub const Registry = struct {
 
     /// Reap now if it has exited, otherwise leave it to `reapStrays`.
     fn release(self: *Registry, pid: posix.pid_t, now: i64) void {
-        if (posix.waitpid(pid, posix.W.NOHANG).pid != 0) return;
+        if (compat.waitpid(pid, posix.W.NOHANG).pid != 0) return;
         self.strays.append(self.allocator, .{ .pid = pid, .since_ms = now }) catch {
             posix.kill(pid, posix.SIG.KILL) catch {};
-            _ = posix.waitpid(pid, 0);
+            _ = compat.waitpid(pid, 0);
         };
     }
 
@@ -778,7 +779,7 @@ pub const Registry = struct {
         var i: usize = 0;
         while (i < self.strays.items.len) {
             const s = &self.strays.items[i];
-            if (posix.waitpid(s.pid, posix.W.NOHANG).pid != 0) {
+            if (compat.waitpid(s.pid, posix.W.NOHANG).pid != 0) {
                 _ = self.strays.swapRemove(i);
                 continue;
             }
@@ -909,7 +910,9 @@ pub const Registry = struct {
     /// Rewrite the `now_ms` value that closes the stored request.
     fn restamp(self: *Registry, r: *Region, now_ms: u64) !void {
         r.req.shrinkRetainingCapacity(r.req_split);
-        try r.req.writer(self.allocator).print("{d}}}", .{now_ms});
+        var num_buf: [32]u8 = undefined;
+        const suffix = std.fmt.bufPrint(&num_buf, "{d}}}", .{now_ms}) catch unreachable;
+        try r.req.appendSlice(self.allocator, suffix);
         std.mem.writeInt(u32, r.req.items[0..4], @intCast(r.req.items.len - 4), .big);
     }
 
@@ -918,7 +921,9 @@ pub const Registry = struct {
     fn buildInto(self: *Registry, out: *std.ArrayList(u8), r: *const Region, ctx: RequestContext) !usize {
         const start = out.items.len;
         try out.appendNTimes(self.allocator, 0, 4);
-        const w = out.writer(self.allocator);
+        var aw: std.Io.Writer.Allocating = .init(self.allocator);
+        defer aw.deinit();
+        const w = &aw.writer;
 
         try w.writeAll("{\"version\":1,\"select\":[");
         try writeJsonString(w, r.selector);
@@ -1005,13 +1010,14 @@ pub const Registry = struct {
             try w.writeAll(ctx.extra_json);
         }
         try w.writeAll("}},\"now_ms\":");
-        const split = out.items.len;
+        const split_rel = aw.written().len;
         try w.print("{d}}}", .{ctx.now_ms});
 
-        const len = out.items.len - start - 4;
-        if (len > MAX_FRAME) return error.FrameTooLarge;
-        std.mem.writeInt(u32, out.items[start..][0..4], @intCast(len), .big);
-        return split;
+        const payload = aw.written();
+        if (payload.len > MAX_FRAME) return error.FrameTooLarge;
+        try out.appendSlice(self.allocator, payload);
+        std.mem.writeInt(u32, out.items[start..][0..4], @intCast(payload.len), .big);
+        return start + 4 + split_rel;
     }
 
     /// Read the painter's `regions` array: clickable rectangles with an id and
@@ -1156,7 +1162,7 @@ pub const Registry = struct {
             r.strip = parsed;
             r.strip_frames = fv.array.items;
             r.strip_at = 0;
-            r.strip_due_ms = std.time.milliTimestamp() + @as(i64, @intCast(r.next_frame_ms orelse 0));
+            r.strip_due_ms = compat.milliTimestamp() + @as(i64, @intCast(r.next_frame_ms orelse 0));
             retained = true;
             return true;
         }
@@ -1288,16 +1294,16 @@ fn spawnPainter(allocator: std.mem.Allocator, cmd: []const u8) !PainterIo {
     defer arena.deinit();
     const argv = try painterArgv(arena.allocator(), cmd);
 
-    const to_child = try posix.pipe2(.{ .CLOEXEC = true });
-    const from_child = posix.pipe2(.{ .CLOEXEC = true }) catch |err| {
-        posix.close(to_child[0]);
-        posix.close(to_child[1]);
+    const to_child = try compat.pipe2(.{ .CLOEXEC = true });
+    const from_child = compat.pipe2(.{ .CLOEXEC = true }) catch |err| {
+        compat.closeFd(to_child[0]);
+        compat.closeFd(to_child[1]);
         return err;
     };
-    defer posix.close(to_child[0]);
-    defer posix.close(from_child[1]);
-    errdefer posix.close(to_child[1]);
-    errdefer posix.close(from_child[0]);
+    defer compat.closeFd(to_child[0]);
+    defer compat.closeFd(from_child[1]);
+    errdefer compat.closeFd(to_child[1]);
+    errdefer compat.closeFd(from_child[0]);
 
     var actions: SpawnFileActions = .{};
     if (posix_spawn_file_actions_init(&actions) != 0) return error.SpawnFailed;
@@ -1319,13 +1325,13 @@ fn painterArgv(arena: std.mem.Allocator, cmd: []const u8) ![:null]?[*:0]const u8
     if (plainWords(cmd)) {
         var list: std.ArrayList(?[*:0]const u8) = .empty;
         var it = std.mem.tokenizeScalar(u8, cmd, ' ');
-        while (it.next()) |word| try list.append(arena, try arena.dupeZ(u8, word));
+        while (it.next()) |word| try list.append(arena, try arena.dupeSentinel(u8, word, 0));
         return list.toOwnedSliceSentinel(arena, null);
     }
     const argv = try arena.allocSentinel(?[*:0]const u8, 3, null);
     argv[0] = "/bin/sh";
     argv[1] = "-c";
-    argv[2] = try arena.dupeZ(u8, cmd);
+    argv[2] = try arena.dupeSentinel(u8, cmd, 0);
     return argv;
 }
 
@@ -1504,7 +1510,7 @@ test "fetches a run frame from its own child without blocking" {
             try std.testing.expect(!snap.stale);
             return;
         }
-        std.Thread.sleep(std.time.ns_per_ms);
+        compat.sleepNs(std.time.ns_per_ms);
     }
     return error.PainterFrameNeverArrived;
 }
@@ -1512,11 +1518,11 @@ test "fetches a run frame from its own child without blocking" {
 /// How many descriptors this process holds. A leak per fetch is invisible in
 /// any single render and fatal after a thousand of them.
 fn openFdCount() usize {
-    var dir = std.fs.openDirAbsolute("/proc/self/fd", .{ .iterate = true }) catch return 0;
-    defer dir.close();
+    var dir = compat.openDir("/proc/self/fd", .{ .iterate = true }) catch return 0;
+    defer dir.close(compat.io());
     var it = dir.iterate();
     var n: usize = 0;
-    while (it.next() catch null) |_| n += 1;
+    while (it.next(compat.io()) catch null) |_| n += 1;
     return n;
 }
 
@@ -1541,7 +1547,7 @@ test "fetching many times leaks no descriptors" {
     while (warm < 40) : (warm += 1) {
         _ = reg.snapshot(spec, .{ .now_ms = 1 });
         reg.poll();
-        std.Thread.sleep(std.time.ns_per_ms);
+        compat.sleepNs(std.time.ns_per_ms);
     }
     const before = openFdCount();
 
@@ -1552,7 +1558,7 @@ test "fetching many times leaks no descriptors" {
         r.next_try_ms = 0;
         _ = reg.snapshot(spec, .{ .now_ms = @intCast(i) });
         reg.poll();
-        std.Thread.sleep(std.time.ns_per_ms);
+        compat.sleepNs(std.time.ns_per_ms);
     }
     const after = openFdCount();
     if (after > before + 8) {
@@ -1576,7 +1582,7 @@ test "a painter that never answers leaves the region empty and never blocks" {
         .exec = "cat >/dev/null",
     };
 
-    var timer = try std.time.Timer.start();
+    var timer = try compat.Timer.start();
     var i: usize = 0;
     while (i < 200) : (i += 1) {
         const snap = reg.snapshot(spec, .{ .now_ms = @intCast(i) });
@@ -1625,9 +1631,9 @@ test "backoff grows and a good frame clears it" {
 /// A painter that logs one line per run to `log` and answers with `replies` in
 /// order, 20ms apart, without reading its requests.
 fn framedReplies(allocator: std.mem.Allocator, log: []const u8, replies: []const []const u8) ![]u8 {
-    var script: std.ArrayList(u8) = .empty;
-    defer script.deinit(allocator);
-    const w = script.writer(allocator);
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    errdefer aw.deinit();
+    const w = &aw.writer;
     try w.print("echo run >> '{s}'", .{log});
     for (replies) |reply| {
         const n = reply.len;
@@ -1635,7 +1641,7 @@ fn framedReplies(allocator: std.mem.Allocator, log: []const u8, replies: []const
             (n >> 24) & 0xff, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff, reply,
         });
     }
-    return script.toOwnedSlice(allocator);
+    return aw.toOwnedSlice();
 }
 
 fn pollUntilDone(reg: *Registry, specs: []const Spec) !void {
@@ -1647,7 +1653,7 @@ fn pollUntilDone(reg: *Registry, specs: []const Spec) !void {
             if (reg.snapshot(s, .{ .now_ms = 1 }).done) done += 1;
         }
         if (done == specs.len) return;
-        std.Thread.sleep(std.time.ns_per_ms);
+        compat.sleepNs(std.time.ns_per_ms);
     }
     return error.PainterFramesNeverArrived;
 }
@@ -1656,7 +1662,7 @@ test "regions due together share one painter run" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(allocator, ".");
+    const dir = try tmp.dir.realPathFileAlloc(compat.io(), ".", allocator);
     defer allocator.free(dir);
     const log = try std.fs.path.join(allocator, &.{ dir, "runs" });
     defer allocator.free(log);
@@ -1686,7 +1692,7 @@ test "regions due together share one painter run" {
     for (specs, [_][]const u8{ "a", "b", "c" }) |s, text| {
         try std.testing.expectEqualStrings(text, reg.snapshot(s, .{ .now_ms = 1 }).runs[0].text);
     }
-    const runs = try tmp.dir.readFileAlloc(allocator, "runs", 1024);
+    const runs = try tmp.dir.readFileAlloc(compat.io(), "runs", allocator, .limited(1024));
     defer allocator.free(runs);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, runs, "run\n"));
 
@@ -1760,8 +1766,8 @@ test "only an answer that differs asks for a redraw" {
     try std.testing.expect(reg.takeChanged());
 }
 
-fn countRuns(dir: std.fs.Dir, allocator: std.mem.Allocator) !usize {
-    const runs = dir.readFileAlloc(allocator, "runs", 4096) catch |err| switch (err) {
+fn countRuns(dir: std.Io.Dir, allocator: std.mem.Allocator) !usize {
+    const runs = dir.readFileAlloc(compat.io(), "runs", allocator, .limited(4096)) catch |err| switch (err) {
         error.FileNotFound => return 0,
         else => return err,
     };
@@ -1773,7 +1779,7 @@ test "a drawn region refreshes itself, one no longer drawn does not" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(allocator, ".");
+    const dir = try tmp.dir.realPathFileAlloc(compat.io(), ".", allocator);
     defer allocator.free(dir);
     const log = try std.fs.path.join(allocator, &.{ dir, "runs" });
     defer allocator.free(log);
@@ -1795,7 +1801,7 @@ test "a drawn region refreshes itself, one no longer drawn does not" {
     while (try countRuns(tmp.dir, allocator) < 2) : (spins += 1) {
         if (spins > 2000) return error.RegionNeverRefreshed;
         reg.poll();
-        std.Thread.sleep(std.time.ns_per_ms);
+        compat.sleepNs(std.time.ns_per_ms);
     }
 
     // A frame that does not draw it retires it.
@@ -1804,12 +1810,12 @@ test "a drawn region refreshes itself, one no longer drawn does not" {
     while (reg.busy()) : (spins += 1) {
         if (spins > 2000) return error.RunNeverFinished;
         reg.poll();
-        std.Thread.sleep(std.time.ns_per_ms);
+        compat.sleepNs(std.time.ns_per_ms);
     }
     const settled = try countRuns(tmp.dir, allocator);
     for (0..100) |_| {
         reg.poll();
-        std.Thread.sleep(std.time.ns_per_ms);
+        compat.sleepNs(std.time.ns_per_ms);
     }
     try std.testing.expectEqual(settled, try countRuns(tmp.dir, allocator));
 }
@@ -1818,7 +1824,7 @@ test "a request that changes is sent at once, even behind one in flight" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const dir = try tmp.dir.realpathAlloc(allocator, ".");
+    const dir = try tmp.dir.realPathFileAlloc(compat.io(), ".", allocator);
     defer allocator.free(dir);
     const log = try std.fs.path.join(allocator, &.{ dir, "runs" });
     defer allocator.free(log);
@@ -1844,7 +1850,7 @@ test "a request that changes is sent at once, even behind one in flight" {
     while (try countRuns(tmp.dir, allocator) < 2 or reg.busy()) : (spins += 1) {
         if (spins > 2000) return error.StagedRequestNeverSent;
         reg.poll();
-        std.Thread.sleep(std.time.ns_per_ms);
+        compat.sleepNs(std.time.ns_per_ms);
     }
     try std.testing.expect(std.mem.indexOf(u8, r.req.items, "\"/b\"") != null);
 }

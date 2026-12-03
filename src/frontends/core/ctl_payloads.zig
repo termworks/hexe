@@ -496,7 +496,7 @@ pub fn readPopChoosePayload(
 
 test "PaneInfoPayload deinit clears optional owned strings" {
     var payload = PaneInfoPayload{
-        .uuid = [_]u8{'p'} ** 32,
+        .uuid = @splat('p'),
         .name = try std.testing.allocator.dupe(u8, "name"),
         .fg_name = try std.testing.allocator.dupe(u8, "shell"),
         .fg_pid = 42,
@@ -505,11 +505,11 @@ test "PaneInfoPayload deinit clears optional owned strings" {
 }
 
 test "readPaneCwdPayload reads shared cwd response body" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try core.compat.pipe();
+    defer core.compat.closeFd(pipe_fds[0]);
+    defer core.compat.closeFd(pipe_fds[1]);
 
-    const uuid = [_]u8{'c'} ** 32;
+    const uuid: [32]u8 = @splat('c');
     const cwd = "/tmp/hexe";
     const body = wire.PaneCwd{
         .uuid = uuid,
@@ -532,11 +532,11 @@ test "readPaneCwdPayload reads shared cwd response body" {
 }
 
 test "readPaneInfoPayload extracts shared pane name and foreground process" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try core.compat.pipe();
+    defer core.compat.closeFd(pipe_fds[0]);
+    defer core.compat.closeFd(pipe_fds[1]);
 
-    const uuid = [_]u8{'i'} ** 32;
+    const uuid: [32]u8 = @splat('i');
     const name = "pikachu";
     const fg = "zsh";
     const body = wire.PaneInfoResp{
@@ -564,8 +564,8 @@ test "readPaneInfoPayload extracts shared pane name and foreground process" {
         .created_at = 0,
         .sticky_key = 0,
         .has_sticky_key = 0,
-        .created_from = .{0} ** 32,
-        .focused_from = .{0} ** 32,
+        .created_from = @splat(0),
+        .focused_from = @splat(0),
         .has_created_from = 0,
         .has_focused_from = 0,
         .name_len = @intCast(name.len),
@@ -599,11 +599,11 @@ test "readPaneInfoPayload extracts shared pane name and foreground process" {
 }
 
 test "readPaneUuidPayload extracts pane uuid and drains trailing bytes" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try core.compat.pipe();
+    defer core.compat.closeFd(pipe_fds[0]);
+    defer core.compat.closeFd(pipe_fds[1]);
 
-    const uuid = [_]u8{'u'} ** 32;
+    const uuid: [32]u8 = @splat('u');
     const body = wire.PaneUuid{ .uuid = uuid };
     try wire.writeAll(pipe_fds[1], std.mem.asBytes(&body));
     try wire.writeAll(pipe_fds[1], "xx");
@@ -619,11 +619,11 @@ test "readPaneUuidPayload extracts pane uuid and drains trailing bytes" {
 }
 
 test "readShellEventPayload extracts command lifecycle metadata" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try core.compat.pipe();
+    defer core.compat.closeFd(pipe_fds[0]);
+    defer core.compat.closeFd(pipe_fds[1]);
 
-    const uuid = [_]u8{'h'} ** 32;
+    const uuid: [32]u8 = @splat('h');
     const cmd = "make test";
     const cwd = "/tmp/hexe";
     const body = wire.ForwardedShellEvent{
@@ -662,11 +662,11 @@ test "readShellEventPayload extracts command lifecycle metadata" {
 }
 
 test "readSendKeysPayload extracts target uuid and bytes" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try core.compat.pipe();
+    defer core.compat.closeFd(pipe_fds[0]);
+    defer core.compat.closeFd(pipe_fds[1]);
 
-    const uuid = [_]u8{'k'} ** 32;
+    const uuid: [32]u8 = @splat('k');
     const bytes = "hello";
     const body = wire.SendKeys{
         .uuid = uuid,
@@ -689,9 +689,9 @@ test "readSendKeysPayload extracts target uuid and bytes" {
 }
 
 test "readNotifyPayload extracts owned notification message" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try core.compat.pipe();
+    defer core.compat.closeFd(pipe_fds[0]);
+    defer core.compat.closeFd(pipe_fds[1]);
 
     const message = "hello mux";
     const body = wire.Notify{ .msg_len = @intCast(message.len) };
@@ -711,11 +711,11 @@ test "readNotifyPayload extracts owned notification message" {
 }
 
 test "readTargetedNotifyPayload extracts target, duration, and message" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try core.compat.pipe();
+    defer core.compat.closeFd(pipe_fds[0]);
+    defer core.compat.closeFd(pipe_fds[1]);
 
-    const uuid = [_]u8{'n'} ** 32;
+    const uuid: [32]u8 = @splat('n');
     const message = "hello pane";
     const body = wire.TargetedNotify{
         .uuid = uuid,
@@ -740,11 +740,11 @@ test "readTargetedNotifyPayload extracts target, duration, and message" {
 }
 
 test "readFocusMovePayload maps wire direction to frontend direction" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try core.compat.pipe();
+    defer core.compat.closeFd(pipe_fds[0]);
+    defer core.compat.closeFd(pipe_fds[1]);
 
-    const uuid = [_]u8{'f'} ** 32;
+    const uuid: [32]u8 = @splat('f');
     const body = wire.FocusMove{
         .uuid = uuid,
         .dir = 2,
@@ -763,11 +763,11 @@ test "readFocusMovePayload maps wire direction to frontend direction" {
 }
 
 test "readExitIntentPayload extracts target uuid" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try core.compat.pipe();
+    defer core.compat.closeFd(pipe_fds[0]);
+    defer core.compat.closeFd(pipe_fds[1]);
 
-    const uuid = [_]u8{'x'} ** 32;
+    const uuid: [32]u8 = @splat('x');
     const body = wire.ExitIntent{ .uuid = uuid };
     try wire.writeAll(pipe_fds[1], std.mem.asBytes(&body));
 
@@ -782,11 +782,11 @@ test "readExitIntentPayload extracts target uuid" {
 }
 
 test "readPopConfirmPayload extracts popup target and message" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try core.compat.pipe();
+    defer core.compat.closeFd(pipe_fds[0]);
+    defer core.compat.closeFd(pipe_fds[1]);
 
-    const uuid = [_]u8{'p'} ** 32;
+    const uuid: [32]u8 = @splat('p');
     const message = "continue?";
     const body = wire.PopConfirm{
         .uuid = uuid,
@@ -811,11 +811,11 @@ test "readPopConfirmPayload extracts popup target and message" {
 }
 
 test "readPopChoosePayload extracts title and owned item list" {
-    const pipe_fds = try posix.pipe();
-    defer posix.close(pipe_fds[0]);
-    defer posix.close(pipe_fds[1]);
+    const pipe_fds = try core.compat.pipe();
+    defer core.compat.closeFd(pipe_fds[0]);
+    defer core.compat.closeFd(pipe_fds[1]);
 
-    const uuid = [_]u8{'o'} ** 32;
+    const uuid: [32]u8 = @splat('o');
     const title = "choose one";
     const first = "alpha";
     const second = "beta";

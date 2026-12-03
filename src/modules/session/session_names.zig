@@ -1,6 +1,7 @@
 const std = @import("std");
 const store_mod = @import("store.zig");
 const core = @import("core");
+const compat = core.compat;
 
 pub fn isSessionNameInUse(
     store: *const store_mod.SessionStore,
@@ -59,7 +60,7 @@ pub fn resolveSessionName(
     }
 
     var uuid_bytes: [4]u8 = undefined;
-    std.crypto.random.bytes(&uuid_bytes);
+    compat.randomBytes(&uuid_bytes);
     const hex = std.fmt.bytesToHex(&uuid_bytes, .lower);
     const fallback = std.fmt.bufPrint(&buf, "{s}-{s}", .{ base_name, hex }) catch |err| {
         core.logging.logError("ses", "failed to format random session name fallback", err);

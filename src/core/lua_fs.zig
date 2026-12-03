@@ -11,6 +11,7 @@
 //! more belongs behind a capability rather than on the module table.
 
 const std = @import("std");
+const compat = @import("compat.zig");
 const zlua = @import("zlua");
 
 const Lua = zlua.Lua;
@@ -36,16 +37,16 @@ fn fsLs(lstate: ?*LuaState) callconv(.c) c_int {
         return 1;
     };
 
-    var dir = std.fs.cwd().openDir(path, .{ .iterate = true }) catch {
+    var dir = compat.openDir(path, .{ .iterate = true }) catch {
         lua.pushNil();
         return 1;
     };
-    defer dir.close();
+    defer dir.close(compat.io());
 
     lua.createTable(0, 0);
     var n: i32 = 0;
     var it = dir.iterate();
-    while (it.next() catch null) |entry| {
+    while (it.next(compat.io()) catch null) |entry| {
         if (n >= MAX_ENTRIES) break;
         n += 1;
 
@@ -58,13 +59,13 @@ fn fsLs(lstate: ?*LuaState) callconv(.c) c_int {
         // mtime, so a caller can order by age. Newest-first is how a client
         // picks between several sockets when it was given no name.
         var mtime: i64 = 0;
-        if (dir.statFile(entry.name)) |st| {
-            mtime = @intCast(@divTrunc(st.mtime, std.time.ns_per_s));
+        if (dir.statFile(compat.io(), entry.name, .{})) |st| {
+            mtime = st.mtime.toSeconds();
         } else |_| {}
         lua.pushInteger(mtime);
         lua.setField(-2, "mtime");
 
-        lua.rawSetIndex(-2, n);
+        lua.setIndexRaw(-2, n);
     }
     return 1;
 }
@@ -77,16 +78,21 @@ fn fsRead(lstate: ?*LuaState) callconv(.c) c_int {
         lua.pushNil();
         return 1;
     };
-    const f = std.fs.cwd().openFile(path, .{}) catch {
+    const f = compat.openFile(path, .{}) catch {
         lua.pushNil();
         return 1;
     };
-    defer f.close();
+    defer f.close(compat.io());
     var buf: [MAX_READ]u8 = undefined;
-    const n = f.readAll(&buf) catch {
-        lua.pushNil();
-        return 1;
-    };
+    var n: usize = 0;
+    while (n < buf.len) {
+        const got = compat.fileRead(f, buf[n..]) catch {
+            lua.pushNil();
+            return 1;
+        };
+        if (got == 0) break;
+        n += got;
+    }
     if (n >= MAX_READ) {
         lua.pushNil();
         return 1;

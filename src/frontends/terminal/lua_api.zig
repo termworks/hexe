@@ -109,7 +109,7 @@ fn liveState(lua: *Lua) ?*State {
     _ = lua.getField(zlua.registry_index, LIVE_STATE_KEY);
     defer lua.pop(1);
     if (lua.typeOf(-1) != .light_userdata) return null;
-    const ptr = lua.toPointer(-1) catch return null;
+    const ptr = lua.toPointer(-1) orelse return null;
     return @ptrFromInt(@intFromPtr(ptr));
 }
 
@@ -206,6 +206,11 @@ pub fn pushPaneTable(lua: *Lua, state: *State, pane: *Pane, pane_index: usize) v
     // mirrors input or renders a preview MUST hard-stop on this — without it
     // there is no way for Lua to know, and a sudo prompt looks like any other.
     setBool(lua, "password_input", pane.vt.terminal.flags.password_input);
+    setBool(lua, "dnd_accepting", pane.vt.dnd_accepting);
+    setBool(lua, "command_running", pane.vt.command_running);
+    if (pane.vt.last_exit_code) |code| {
+        setInt(lua, "last_exit_code", code);
+    }
     setBool(lua, "scrolled", pane.isScrolled());
     const cursor = pane.getCursorPos();
     setInt(lua, "cursor_x", cursor.x);
@@ -226,7 +231,7 @@ pub fn pushPaneTable(lua: *Lua, state: *State, pane: *Pane, pane_index: usize) v
         });
         setOptInt(lua, "created_at", if (proc.created_at != 0) proc.created_at else null);
         setOptInt(lua, "age_ms", if (proc.created_at != 0)
-            @max(std.time.milliTimestamp() - proc.created_at * 1000, 0)
+            @max(core.compat.milliTimestamp() - proc.created_at * 1000, 0)
         else
             null);
         setOptStr(lua, "process", proc.name);
@@ -274,7 +279,7 @@ pub fn pushPaneTable(lua: *Lua, state: *State, pane: *Pane, pane_index: usize) v
     setBool(lua, "attention", pane.status_state.needsAttentionNow(focused));
     setOptInt(lua, "last_output_ms", if (pane.last_output_ms != 0) pane.last_output_ms else null);
     setOptInt(lua, "idle_ms", if (pane.last_output_ms != 0)
-        @max(std.time.milliTimestamp() - pane.last_output_ms, 0)
+        @max(core.compat.milliTimestamp() - pane.last_output_ms, 0)
     else
         null);
 
@@ -296,7 +301,7 @@ pub fn pushPaneTable(lua: *Lua, state: *State, pane: *Pane, pane_index: usize) v
                 if (fs.visible and pt < state.view.tab_views.items.len) {
                     n += 1;
                     lua.pushInteger(@as(i64, @intCast(pt)) + 1);
-                    lua.rawSetIndex(-2, n);
+                    lua.setIndexRaw(-2, n);
                 }
             } else {
                 var t: usize = 0;
@@ -304,7 +309,7 @@ pub fn pushPaneTable(lua: *Lua, state: *State, pane: *Pane, pane_index: usize) v
                     if ((fs.tab_visible & (@as(u64, 1) << @intCast(t))) != 0) {
                         n += 1;
                         lua.pushInteger(@as(i64, @intCast(t)) + 1);
-                        lua.rawSetIndex(-2, n);
+                        lua.setIndexRaw(-2, n);
                     }
                 }
             }
@@ -611,7 +616,7 @@ const Collector = struct {
         }
         self.out += 1;
         pushPaneTable(self.lua, self.state, pane, index);
-        self.lua.rawSetIndex(-2, self.out);
+        self.lua.setIndexRaw(-2, self.out);
     }
 };
 
@@ -694,7 +699,7 @@ fn hexe_tabs(lstate: ?*LuaState) callconv(.c) c_int {
         } else {
             setOptStr(lua, "focused_uuid", null);
         }
-        lua.rawSetIndex(-2, @intCast(i + 1));
+        lua.setIndexRaw(-2, @intCast(i + 1));
     }
     return 1;
 }
@@ -854,14 +859,7 @@ fn hexe_env(lstate: ?*LuaState) callconv(.c) c_int {
         lua.pushNil();
         return 1;
     };
-    var buf: [256]u8 = undefined;
-    if (name.len >= buf.len) {
-        lua.pushNil();
-        return 1;
-    }
-    @memcpy(buf[0..name.len], name);
-    buf[name.len] = 0;
-    const value = std.posix.getenv(buf[0..name.len :0]) orelse {
+    const value = core.compat.getenv(name) orelse {
         lua.pushNil();
         return 1;
     };
@@ -980,7 +978,7 @@ fn hexe_draw(lstate: ?*LuaState) callconv(.c) c_int {
     }
 
     const ttl = optU16(lua, 2, "ttl_ms", 0);
-    const expires_at: i64 = if (ttl == 0) 0 else std.time.milliTimestamp() + @as(i64, ttl);
+    const expires_at: i64 = if (ttl == 0) 0 else core.compat.milliTimestamp() + @as(i64, ttl);
 
     // The caller's bytes. A drawing renders nothing itself and asks nothing to
     // render for it: whoever wants a painter runs one and sends what it draws.
@@ -991,11 +989,51 @@ fn hexe_draw(lstate: ?*LuaState) callconv(.c) c_int {
     // afterwards, so it renders through the same surface VT as any other
     // content -- including the half-block fallback on a terminal with no
     // graphics.
-    const content = if (optOwnedString(lua, 2, "image", allocator)) |path| blk: {
+    var image_path: ?[]u8 = null;
+    errdefer if (image_path) |p| allocator.free(p);
+    var image_b64: ?[]u8 = null;
+    errdefer if (image_b64) |b| allocator.free(b);
+    var image_px_w: u16 = 0;
+    var image_px_h: u16 = 0;
+    var image_format: drawings_mod.Drawing.ImageFormat = .png;
+
+    const content: []u8 = if (optOwnedString(lua, 2, "image", allocator)) |path| blk: {
+        if (state.renderer.vx.caps.kitty_graphics) {
+            const dims = core.image_encode.probePngDimensions(path) catch |err| {
+                allocator.free(path);
+                core.logging.logError("terminal", "failed to probe image for drawing", err);
+                lua.pushBoolean(false);
+                return 1;
+            };
+            image_path = path;
+            image_px_w = dims.width;
+            image_px_h = dims.height;
+            image_format = .png;
+            break :blk allocator.alloc(u8, 0) catch {
+                lua.pushBoolean(false);
+                return 1;
+            };
+        }
         defer allocator.free(path);
         const id = core.image_encode.idForName(name);
         break :blk core.image_encode.fromFile(allocator, path, width, height, id) catch |err| {
             core.logging.logError("terminal", "failed to place an image for a drawing", err);
+            lua.pushBoolean(false);
+            return 1;
+        };
+    } else if (optOwnedString(lua, 2, "image_base64", allocator)) |b64| blk: {
+        image_b64 = b64;
+        image_px_w = optU16(lua, 2, "image_width", width * @max(core.vt.cell_px.w, 1));
+        image_px_h = optU16(lua, 2, "image_height", height * @max(core.vt.cell_px.h, 1));
+        if (optOwnedString(lua, 2, "image_format", allocator)) |fmt_s| {
+            defer allocator.free(fmt_s);
+            if (std.mem.eql(u8, fmt_s, "rgb")) {
+                image_format = .rgb;
+            } else if (std.mem.eql(u8, fmt_s, "rgba")) {
+                image_format = .rgba;
+            }
+        }
+        break :blk allocator.alloc(u8, 0) catch {
             lua.pushBoolean(false);
             return 1;
         };
@@ -1010,17 +1048,26 @@ fn hexe_draw(lstate: ?*LuaState) callconv(.c) c_int {
         return 1;
     };
 
+    const old_img_id = state.drawings.vaxisImageId(name);
     state.drawings.put(.{
         .name = owned_name,
         .anchor = anchor,
         .width = width,
         .height = height,
         .content = content,
+        .image_path = image_path,
+        .image_b64 = image_b64,
+        .image_px_w = image_px_w,
+        .image_px_h = image_px_h,
+        .image_format = image_format,
         .expires_at = expires_at,
     }) catch {
         lua.pushBoolean(false);
         return 1;
     };
+    state.drawings.freeRemovedImage(old_img_id, &state.renderer.vx, std.Io.File.stdout());
+    image_path = null;
+    image_b64 = null;
     state.needs_render = true;
     lua.pushBoolean(true);
     return 1;
@@ -1037,9 +1084,91 @@ fn hexe_undraw(lstate: ?*LuaState) callconv(.c) c_int {
         lua.pushBoolean(false);
         return 1;
     };
+    const old_img_id = state.drawings.vaxisImageId(name);
     const removed = state.drawings.remove(name);
-    if (removed) state.needs_render = true;
+    if (removed) {
+        state.drawings.freeRemovedImage(old_img_id, &state.renderer.vx, std.Io.File.stdout());
+        state.needs_render = true;
+    }
     lua.pushBoolean(removed);
+    return 1;
+}
+
+fn hexe_request_clipboard(lstate: ?*LuaState) callconv(.c) c_int {
+    const lua: *Lua = @ptrCast(lstate orelse return 0);
+    const state = liveState(lua) orelse {
+        lua.pushBoolean(false);
+        return 1;
+    };
+    const ok = @import("loop_input.zig").requestHostClipboard(state);
+    lua.pushBoolean(ok);
+    return 1;
+}
+
+/// `ctx.drop_files([selector,] path_or_table)` — deliver file paths via Kitty
+/// OSC 72 DnD when the pane registered for drops, or fall back to pasting paths.
+fn hexe_drop_files(lstate: ?*LuaState) callconv(.c) c_int {
+    const lua: *Lua = @ptrCast(lstate orelse return 0);
+    const state = liveState(lua) orelse {
+        lua.pushBoolean(false);
+        return 1;
+    };
+    const has_sel = lua.typeOf(2) == .string or lua.typeOf(2) == .table;
+    const pane = (if (has_sel) resolvePane(lua, state, 1) else focusedPane(state)) orelse {
+        lua.pushBoolean(false);
+        return 1;
+    };
+    const arg_idx: i32 = if (has_sel) 2 else 1;
+
+    var paths: std.ArrayList([]const u8) = .empty;
+    defer paths.deinit(state.allocator);
+
+    if (lua.typeOf(arg_idx) == .string) {
+        if (lua.toString(arg_idx)) |s| {
+            paths.append(state.allocator, s) catch {};
+        } else |_| {}
+    } else if (lua.typeOf(arg_idx) == .table) {
+        var idx: i32 = 1;
+        while (idx <= 64) : (idx += 1) {
+            const ty = lua.getIndex(arg_idx, idx);
+            if (ty == .string) {
+                if (lua.toString(-1)) |s| {
+                    paths.append(state.allocator, s) catch {};
+                } else |_| {}
+            }
+            lua.pop(1);
+            if (ty != .string) break;
+        }
+    }
+    if (paths.items.len == 0) {
+        lua.pushBoolean(false);
+        return 1;
+    }
+
+    const cur = pane.vt.getCursor();
+    if (pane.vt.dropPaths(paths.items, cur.x, cur.y) catch false) {
+        const replies = pane.vt.takePtyResponses();
+        if (replies.len > 0) {
+            defer pane.vt.allocator.free(replies);
+            state.writePaneInput(pane, replies);
+        }
+        lua.pushBoolean(true);
+        return 1;
+    }
+
+    // Fallback for panes that haven't registered for OSC 72: send paths as text.
+    var fallback: std.ArrayList(u8) = .empty;
+    defer fallback.deinit(state.allocator);
+    for (paths.items, 0..) |p, i| {
+        if (i > 0) fallback.append(state.allocator, ' ') catch break;
+        fallback.appendSlice(state.allocator, p) catch break;
+    }
+    if (fallback.items.len > 0) {
+        state.writePaneInput(pane, fallback.items);
+        lua.pushBoolean(true);
+        return 1;
+    }
+    lua.pushBoolean(false);
     return 1;
 }
 
@@ -1262,7 +1391,7 @@ fn hexe_attention(lstate: ?*LuaState) callconv(.c) c_int {
         setBool(lua, "is_float", item.is_float);
         setOptInt(lua, "tab", if (item.tab_idx) |t| @intCast(t + 1) else null);
         setOptInt(lua, "updated_at_ms", if (item.updated_at_ms != 0) item.updated_at_ms else null);
-        lua.rawSetIndex(-2, @intCast(i + 1));
+        lua.setIndexRaw(-2, @intCast(i + 1));
     }
     return 1;
 }
@@ -1717,7 +1846,7 @@ fn hexe_capture(lstate: ?*LuaState) callconv(.c) c_int {
     }
 
     const c = &state.capture;
-    const live = c.active(std.time.milliTimestamp());
+    const live = c.active(core.compat.milliTimestamp());
     lua.createTable(0, 3);
     setBool(lua, "capturing", live);
     if (live and c.pane != null) {
@@ -1994,7 +2123,7 @@ fn hexe_config(lstate: ?*LuaState) callconv(.c) c_int {
         setBool(lua, "exclusive", f.attributes.exclusive);
         setBool(lua, "isolated", f.attributes.isolated);
         setBool(lua, "destroy", f.attributes.destroy);
-        lua.rawSetIndex(-2, @intCast(i + 1));
+        lua.setIndexRaw(-2, @intCast(i + 1));
     }
     lua.setField(-2, "floats");
 
@@ -2028,25 +2157,36 @@ fn rowsForBudget(pane: *Pane, max_bytes: usize) usize {
     return @max(max_bytes / (cols * 4 + 1), 1);
 }
 
-/// Text between two viewport rows of a pane, inclusive.
-///
-/// Goes through ghostty's own `selectionString` rather than decoding cells by
-/// hand: it already handles wide cells, spacer tails and graphemes. The CALLER
-/// bounds the row span, which is what keeps the allocation bounded — one row is
-/// at most `cols * 4` bytes.
+fn readFormat(lua: *Lua, idx: i32) ghostty.formatter.Format {
+    if (lua.typeOf(idx) != .table) return .plain;
+    const ty = lua.getField(idx, "format");
+    defer lua.pop(1);
+    if (ty != .string) return .plain;
+    const s = lua.toString(-1) catch return .plain;
+    if (std.mem.eql(u8, s, "vt")) return .vt;
+    if (std.mem.eql(u8, s, "html")) return .html;
+    return .plain;
+}
+
 /// The pane's whole visible screen as text, caller owns it.
-///
-/// So a viewer joining a stream sees the pane as it looks now rather than a
-/// blank rectangle until something is printed next.
 pub fn paneScreenText(allocator: std.mem.Allocator, pane: *Pane) ?[]u8 {
     const rows: usize = pane.vt.terminal.rows;
     if (rows == 0) return null;
-    return extractRows(allocator, pane, 0, rows - 1);
+    return extractRowsFormatted(allocator, pane, 0, rows - 1, .plain);
 }
 
 fn extractRows(allocator: std.mem.Allocator, pane: *Pane, top: usize, bottom: usize) ?[]u8 {
-    const screen = pane.vt.terminal.screens.active;
-    const pages = &screen.pages;
+    return extractRowsFormatted(allocator, pane, top, bottom, .plain);
+}
+
+fn extractRowsFormatted(
+    allocator: std.mem.Allocator,
+    pane: *Pane,
+    top: usize,
+    bottom: usize,
+    emit: ghostty.formatter.Format,
+) ?[]u8 {
+    const pages = &pane.vt.terminal.screens.active.pages;
     const cols = pane.vt.terminal.cols;
     if (cols == 0) return null;
 
@@ -2054,9 +2194,7 @@ fn extractRows(allocator: std.mem.Allocator, pane: *Pane, top: usize, bottom: us
     const end_pin = pages.pin(.{ .viewport = .{ .x = @intCast(cols - 1), .y = @intCast(bottom) } }) orelse return null;
 
     const sel = ghostty.Selection.init(start_pin, end_pin, false);
-    const text_z = screen.selectionString(allocator, .{ .sel = sel, .trim = true }) catch return null;
-    defer allocator.free(text_z);
-    return allocator.dupe(u8, std.mem.sliceTo(text_z, 0)) catch null;
+    return pane.vt.formatSelection(allocator, sel, emit, true) catch null;
 }
 
 /// `ctx.line([selector,] n)` — one row of the viewport, 0-based from the top;
@@ -2137,22 +2275,20 @@ fn hexe_screen_text(lstate: ?*LuaState) callconv(.c) c_int {
         lua.pushNil();
         return 1;
     };
-    const max_bytes = readMaxBytes(lua, if (sel_first) 2 else 1);
+    const opts_idx: i32 = if (sel_first) 2 else 1;
+    const max_bytes = readMaxBytes(lua, opts_idx);
+    const emit = readFormat(lua, opts_idx);
 
     const rows: usize = pane.vt.terminal.rows;
     if (rows == 0) {
         lua.pushNil();
         return 1;
     }
-    // When the budget cannot hold the whole viewport, anchor the window at the
-    // cursor rather than at the last row. On a mostly-blank screen the bottom
-    // rows are empty, so a capped read there returns nothing at all — which
-    // looks exactly like "the pane has no text".
     const budget_rows = @min(rowsForBudget(pane, max_bytes), rows);
     const anchor: usize = if (budget_rows >= rows) rows - 1 else @min(@as(usize, pane.vt.getCursor().y), rows - 1);
     const bottom = @max(anchor, budget_rows - 1);
     const top = bottom + 1 - budget_rows;
-    const text = extractRows(state.allocator, pane, top, bottom) orelse {
+    const text = extractRowsFormatted(state.allocator, pane, top, bottom, emit) orelse {
         lua.pushNil();
         return 1;
     };
@@ -2271,7 +2407,7 @@ fn hexe_verbs(lstate: ?*LuaState) callconv(.c) c_int {
             setStr(lua, "name", std.mem.span(e.name.ptr));
             setStr(lua, "about", e.about);
             setStr(lua, "access", needs.name());
-            lua.rawSetIndex(-2, n);
+            lua.setIndexRaw(-2, n);
         }
     }
     return 1;
@@ -2349,6 +2485,8 @@ const ENTRIES = [_]Entry{
     .{ .name = "env", .func = hexe_env, .about = "a pane's environment", .needs = .screen, .pane_local = true },
     .{ .name = "act", .func = hexe_act, .about = "perform a bound action by name" },
     .{ .name = "notify", .func = hexe_notify, .about = "put a line in front of the user", .needs = .popup },
+    .{ .name = "request_clipboard", .func = hexe_request_clipboard, .about = "request host system clipboard via OSC 52", .needs = .screen },
+    .{ .name = "drop_files", .func = hexe_drop_files, .about = "drop file paths onto a pane (OSC 72 DnD or paste fallback)", .needs = .typing, .pane_local = true },
     .{ .name = "draw", .func = hexe_draw, .about = "put something on the screen and leave it there", .needs = .popup },
     .{ .name = "undraw", .func = hexe_undraw, .about = "take a drawing back off the screen", .needs = .popup },
     .{ .name = "send", .func = hexe_send, .about = "write bytes into a pane, uninterpreted", .needs = .typing, .pane_local = true },
@@ -2393,10 +2531,7 @@ const API_TABLE_KEY = "_hexe_live_api";
 /// building — with no error, because the call still succeeded and just returned
 /// something else.
 pub fn install(rt: *LuaRuntime) void {
-    _ = rt.lua.getGlobal("hexe") catch {
-        log.warn("hexe global missing; live query API not installed", .{});
-        return;
-    };
+    _ = rt.lua.getGlobal("hexe");
     if (rt.lua.typeOf(-1) != .table) {
         rt.lua.pop(1);
         log.warn("hexe global is not a table; live query API not installed", .{});

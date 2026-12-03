@@ -162,8 +162,8 @@ fn slotKey(buf: []u8, pane: *const Pane, edge: Edge, slot: Slot) []const u8 {
 
 fn contextFor(extra: []const u8) core.regions.RequestContext {
     return .{
-        .now_ms = @intCast(std.time.milliTimestamp()),
-        .home = std.posix.getenv("HOME"),
+        .now_ms = @intCast(core.compat.milliTimestamp()),
+        .home = core.compat.getenv("HOME"),
         .extra_json = extra,
     };
 }
@@ -171,16 +171,15 @@ fn contextFor(extra: []const u8) core.regions.RequestContext {
 /// The slot's own identity, handed to the painter so one view can serve several
 /// slots and still know which one it is drawing.
 fn extraJson(buf: []u8, state: *State, pane: *const Pane, edge: Edge, slot: Slot) []const u8 {
-    var stream = std.io.fixedBufferStream(buf);
-    const w = stream.writer();
+    var w = std.Io.Writer.fixed(buf);
     w.writeAll("\"decor_edge\":") catch return "";
-    core.regions.writeJsonString(w, @tagName(edge)) catch return "";
+    core.regions.writeJsonString(&w, @tagName(edge)) catch return "";
     w.writeAll(",\"decor_slot\":") catch return "";
-    core.regions.writeJsonString(w, @tagName(slot)) catch return "";
+    core.regions.writeJsonString(&w, @tagName(slot)) catch return "";
     // The pane name is user-settable, so it is escaped rather than spliced.
     if (state.paneName(pane.uuid)) |name| {
         w.writeAll(",\"pane_name\":") catch return "";
-        core.regions.writeJsonString(w, name) catch return "";
+        core.regions.writeJsonString(&w, name) catch return "";
     }
     // What a share indicator is drawn from. Handed to every slot rather than
     // fetched by the painter, because the painter has no way to ask: the
@@ -196,7 +195,7 @@ fn extraJson(buf: []u8, state: *State, pane: *const Pane, edge: Edge, slot: Slot
     // The pane's own uuid, so a button can name its target instead of relying
     // on whichever pane happens to be focused when the click lands.
     w.writeAll(",\"pane_uuid\":") catch return "";
-    core.regions.writeJsonString(w, pane.uuid[0..]) catch return "";
+    core.regions.writeJsonString(&w, pane.uuid[0..]) catch return "";
 
     // The float's family, for a row of chips: `family` lists every member's
     // number, `family_index` says which one is on screen. Handed over rather
@@ -222,11 +221,11 @@ fn extraJson(buf: []u8, state: *State, pane: *const Pane, edge: Edge, slot: Slot
             w.print(",\"family_index\":{d}", .{fs.family_index}) catch return "";
         }
     }
-    return stream.getWritten();
+    return w.buffered();
 }
 
 /// Draw every configured slot around one pane.
-pub fn draw(state: *State, renderer: *Renderer, pane: *Pane, stdout: std.fs.File) void {
+pub fn draw(state: *State, renderer: *Renderer, pane: *Pane, stdout: std.Io.File) void {
     const cfg = &state.config.decor;
     if (!cfg.any()) return;
     const registry = core.regions.active orelse return;

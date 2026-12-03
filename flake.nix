@@ -9,7 +9,7 @@
   };
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs?rev=4c1018dae018162ec878d42fec712642d214fdfa";
+    nixpkgs.url = "github:NixOS/nixpkgs?rev=78cc855faf4382e44b781c23bf9f456b924ef0e2";
     flake-utils.url = "github:numtide/flake-utils";
     nixgl.url = "github:nix-community/nixGL";
   };
@@ -38,7 +38,7 @@
         };
 
         lib = pkgs.lib;
-        zig = pkgs.zig_0_15;
+        zig = pkgs.zig_0_17;
         version = builtins.head (builtins.match
           ''.*\.version = "([^"]+)";?.*''
           (builtins.readFile ./build.zig.zon));
@@ -62,7 +62,7 @@
           nativeBuildInputs = [ zig pkgs.gitMinimal pkgs.cacert ];
           outputHashMode = "recursive";
           outputHashAlgo = "sha256";
-          outputHash = "sha256-NJdbBj35S6bjGtjFhHPd5qZoR4FmDyCWwyPjAnwl9DE=";
+          outputHash = lib.fakeHash;
         } ''
           export HOME="$TMPDIR/home"
           export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache"
@@ -72,7 +72,7 @@
           cd source
           bash scripts/vendor-ghostty.sh
           bash scripts/vendor-yazap.sh
-          zig build --help -Doptimize=ReleaseFast -Dtarget=${zigTarget} > /dev/null
+          zig build --help -Doptimize=fast -Dtarget=${zigTarget} > /dev/null
           find vendor -type d -name .git -prune -exec rm -rf {} +
           mkdir -p "$out"
           cp -r vendor "$out/vendor"
@@ -94,7 +94,7 @@
             cp -r ${dependencies}/p "$ZIG_GLOBAL_CACHE_DIR/p"
             chmod -R u+w vendor "$ZIG_GLOBAL_CACHE_DIR"
             zig build -j$NIX_BUILD_CORES \
-              -Doptimize=ReleaseFast -Dstrip=true -Dtarget=${zigTarget}
+              -Doptimize=fast -Dstrip=true -Dtarget=${zigTarget}
             runHook postBuild
           '';
           installPhase = ''

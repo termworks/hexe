@@ -147,7 +147,7 @@ pub const ApiServer = struct {
     ) !ApiServer {
         const dir = try core.ipc.getSocketDir(allocator);
         defer allocator.free(dir);
-        std.fs.cwd().makePath(dir) catch {};
+        core.compat.makePath(dir) catch {};
 
         // `plug@` and not `api@`: session discovery globs `api@*.sock` to find
         // what is listening, so naming a plugin's socket that way made three
@@ -164,39 +164,44 @@ pub const ApiServer = struct {
 
         // A socket file outlives the process that made it, so a previous crash
         // leaves one that nothing is listening on. Bind would fail on it.
-        std.fs.cwd().deleteFile(path) catch {};
+        core.compat.deleteFile(path) catch {};
 
-        const fd = try posix.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC, 0);
-        errdefer posix.close(fd);
+        const fd = try core.compat.socketFd(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC, 0);
+        errdefer core.compat.closeFd(fd);
 
         var addr = posix.sockaddr.un{ .family = posix.AF.UNIX, .path = undefined };
         @memset(&addr.path, 0);
         @memcpy(addr.path[0..path.len], path);
-        try posix.bind(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un));
-        try posix.listen(fd, 16);
+        try core.compat.bindFd(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un));
+        try core.compat.listenFd(fd, 16);
 
         // The socket carries full control of the session, so it is the owner's
         // alone regardless of how permissive the runtime directory is.
-        posix.fchmodat(posix.AT.FDCWD, path, 0o600, 0) catch |err| {
+        if (posix.toPosixPath(path)) |path_z| {
+            const chmod_rc = std.os.linux.fchmodat(posix.AT.FDCWD, &path_z, 0o600);
+            if (std.os.linux.errno(chmod_rc) != .SUCCESS) {
+                log.warn("could not restrict control socket permissions: {s}", .{@tagName(std.os.linux.errno(chmod_rc))});
+            }
+        } else |err| {
             log.warn("could not restrict control socket permissions: {s}", .{@errorName(err)});
-        };
+        }
 
         return .{ .allocator = allocator, .fd = fd, .path = path, .granted = granted };
     }
 
     pub fn deinit(self: *ApiServer) void {
         for (&self.conns) |*c| self.dropConn(c);
-        if (self.fd >= 0) posix.close(self.fd);
+        if (self.fd >= 0) core.compat.closeFd(self.fd);
         self.fd = -1;
         if (self.path.len > 0) {
-            std.fs.cwd().deleteFile(self.path) catch {};
+            core.compat.deleteFile(self.path) catch {};
             self.allocator.free(self.path);
             self.path = &.{};
         }
     }
 
     fn dropConn(self: *ApiServer, c: *Conn) void {
-        if (c.fd >= 0) posix.close(c.fd);
+        if (c.fd >= 0) core.compat.closeFd(c.fd);
         c.fd = -1;
         c.buf.deinit(self.allocator);
         c.buf = .empty;
@@ -227,7 +232,7 @@ pub const ApiServer = struct {
 
         var taken: usize = 0;
         while (taken < ACCEPTS_PER_TICK) : (taken += 1) {
-            const cfd = posix.accept(self.fd, null, null, posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC) catch |err| switch (err) {
+            const cfd = core.compat.acceptFd(self.fd, null, null, posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC) catch |err| switch (err) {
                 error.WouldBlock => break,
                 else => break,
             };
@@ -236,9 +241,9 @@ pub const ApiServer = struct {
             // this should be unreachable -- which is exactly why it is cheap
             // insurance against a runtime directory that is not what we assume.
             if (core.ipc.getPeerCredentials(cfd)) |peer| {
-                if (peer.uid != std.os.linux.getuid()) {
+                if (peer.uid != core.compat.getuid()) {
                     log.warn("refused a control connection from uid {d}", .{peer.uid});
-                    posix.close(cfd);
+                    core.compat.closeFd(cfd);
                     continue;
                 }
             }
@@ -246,13 +251,13 @@ pub const ApiServer = struct {
             const c = self.slot() orelse {
                 // Full. Refusing is better than queueing: the client learns now
                 // instead of waiting on a reply that is not coming.
-                posix.close(cfd);
+                core.compat.closeFd(cfd);
                 continue;
             };
-            c.* = .{ .fd = cfd, .started_ms = std.time.milliTimestamp() };
+            c.* = .{ .fd = cfd, .started_ms = core.compat.milliTimestamp() };
         }
 
-        const now = std.time.milliTimestamp();
+        const now = core.compat.milliTimestamp();
         for (&self.conns) |*c| {
             if (!c.active()) continue;
             // The timeout is for a request that never finished arriving. A
@@ -353,7 +358,7 @@ pub const ApiServer = struct {
 
     fn flush(self: *ApiServer, c: *Conn) void {
         while (c.out_sent < c.out.items.len) {
-            const n = posix.write(c.fd, c.out.items[c.out_sent..]) catch |err| switch (err) {
+            const n = core.compat.writeFd(c.fd, c.out.items[c.out_sent..]) catch |err| switch (err) {
                 // The reply is finished next iteration; the loop must not wait
                 // on a client that is not reading.
                 error.WouldBlock => return,
@@ -382,19 +387,18 @@ pub const ApiServer = struct {
         c.replying = false;
         c.need = null;
         c.buf.clearRetainingCapacity();
-        c.started_ms = std.time.milliTimestamp();
+        c.started_ms = core.compat.milliTimestamp();
     }
 
     fn fail(self: *ApiServer, c: *Conn, comptime fmt: []const u8, args: anytype) void {
         var buf: [512]u8 = undefined;
-        var stream = std.io.fixedBufferStream(&buf);
-        const w = stream.writer();
+        var w = std.Io.Writer.fixed(&buf);
         w.writeAll("{\"ok\":false,\"error\":") catch return self.reply(c, "{\"ok\":false,\"error\":\"failed\"}");
         var msg_buf: [400]u8 = undefined;
         const msg = std.fmt.bufPrint(&msg_buf, fmt, args) catch "failed";
-        core.regions.writeJsonString(w, msg) catch return self.reply(c, "{\"ok\":false,\"error\":\"failed\"}");
+        core.regions.writeJsonString(&w, msg) catch return self.reply(c, "{\"ok\":false,\"error\":\"failed\"}");
         w.writeAll("}") catch return self.reply(c, "{\"ok\":false,\"error\":\"failed\"}");
-        self.reply(c, stream.getWritten());
+        self.reply(c, w.buffered());
     }
 
     /// Turn this connection into an event stream.
@@ -584,28 +588,29 @@ pub const ApiServer = struct {
             return self.fail(c, "{s}", .{err});
         };
 
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(self.allocator);
+        var out: std.Io.Writer.Allocating = .init(self.allocator);
+        defer out.deinit();
         // A list of return values, with `n`. Every hexe verb answers with one,
         // so `n` is always 1 today -- but the shape is what makes a sibling's
         // client able to read this at all, and it is what a multi-return verb
         // would need without another protocol change.
-        out.appendSlice(self.allocator, "{\"ok\":true,\"n\":1,\"result\":[") catch {
+        out.writer.writeAll("{\"ok\":true,\"n\":1,\"result\":[") catch {
             return self.fail(c, "out of memory", .{});
         };
-        api_json.write(rt.lua, -1, out.writer(self.allocator), 0) catch |err| {
+        api_json.write(rt.lua, -1, &out.writer, 0) catch |err| {
             return self.fail(c, "result could not be encoded: {s}", .{@errorName(err)});
         };
-        out.appendSlice(self.allocator, "]}") catch {
+        out.writer.writeAll("]}") catch {
             return self.fail(c, "out of memory", .{});
         };
-        if (out.items.len > MAX_RESPONSE) {
+        const out_bytes = out.written();
+        if (out_bytes.len > MAX_RESPONSE) {
             return self.fail(c, "result exceeds {d} bytes", .{MAX_RESPONSE});
         }
 
         // A control call can change what is on screen.
         state.needs_render = true;
-        self.reply(c, out.items);
+        self.reply(c, out_bytes);
     }
 };
 

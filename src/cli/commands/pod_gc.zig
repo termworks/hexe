@@ -7,11 +7,11 @@ const cli_ui = core.cli_ui;
 fn deleteGcEntry(
     out: anytype,
     p: cli_ui.Palette,
-    dir: std.fs.Dir,
+    dir: std.Io.Dir,
     dir_path: []const u8,
     name: []const u8,
 ) bool {
-    dir.deleteFile(name) catch |err| {
+    dir.deleteFile(core.compat.io(), name) catch |err| {
         cli_ui.printErr("gc: failed to delete {s}/{s}: {s}", .{ dir_path, name, @errorName(err) });
         return false;
     };
@@ -20,18 +20,22 @@ fn deleteGcEntry(
 }
 
 pub fn runPodGc(allocator: std.mem.Allocator, dry_run: bool) !void {
+    const io = core.compat.io();
     const dir = try ipc.getSocketDir(allocator);
     defer allocator.free(dir);
 
-    var d = try std.fs.cwd().openDir(dir, .{ .iterate = true });
-    defer d.close();
+    var d = try core.compat.openDir(dir, .{ .iterate = true });
+    defer d.close(io);
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(io, &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = cli_ui.Palette.forStdout();
     var count: usize = 0;
 
     var it = d.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(io)) |entry| {
         if (entry.kind != .file and entry.kind != .sym_link) continue;
 
         if (entry.kind == .file and std.mem.startsWith(u8, entry.name, "pod-") and std.mem.endsWith(u8, entry.name, ".meta")) {
@@ -57,9 +61,9 @@ pub fn runPodGc(allocator: std.mem.Allocator, dry_run: bool) !void {
 
         if (entry.kind == .sym_link and std.mem.startsWith(u8, entry.name, "pod@") and std.mem.endsWith(u8, entry.name, ".sock")) {
             // If link is broken or target not connectable, delete it.
-            var link_buf: [std.fs.max_path_bytes]u8 = undefined;
-            const target = d.readLink(entry.name, &link_buf) catch "";
-            if (target.len == 0) {
+            var link_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+            const target_len = d.readLink(io, entry.name, &link_buf) catch 0;
+            if (target_len == 0) {
                 if (dry_run) {
                     try out.print("  {s}○{s} {s}would delete{s} {s}/{s}\n", .{ p.warn, p.reset, p.dim, p.reset, dir, entry.name });
                     count += 1;

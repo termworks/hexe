@@ -32,11 +32,13 @@ pub const BufPos = struct {
 pub const Range = struct {
     a: Pos,
     b: Pos,
+    rectangle: bool = false,
 };
 
 pub const BufRange = struct {
     a: BufPos,
     b: BufPos,
+    rectangle: bool = false,
 };
 
 pub const EdgeScroll = enum { none, up, down };
@@ -66,9 +68,54 @@ pub const MouseSelection = struct {
     /// True if selection was started in alternate screen mode.
     /// In alt screen, we store local coords directly (no viewport offset).
     alt_screen_mode: bool = false,
+    /// True for Alt-drag rectangular (block) selection.
+    rectangle: bool = false,
+    /// True when the active selection is tracked in Ghostty's Screen.selection.
+    has_tracked: bool = false,
+    tracked_screen_key: ghostty.ScreenSet.Key = .primary,
+    tracked_screen_gen: usize = 0,
+    /// True while a SelectionGesture drag (word/line/output/cell) is in flight.
+    using_gesture: bool = false,
 
     pub fn clear(self: *MouseSelection) void {
         self.* = .{};
+    }
+
+    pub fn clearForPane(self: *MouseSelection, pane: *Pane) void {
+        pane.vt.terminal.screens.active.clearSelection();
+        pane.selection_gesture.reset(&pane.vt.terminal);
+        self.* = .{};
+    }
+
+    fn applyTrackedSelection(self: *MouseSelection, pane: *Pane, sel: ghostty.Selection) void {
+        const screens = &pane.vt.terminal.screens;
+        screens.active.select(sel) catch {
+            self.has_tracked = false;
+            return;
+        };
+        self.has_tracked = true;
+        self.tracked_screen_key = screens.active_key;
+        self.tracked_screen_gen = screens.generation(screens.active_key);
+        self.rectangle = sel.rectangle;
+        if (bufRangeFromSelection(screens.active, sel)) |br| {
+            self.anchor = br.a;
+            self.cursor = br.b;
+            self.last_range = .{ .a = br.a, .b = br.b, .rectangle = sel.rectangle };
+        }
+    }
+
+    fn syncTrackedFromRange(self: *MouseSelection, pane: *Pane, range: BufRange) void {
+        const screen = pane.vt.terminal.screens.active;
+        const norm = normalizeBufRange(range);
+        const start_pin = screen.pages.pin(.{ .screen = .{ .x = @intCast(norm.start.x), .y = norm.start.y } }) orelse {
+            self.has_tracked = false;
+            return;
+        };
+        const end_pin = screen.pages.pin(.{ .screen = .{ .x = @intCast(norm.end.x), .y = norm.end.y } }) orelse {
+            self.has_tracked = false;
+            return;
+        };
+        self.applyTrackedSelection(pane, ghostty.Selection.init(start_pin, end_pin, range.rectangle));
     }
 
     pub fn begin(self: *MouseSelection, tab_idx: usize, pane_uuid: [32]u8, pane: *Pane, local_x: u16, local_y: u16) void {
@@ -78,11 +125,12 @@ pub const MouseSelection = struct {
         self.active = true;
         self.dragging = false;
         self.alt_screen_mode = is_alt;
+        self.rectangle = false;
+        self.has_tracked = false;
+        self.using_gesture = false;
         self.last_local = .{ .x = local_x, .y = local_y };
         self.edge_scroll = edgeFromLocalY(local_y, pane.height);
         const src_x = sourceColumn(pane, local_x, local_y);
-        // In alt screen mode, store local coords directly (no viewport offset needed).
-        // In normal mode, add viewport offset so selection tracks buffer lines during scroll.
         if (is_alt) {
             self.anchor = .{ .x = src_x, .y = local_y };
         } else {
@@ -93,12 +141,84 @@ pub const MouseSelection = struct {
         self.has_range = false;
     }
 
+    /// Start a reflow-safe Ghostty SelectionGesture press (single/double/triple click
+    /// or Ctrl+click semantic output selection). Returns the immediate selection range
+    /// if the press selected a word, line, or output block.
+    pub fn pressGesture(
+        self: *MouseSelection,
+        tab_idx: usize,
+        pane_uuid: [32]u8,
+        pane: *Pane,
+        local_x: u16,
+        local_y: u16,
+        rectangle: bool,
+        select_output: bool,
+    ) ?BufRange {
+        self.begin(tab_idx, pane_uuid, pane, local_x, local_y);
+        self.rectangle = rectangle;
+        const screen = pane.vt.terminal.screens.active;
+        const src_x = sourceColumn(pane, local_x, local_y);
+        const pin = screen.pages.pin(.{ .viewport = .{ .x = @intCast(src_x), .y = local_y } }) orelse return null;
+
+        const now_ts: ?std.Io.Timestamp = std.Io.Clock.awake.now(core.compat.io());
+        const cw: f64 = @floatFromInt(@max(core.vt.cell_px.w, 1));
+        const ch: f64 = @floatFromInt(@max(core.vt.cell_px.h, 1));
+        const output_behaviors: [3]ghostty.SelectionGesture.Behavior = .{ .output, .output, .output };
+        const sel_opt = pane.selection_gesture.press(&pane.vt.terminal, .{
+            .time = now_ts,
+            .pin = pin,
+            .xpos = @as(f64, @floatFromInt(src_x)) * cw + cw * 0.5,
+            .ypos = @as(f64, @floatFromInt(local_y)) * ch + ch * 0.5,
+            .max_distance = cw * 1.5,
+            .repeat_interval = 400 * std.time.ns_per_ms,
+            .word_boundary_codepoints = &word_separators,
+            .behaviors = if (select_output) &output_behaviors else &ghostty.SelectionGesture.default_behaviors,
+        }) catch return null;
+        self.using_gesture = true;
+
+        if (sel_opt) |sel| {
+            self.applyTrackedSelection(pane, sel);
+            self.dragging = true;
+            self.has_range = true;
+            return self.last_range;
+        }
+        screen.clearSelection();
+        return null;
+    }
+
     pub fn update(self: *MouseSelection, pane: *Pane, local_x: u16, local_y: u16) void {
         if (!self.active) return;
         self.last_local = .{ .x = local_x, .y = local_y };
         self.edge_scroll = edgeFromLocalY(local_y, pane.height);
         const src_x = sourceColumn(pane, local_x, local_y);
-        // Use same coordinate mode as when selection started
+
+        if (self.using_gesture) {
+            const screen = pane.vt.terminal.screens.active;
+            if (screen.pages.pin(.{ .viewport = .{ .x = @intCast(src_x), .y = local_y } })) |pin| {
+                const cw_u: u32 = @max(core.vt.cell_px.w, 1);
+                const ch_u: u32 = @max(core.vt.cell_px.h, 1);
+                const cw: f64 = @floatFromInt(cw_u);
+                const ch: f64 = @floatFromInt(ch_u);
+                if (pane.selection_gesture.drag(&pane.vt.terminal, .{
+                    .pin = pin,
+                    .xpos = @as(f64, @floatFromInt(src_x)) * cw + cw * 0.5,
+                    .ypos = @as(f64, @floatFromInt(local_y)) * ch + ch * 0.5,
+                    .rectangle = self.rectangle,
+                    .word_boundary_codepoints = &word_separators,
+                    .geometry = .{
+                        .columns = @max(pane.width, 1),
+                        .cell_width = cw_u,
+                        .padding_left = 0,
+                        .screen_height = @as(u32, @max(pane.height, 1)) * ch_u,
+                    },
+                })) |sel| {
+                    self.applyTrackedSelection(pane, sel);
+                    self.dragging = true;
+                    return;
+                }
+            }
+        }
+
         const next: BufPos = if (self.alt_screen_mode)
             .{ .x = src_x, .y = local_y }
         else blk: {
@@ -109,6 +229,17 @@ pub const MouseSelection = struct {
             self.dragging = true;
         }
         self.cursor = next;
+        if (self.dragging) {
+            self.syncTrackedFromRange(pane, .{ .a = self.anchor, .b = self.cursor, .rectangle = self.rectangle });
+        }
+    }
+
+    pub fn releaseGesture(self: *MouseSelection, pane: *Pane, local_x: u16, local_y: u16) bool {
+        if (!self.using_gesture) return self.dragging;
+        const src_x = sourceColumn(pane, local_x, local_y);
+        const pin = pane.vt.terminal.screens.active.pages.pin(.{ .viewport = .{ .x = @intCast(src_x), .y = local_y } });
+        pane.selection_gesture.release(&pane.vt.terminal, .{ .pin = pin });
+        return self.dragging or pane.selection_gesture.left_click_dragged;
     }
 
     pub fn finish(self: *MouseSelection) void {
@@ -117,9 +248,12 @@ pub const MouseSelection = struct {
         self.edge_scroll = .none;
         if (self.dragging) {
             self.has_range = true;
-            self.last_range = .{ .a = self.anchor, .b = self.cursor };
+            if (!self.has_tracked) {
+                self.last_range = .{ .a = self.anchor, .b = self.cursor, .rectangle = self.rectangle };
+            }
         } else {
             self.has_range = false;
+            self.has_tracked = false;
         }
     }
 
@@ -128,7 +262,22 @@ pub const MouseSelection = struct {
         if (self.tab.? != tab_idx) return null;
         if (!std.mem.eql(u8, &self.pane_uuid.?, &pane.uuid)) return null;
 
-        if (self.active) return .{ .a = self.anchor, .b = self.cursor };
+        if (!self.active and !self.has_range) return null;
+
+        if (self.has_tracked) {
+            const screens = &pane.vt.terminal.screens;
+            if (screens.active_key == self.tracked_screen_key and
+                screens.generation(self.tracked_screen_key) == self.tracked_screen_gen)
+            {
+                if (screens.active.selection) |sel| {
+                    if (bufRangeFromSelection(screens.active, sel)) |br| {
+                        return .{ .a = br.a, .b = br.b, .rectangle = sel.rectangle };
+                    }
+                }
+            }
+        }
+
+        if (self.active) return .{ .a = self.anchor, .b = self.cursor, .rectangle = self.rectangle };
         if (self.has_range) return self.last_range;
         return null;
     }
@@ -138,10 +287,13 @@ pub const MouseSelection = struct {
         self.pane_uuid = pane_uuid;
         self.active = false;
         self.dragging = false;
+        self.using_gesture = false;
         self.edge_scroll = .none;
         self.alt_screen_mode = pane.vt.inAltScreen();
+        self.rectangle = range.rectangle;
         self.has_range = true;
         self.last_range = range;
+        self.syncTrackedFromRange(pane, range);
     }
 
     /// Convert selection to pane-local viewport coordinates for overlay.
@@ -155,6 +307,7 @@ pub const MouseSelection = struct {
             return .{
                 .a = clampToPane(@intCast(@min(norm.start.x, 65535)), @intCast(@min(norm.start.y, 65535)), pane.width, pane.height),
                 .b = clampToPane(@intCast(@min(norm.end.x, 65535)), @intCast(@min(norm.end.y, 65535)), pane.width, pane.height),
+                .rectangle = br.rectangle,
             };
         }
 
@@ -168,6 +321,7 @@ pub const MouseSelection = struct {
         return .{
             .a = bufToLocalClipped(norm.start, viewport_top, pane.width, pane.height, true),
             .b = bufToLocalClipped(norm.end, viewport_top, pane.width, pane.height, false),
+            .rectangle = br.rectangle,
         };
     }
 };
@@ -208,8 +362,8 @@ pub fn applyOverlay(renderer: *Renderer, pane_x: u16, pane_y: u16, pane_w: u16, 
 
     var y: u16 = norm.start.y;
     while (y <= norm.end.y) : (y += 1) {
-        const start_x: u16 = if (y == norm.start.y) norm.start.x else 0;
-        const end_x: u16 = if (y == norm.end.y) norm.end.x else (pane_w - 1);
+        const start_x: u16 = if (range.rectangle) @min(a.x, b.x) else if (y == norm.start.y) norm.start.x else 0;
+        const end_x: u16 = if (range.rectangle) @max(a.x, b.x) else if (y == norm.end.y) norm.end.x else (pane_w - 1);
         var x: u16 = start_x;
         while (x <= end_x) : (x += 1) {
             var cell = renderer.getVaxisCell(pane_x + x, pane_y + y) orelse continue;
@@ -246,8 +400,8 @@ pub fn applyOverlayTrimmed(renderer: *Renderer, render_state: *const ghostty.Ren
 
     var y: u16 = norm.start.y;
     while (y <= norm.end.y and y < rows_max) : (y += 1) {
-        const start_x: u16 = if (y == norm.start.y) norm.start.x else 0;
-        var end_x: u16 = if (y == norm.end.y) norm.end.x else (cols_max - 1);
+        const start_x: u16 = if (range.rectangle) @min(a.x, b.x) else if (y == norm.start.y) norm.start.x else 0;
+        var end_x: u16 = if (range.rectangle) @max(a.x, b.x) else if (y == norm.end.y) norm.end.x else (cols_max - 1);
 
         if (start_x >= cols_max) continue;
         if (end_x >= cols_max) end_x = cols_max - 1;
@@ -310,7 +464,7 @@ pub fn extractText(allocator: std.mem.Allocator, pane: *Pane, range: BufRange) !
     const start_pin = pages.pin(.{ .screen = .{ .x = @intCast(norm.start.x), .y = norm.start.y } }) orelse return allocator.dupe(u8, "");
     const end_pin = pages.pin(.{ .screen = .{ .x = @intCast(norm.end.x), .y = norm.end.y } }) orelse return allocator.dupe(u8, "");
 
-    const sel = ghostty.Selection.init(start_pin, end_pin, false);
+    const sel = ghostty.Selection.init(start_pin, end_pin, range.rectangle);
     const text_z = try screen.selectionString(allocator, .{ .sel = sel, .trim = true });
     defer allocator.free(text_z);
 
@@ -358,6 +512,15 @@ pub fn selectLineRange(pane: *Pane, local_x: u16, local_y: u16) ?BufRange {
     const pages = &screen.pages;
     const pin = pages.pin(.{ .viewport = .{ .x = @intCast(local_x), .y = local_y } }) orelse return null;
     const sel = screen.selectLine(.{ .pin = pin }) orelse return null;
+    return bufRangeFromSelection(screen, sel);
+}
+
+/// Select the OSC 133 command output block at the given viewport coordinate.
+pub fn selectOutputRange(pane: *Pane, local_x: u16, local_y: u16) ?BufRange {
+    const screen = pane.vt.terminal.screens.active;
+    const pages = &screen.pages;
+    const pin = pages.pin(.{ .viewport = .{ .x = @intCast(local_x), .y = local_y } }) orelse return null;
+    const sel = screen.selectOutput(pin) orelse return null;
     return bufRangeFromSelection(screen, sel);
 }
 

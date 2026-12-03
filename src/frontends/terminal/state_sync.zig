@@ -133,14 +133,31 @@ pub fn syncPaneAux(self: anytype, pane: *Pane, created_from: ?[32]u8) void {
     };
 }
 
+pub fn sendFocusEventToPane(self: anytype, pane: *Pane, event: core.vt.ghostty.input.FocusEvent) void {
+    const gained = event == .gained;
+    pane.vt.terminal.flags.focused = gained;
+    if (!pane.vt.terminal.modes.get(.focus_event)) return;
+    var buf: [core.vt.ghostty.input.max_focus_encode_size]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    core.vt.ghostty.input.encodeFocus(&writer, event) catch return;
+    self.writePaneInput(pane, writer.buffered());
+}
+
 pub fn unfocusAllPanes(self: anytype) void {
+    unfocusAllPanesExcept(self, null);
+}
+
+fn unfocusAllPanesExcept(self: anytype, keep: ?*const Pane) void {
     if (!self.runtime.isConnected()) return;
 
     for (self.view.tab_views.items) |*tab| {
         var pane_it = tab.layout.splitIterator();
         while (pane_it.next()) |p| {
+            if (keep != null and p.* == keep.?) continue;
             if (p.*.uuid[0] != 0) {
+                const was_focused = p.*.focused;
                 p.*.focused = false;
+                if (was_focused) sendFocusEventToPane(self, p.*, .lost);
                 const pane_type: FrontendRuntime.PaneType = if (self.paneIsFloating(p.*)) .float else .split;
                 const cursor = p.*.getCursorPos();
                 const cursor_style = p.*.vt.getCursorStyle();
@@ -173,8 +190,11 @@ pub fn unfocusAllPanes(self: anytype) void {
     }
 
     for (self.view.float_views.items) |fp| {
+        if (keep != null and fp == keep.?) continue;
         if (fp.uuid[0] != 0) {
+            const was_focused = fp.focused;
             fp.focused = false;
+            if (was_focused) sendFocusEventToPane(self, fp, .lost);
             const cursor = fp.getCursorPos();
             const cursor_style = fp.vt.getCursorStyle();
             const cursor_visible = fp.vt.isCursorVisible();
@@ -234,9 +254,11 @@ pub fn syncPaneFocus(self: anytype, pane: *Pane, focused_from: ?[32]u8) void {
     if (!self.runtime.isConnected()) return;
     if (pane.uuid[0] == 0) return;
 
-    self.unfocusAllPanes();
+    const was_focused = pane.focused;
+    unfocusAllPanesExcept(self, pane);
 
     pane.focused = true;
+    if (!was_focused) sendFocusEventToPane(self, pane, .gained);
     const pane_type: FrontendRuntime.PaneType = if (self.paneIsFloating(pane)) .float else .split;
     const cursor = pane.getCursorPos();
     const cursor_style = pane.vt.getCursorStyle();
@@ -268,7 +290,7 @@ pub fn syncPaneFocus(self: anytype, pane: *Pane, focused_from: ?[32]u8) void {
     if (focused_from) |prev| self.prev_focused_pane_uuid = prev;
 
     // Focusing a pane acknowledges any pending `done` / notification attention.
-    if (pane.status_state.acknowledgeOnFocus(std.time.milliTimestamp())) {
+    if (pane.status_state.acknowledgeOnFocus(core.compat.milliTimestamp())) {
         @import("attention.zig").emitStatusChanged(self, pane);
         self.needs_render = true;
     }
@@ -287,7 +309,7 @@ pub fn syncPaneFocus(self: anytype, pane: *Pane, focused_from: ?[32]u8) void {
         rt.lua.setField(-2, "pane_type");
         rt.lua.pushInteger(@intCast(self.activeTabIndex() + 1));
         rt.lua.setField(-2, "active_tab");
-        rt.lua.pushInteger(@intCast(std.time.milliTimestamp()));
+        rt.lua.pushInteger(@intCast(core.compat.milliTimestamp()));
         rt.lua.setField(-2, "now_ms");
         lua_events.emitWithState(self, rt, "pane_focus_changed");
     }
@@ -316,6 +338,11 @@ pub fn syncPaneUnfocus(self: anytype, pane: *Pane) void {
 
     if (!self.runtime.isConnected()) return;
     if (pane.uuid[0] == 0) return;
+
+    if (pane.focused) {
+        pane.focused = false;
+        sendFocusEventToPane(self, pane, .lost);
+    }
 
     const pane_type: FrontendRuntime.PaneType = if (self.paneIsFloating(pane)) .float else .split;
     const cursor = pane.getCursorPos();
@@ -448,7 +475,7 @@ pub fn syncFocusedPaneInfo(self: anytype) void {
     h.update("\x00");
     h.update(layout_path orelse "");
     const key = h.final();
-    const now_ms = std.time.milliTimestamp();
+    const now_ms = core.compat.milliTimestamp();
     if (key == self.aux_sent_key and now_ms - self.aux_sent_ms < AUX_RESEND_MS) return;
 
     self.runtime.updatePaneAux(

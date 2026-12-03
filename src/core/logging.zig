@@ -1,4 +1,5 @@
 const std = @import("std");
+const compat = @import("compat.zig");
 
 /// Log levels in order of severity.
 pub const Level = enum(u8) {
@@ -36,7 +37,7 @@ var tty: ?bool = null;
 
 fn colourEnabled() bool {
     if (tty) |t| return t;
-    const t = std.posix.isatty(std.posix.STDERR_FILENO);
+    const t = compat.isatty(std.posix.STDERR_FILENO);
     tty = t;
     return t;
 }
@@ -71,7 +72,7 @@ fn refreshModuleFlags() void {
 fn writeAllStderr(bytes: []const u8) void {
     var off: usize = 0;
     while (off < bytes.len) {
-        const n = std.posix.write(std.posix.STDERR_FILENO, bytes[off..]) catch return;
+        const n = compat.writeFd(std.posix.STDERR_FILENO, bytes[off..]) catch return;
         if (n == 0) return;
         off += n;
     }
@@ -213,7 +214,7 @@ fn emit(level: Level, module: []const u8, msg: []const u8, src: std.builtin.Sour
 
     // Wall clock as HH:MM:SS. No date: a log read while it is being written is
     // read within the day it was written.
-    const now = std.time.timestamp();
+    const now = compat.timestamp();
     const secs: u64 = if (now > 0) @intCast(now) else 0;
     const hh = (secs / 3600) % 24;
     const mm = (secs / 60) % 60;

@@ -34,11 +34,19 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     }).module("xev");
 
-    // Get libvaxis dependency (required TUI rendering library)
+    // Get libvaxis dependency (required TUI rendering library).
+    // Share Ghostty's singleton uucode module so Zig 0.17 does not reject
+    // two separate uucode module instances pointing at the same root.zig.
     const vaxis_mod = b.dependency("libvaxis", .{
         .target = target,
         .optimize = optimize,
+        .external_uucode = true,
     }).module("vaxis");
+    if (ghostty_vt_mod) |vt| {
+        if (vt.import_table.get("uucode")) |uucode_mod| {
+            vaxis_mod.addImport("uucode", uucode_mod);
+        }
+    }
 
     // Get liblink dependency (remote transport backend)
     const liblink_mod = if (b.lazyDependency("liblink", .{
@@ -71,7 +79,7 @@ pub fn build(b: *std.Build) void {
     // It costs nothing. `scripts/bench_render.py`, interleaved, n=4 each:
     // 1.026 ms/row before against 1.002 after -- if anything slightly better,
     // a smaller binary being friendlier to the instruction cache.
-    const cold: std.builtin.OptimizeMode = if (optimize == .ReleaseFast) .ReleaseSmall else optimize;
+    const cold: std.lang.Optimize = if (optimize == .fast) .small else optimize;
 
     // `-Dsmall` additionally builds the ROOT module for size: 3,897,128 bytes,
     // another 2.06 MB off. It is not the default, and the reason is worth
@@ -99,7 +107,7 @@ pub fn build(b: *std.Build) void {
     // So the cold split above is worth 374 KB and cannot be worth much more.
     // The rest of the binary is std, and std has one mode per compilation.
     const small = b.option(bool, "small", "Also build the root module for size: ~2MB smaller, ~9% slower rendering") orelse false;
-    const root_optimize: std.builtin.OptimizeMode = if (small) cold else optimize;
+    const root_optimize: std.lang.Optimize = if (small) cold else optimize;
 
     // Create core module
     const core_module = b.createModule(.{
@@ -253,13 +261,13 @@ pub fn build(b: *std.Build) void {
         yazap.optimize = cold;
         cli_root.addImport("yazap", yazap);
     }
+    cli_root.addIncludePath(b.path("src/frontends/terminal"));
+    cli_root.addCSourceFile(.{
+        .file = b.path("src/frontends/terminal/regex_shim.c"),
+    });
     const cli_exe = b.addExecutable(.{
         .name = "hexe",
         .root_module = cli_root,
-    });
-    cli_exe.addIncludePath(b.path("src/frontends/terminal"));
-    cli_exe.addCSourceFile(.{
-        .file = b.path("src/frontends/terminal/regex_shim.c"),
     });
     if (strip) {
         // Zig's per-module strip flag would leave dependency debug info in
@@ -279,9 +287,7 @@ pub fn build(b: *std.Build) void {
     // Run hexe step
     const run_hexe = b.addRunArtifact(cli_exe);
     run_hexe.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        run_hexe.addArgs(args);
-    }
+    run_hexe.addPassthruArgs();
     const run_step = b.step("run", "Run hexe");
     run_step.dependOn(&run_hexe.step);
 
@@ -334,6 +340,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/core/async_cmd.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
     });
     const async_cmd_tests = b.addTest(.{
         .root_module = async_cmd_test_module,
@@ -345,6 +352,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/core/ipc.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
     });
     const ipc_tests = b.addTest(.{
         .root_module = ipc_test_module,
@@ -599,6 +607,8 @@ pub fn build(b: *std.Build) void {
         }),
     });
     prompt_navigation_tests.root_module.addImport("core", core_module);
+    prompt_navigation_tests.root_module.addOptions("build_options", build_options);
+    prompt_navigation_tests.root_module.addImport("vaxis", vaxis_mod);
     if (ghostty_vt_mod) |vt| {
         prompt_navigation_tests.root_module.addImport("ghostty-vt", vt);
     }
@@ -790,37 +800,29 @@ pub fn build(b: *std.Build) void {
 }
 
 fn manifestVersion(b: *std.Build) []const u8 {
-    const source = std.fs.cwd().readFileAllocOptions(
-        b.allocator,
+    const source = std.Io.Dir.cwd().readFileAllocOptions(
+        b.graph.io,
         "build.zig.zon",
-        1024 * 1024,
-        null,
+        b.allocator,
+        .limited(1024 * 1024),
         .of(u8),
         0,
     ) catch @panic("failed to read build.zig.zon");
     defer b.allocator.free(source);
 
     const Manifest = struct { version: []const u8 };
-    const manifest = std.zon.parse.fromSlice(
-        Manifest,
-        b.allocator,
-        source,
-        null,
-        .{ .ignore_unknown_fields = true },
-    ) catch @panic("failed to parse build.zig.zon version");
+    var diag: std.zon.parse.Diagnostics = undefined;
+    const manifest = std.zon.parse.fromSlice(Manifest, .{
+        .gpa = b.allocator,
+        .arena = b.allocator,
+        .source = source,
+        .diagnostics = &diag,
+        .ignore_unknown_fields = true,
+    }) catch @panic("failed to parse build.zig.zon version");
     _ = std.SemanticVersion.parse(manifest.version) catch @panic("invalid build.zig.zon version");
     return manifest.version;
 }
 
-/// The files that decide whether two hexe processes can talk to each other:
-/// message ids and structs, framing and handshake, the payloads that cross the
-/// socket, and the snapshot shape a frontend parses.
-///
-/// Deliberately not "all of src". The epoch used to hash the whole tree, so a
-/// comment in a rendering file made a running daemon unreachable to the very
-/// next build -- which is every build, for anyone working on hexe. Real
-/// incompatibility is what PROTOCOL_VERSION/MIN_PROTOCOL_VERSION are for; this
-/// catches the narrower case of a daemon whose wire types differ.
 const PROTOCOL_SOURCES = [_][]const u8{
     "src/core/wire.zig",
     "src/core/ipc.zig",
@@ -835,10 +837,7 @@ fn computeRuntimeEpoch(b: *std.Build) []const u8 {
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
 
     for (PROTOCOL_SOURCES) |path| {
-        // Loudly, not silently: `hashFile` ignores a file it cannot read, so a
-        // renamed or mistyped path here would quietly stop contributing and
-        // weaken the check with nothing to show for it.
-        const data = std.fs.cwd().readFileAlloc(b.allocator, path, 64 * 1024 * 1024) catch
+        const data = std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(64 * 1024 * 1024)) catch
             std.debug.panic("runtime epoch: cannot read protocol source '{s}'", .{path});
         defer b.allocator.free(data);
         hasher.update(path);
@@ -851,36 +850,4 @@ fn computeRuntimeEpoch(b: *std.Build) []const u8 {
     hasher.final(&digest);
     const hex = std.fmt.bytesToHex(digest[0..16].*, .lower);
     return std.fmt.allocPrint(b.allocator, "{s}", .{&hex}) catch @panic("failed to allocate runtime epoch");
-}
-
-fn hashFile(b: *std.Build, hasher: anytype, path: []const u8) void {
-    const data = std.fs.cwd().readFileAlloc(b.allocator, path, 64 * 1024 * 1024) catch return;
-    defer b.allocator.free(data);
-    hasher.update(path);
-    hasher.update(&[_]u8{0});
-    hasher.update(data);
-    hasher.update(&[_]u8{0});
-}
-
-fn hashDirRecursive(b: *std.Build, hasher: anytype, root_path: []const u8) void {
-    var dir = std.fs.cwd().openDir(root_path, .{ .iterate = true }) catch return;
-    defer dir.close();
-
-    var walker = dir.walk(b.allocator) catch return;
-    defer walker.deinit();
-
-    while (walker.next() catch null) |entry| {
-        if (entry.kind != .file) continue;
-        if (!hasRuntimeEpochExtension(entry.path)) continue;
-
-        const path = std.fs.path.join(b.allocator, &.{ root_path, entry.path }) catch continue;
-        defer b.allocator.free(path);
-        hashFile(b, hasher, path);
-    }
-}
-
-fn hasRuntimeEpochExtension(path: []const u8) bool {
-    return std.mem.endsWith(u8, path, ".zig") or
-        std.mem.endsWith(u8, path, ".c") or
-        std.mem.endsWith(u8, path, ".h");
 }

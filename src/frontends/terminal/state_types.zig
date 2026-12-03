@@ -53,7 +53,7 @@ pub const ExitSummary = struct {
     };
 
     kind: Kind = .none,
-    session_uuid: [32]u8 = .{0} ** 32,
+    session_uuid: [32]u8 = @splat(0),
     session_name_buf: [64]u8 = undefined,
     session_name_len: usize = 0,
     pane_count: usize = 0,

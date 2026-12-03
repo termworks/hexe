@@ -14,10 +14,9 @@ pub const LayoutSaveScope = enum {
 /// Save the current terminal layout to .hexe.lua in CWD and register in sessions.json.
 pub fn runSesFreeze(allocator: std.mem.Allocator, scope: LayoutSaveScope, name_override: []const u8) !void {
     const wire = core.wire;
-    const posix = std.posix;
 
     // Get current pane UUID from environment
-    const uuid_str = posix.getenv("HEXE_PANE_UUID") orelse {
+    const uuid_str = core.compat.getenv("HEXE_PANE_UUID") orelse {
         cli_ui.printErr("not inside a hexe terminal session (HEXE_PANE_UUID not set)", .{});
         std.process.exit(1);
     };
@@ -30,7 +29,7 @@ pub fn runSesFreeze(allocator: std.mem.Allocator, scope: LayoutSaveScope, name_o
 
     // Connect to SES and request the current layout export.
     const fd = com.connectSesCliChannel(allocator) orelse std.process.exit(1);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     var pu: wire.PaneUuid = .{ .uuid = undefined };
     pu.uuid = uuid_arr;
@@ -85,8 +84,8 @@ pub fn runSesFreeze(allocator: std.mem.Allocator, scope: LayoutSaveScope, name_o
     };
 
     // Get current working directory as root and registry path
-    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const cwd = std.posix.getcwd(&cwd_buf) catch "/tmp";
+    var cwd_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd = core.compat.getcwd(&cwd_buf) catch "/tmp";
 
     const used_names = try collectUsedLayoutNames(allocator);
     defer {
@@ -106,9 +105,9 @@ pub fn runSesFreeze(allocator: std.mem.Allocator, scope: LayoutSaveScope, name_o
         .both => .both,
     };
 
-    var out_buf: std.ArrayList(u8) = .empty;
-    defer out_buf.deinit(allocator);
-    const out_writer = out_buf.writer(allocator);
+    var out_buf: std.Io.Writer.Allocating = .init(allocator);
+    defer out_buf.deinit();
+    const out_writer = &out_buf.writer;
 
     try out_writer.writeAll("local hexe = require(\"hexe\")\n\n");
     try writeLuaStringBuf(out_writer, "hexe.layout(\"", layout_name, "\", {\n");
@@ -117,14 +116,14 @@ pub fn runSesFreeze(allocator: std.mem.Allocator, scope: LayoutSaveScope, name_o
     // Tabs
     const tabs_val = root_obj.get("tabs") orelse {
         try out_writer.writeAll("})\n");
-        try finalizeSave(allocator, freeze_scope, layout_name, cwd, out_buf.items);
+        try finalizeSave(allocator, freeze_scope, layout_name, cwd, out_buf.written());
         return;
     };
     const tabs_arr = switch (tabs_val) {
         .array => |a| a,
         else => {
             try out_writer.writeAll("})\n");
-            try finalizeSave(allocator, freeze_scope, layout_name, cwd, out_buf.items);
+            try finalizeSave(allocator, freeze_scope, layout_name, cwd, out_buf.written());
             return;
         },
     };
@@ -308,7 +307,7 @@ pub fn runSesFreeze(allocator: std.mem.Allocator, scope: LayoutSaveScope, name_o
     }
 
     try out_writer.writeAll("})\n");
-    try finalizeSave(allocator, freeze_scope, layout_name, cwd, out_buf.items);
+    try finalizeSave(allocator, freeze_scope, layout_name, cwd, out_buf.written());
 }
 
 fn validateLayoutName(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
@@ -322,7 +321,6 @@ fn validateLayoutName(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
 }
 
 fn promptLayoutName(allocator: std.mem.Allocator, used_names: []const []const u8, default_name: []const u8) ![]u8 {
-    const stdout = std.fs.File.stdout();
     const stdin_fd = std.posix.STDIN_FILENO;
 
     var default_available = default_name.len > 0;
@@ -340,9 +338,9 @@ fn promptLayoutName(allocator: std.mem.Allocator, used_names: []const []const u8
         if (default_available) {
             var pbuf: [256]u8 = undefined;
             const prompt = std.fmt.bufPrint(&pbuf, "Layout name [{s}]: ", .{default_name}) catch "Layout name: ";
-            try stdout.writeAll(prompt);
+            try core.compat.stdoutWriteAll(prompt);
         } else {
-            try stdout.writeAll("Layout name: ");
+            try core.compat.stdoutWriteAll("Layout name: ");
         }
         const n = std.posix.read(stdin_fd, buf[0..]) catch return error.EndOfStream;
         if (n == 0) return error.EndOfStream;
@@ -350,7 +348,7 @@ fn promptLayoutName(allocator: std.mem.Allocator, used_names: []const []const u8
         const trimmed = std.mem.trim(u8, buf[0..n], " \t\r\n");
         const raw = if (trimmed.len == 0 and default_available) default_name else trimmed;
         if (raw.len == 0) {
-            try stdout.writeAll("Name is required\n");
+            try core.compat.stdoutWriteAll("Name is required\n");
             continue;
         }
 
@@ -362,13 +360,13 @@ fn promptLayoutName(allocator: std.mem.Allocator, used_names: []const []const u8
             }
         }
         if (has_path_sep) {
-            try stdout.writeAll("Name cannot contain '/' or '\\\'\n");
+            try core.compat.stdoutWriteAll("Name cannot contain '/' or '\\\'\n");
             continue;
         }
 
         for (used_names) |used| {
             if (std.ascii.eqlIgnoreCase(used, raw)) {
-                try stdout.writeAll("Name already in use (mux/saved). Choose another\n");
+                try core.compat.stdoutWriteAll("Name already in use (mux/saved). Choose another\n");
                 has_path_sep = true;
                 break;
             }
@@ -395,9 +393,8 @@ fn collectUsedLayoutNames(allocator: std.mem.Allocator) ![][]u8 {
 
     // names from running/detached mux sessions in SES
     const wire = core.wire;
-    const posix = std.posix;
     const fd = com.connectSesCliChannel(allocator) orelse return names.toOwnedSlice(allocator);
-    defer posix.close(fd);
+    defer core.compat.closeFd(fd);
 
     const flag: [1]u8 = .{0};
     wire.writeControl(fd, .status, &flag) catch return names.toOwnedSlice(allocator);
@@ -468,7 +465,10 @@ fn finalizeSave(
     };
     defer saved.deinit(allocator);
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = cli_ui.Palette.forStdout();
     var path_buf: [512]u8 = undefined;
     const path_disp = cli_ui.compactHome(saved.written_path, &path_buf);

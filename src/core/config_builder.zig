@@ -138,8 +138,8 @@ pub const MuxConfigBuilder = struct {
         const self = try allocator.create(MuxConfigBuilder);
         self.* = .{
             .allocator = allocator,
-            .binds = .{},
-            .float_matches = .{},
+            .binds = .empty,
+            .float_matches = .empty,
             .tabs_config = .{},
             .splits_config = .{},
         };
@@ -336,7 +336,7 @@ pub const SesConfigBuilder = struct {
         const self = try allocator.create(SesConfigBuilder);
         self.* = .{
             .allocator = allocator,
-            .layouts = .{},
+            .layouts = .empty,
         };
         return self;
     }

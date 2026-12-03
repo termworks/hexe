@@ -16,25 +16,25 @@ const Pane = @import("pane.zig").Pane;
 const ScreenSearch = ghostty.search.Screen;
 
 pub const MAX_QUERY_LEN: usize = 256;
-/// Cap on matches highlighted in the viewport at once (dense pages).
-pub const MAX_VISIBLE_MATCHES: usize = 256;
 
 pub const PaneSearch = struct {
     active: bool = false,
     phase: enum { typing, results } = .typing,
     query: std.ArrayList(u8) = .empty,
     search: ?ScreenSearch = null,
-    /// Total matches found by the last `run`.
+    /// True once ScreenSearch.tick() has reached SearchComplete.
+    complete: bool = true,
+    /// Total matches found so far.
     match_count: usize = 0,
     /// 1-based position of the current match (0 = none selected).
     current: usize = 0,
-    /// Viewport ranges of matches currently on screen, refreshed on each
-    /// navigation (not per-frame) so the renderer can highlight them cheaply.
-    visible: [MAX_VISIBLE_MATCHES]MatchViewport = undefined,
-    visible_count: usize = 0,
+    /// Viewport ranges of matches currently on screen (uncapped), refreshed on
+    /// incremental progress or navigation.
+    visible: std.ArrayList(MatchViewport) = .empty,
 
     pub fn deinit(self: *PaneSearch, allocator: std.mem.Allocator) void {
         self.clearSearch();
+        self.visible.deinit(allocator);
         self.query.deinit(allocator);
         self.* = .{};
     }
@@ -42,9 +42,10 @@ pub const PaneSearch = struct {
     fn clearSearch(self: *PaneSearch) void {
         if (self.search) |*s| s.deinit();
         self.search = null;
+        self.complete = true;
         self.match_count = 0;
         self.current = 0;
-        self.visible_count = 0;
+        self.visible.clearRetainingCapacity();
     }
 
     /// Begin a new search: activate, reset to the typing phase, clear the query.
@@ -86,31 +87,67 @@ pub const PaneSearch = struct {
         self.query.shrinkRetainingCapacity(i);
     }
 
-    /// Run the search for the current query against the pane's active screen and
-    /// jump to the first (newest) match. Returns the match count.
+    /// Run the search for the current query against the pane's active screen.
+    /// Executes an initial bounded burst so typical scrollbacks complete immediately,
+    /// while 16 MiB scrollbacks yield and continue incrementally via `step`.
     pub fn run(self: *PaneSearch, allocator: std.mem.Allocator, pane: *Pane) usize {
         self.clearSearch();
         self.phase = .results;
         if (self.query.items.len == 0) return 0;
 
         const screen = pane.vt.terminal.screens.active;
-        var s = ScreenSearch.init(allocator, screen, self.query.items) catch |err| {
+        const s = ScreenSearch.init(allocator, screen, self.query.items) catch |err| {
             core.logging.logError("terminal", "failed to init scrollback search", err);
             return 0;
         };
-        s.searchAll() catch |err| {
-            core.logging.logError("terminal", "scrollback search failed", err);
-            s.deinit();
-            return 0;
-        };
         self.search = s;
-        self.match_count = self.search.?.matchesLen();
-        if (self.match_count > 0 and (self.search.?.select(.next) catch false)) {
+        self.complete = false;
+        _ = self.step(allocator, pane, 4);
+        return self.match_count;
+    }
+
+    /// Advance incremental scrollback search within `budget_ms`.
+    /// Returns true if match count or visible highlights changed.
+    pub fn step(self: *PaneSearch, allocator: std.mem.Allocator, pane: *Pane, budget_ms: i64) bool {
+        const s = &(self.search orelse return false);
+        if (self.complete) return false;
+
+        const deadline = core.compat.milliTimestamp() + @max(budget_ms, 1);
+        const before_count = self.match_count;
+        var iterations: usize = 0;
+        while (iterations < 64) : (iterations += 1) {
+            s.tick() catch |err| switch (err) {
+                error.FeedRequired => {
+                    s.feed() catch |feed_err| {
+                        core.logging.logError("terminal", "scrollback search feed failed", feed_err);
+                        self.complete = true;
+                        break;
+                    };
+                },
+                error.SearchComplete => {
+                    self.complete = true;
+                    break;
+                },
+                else => {
+                    core.logging.logError("terminal", "scrollback search tick failed", err);
+                    self.complete = true;
+                    break;
+                },
+            };
+            if (iterations >= 4 and core.compat.milliTimestamp() >= deadline) break;
+        }
+
+        const new_count = s.matchesLen();
+        self.match_count = new_count;
+        if (self.current == 0 and new_count > 0 and (s.select(.next) catch false)) {
             self.current = 1;
             self.scrollToCurrent(pane);
         }
-        self.refreshVisible(allocator, pane);
-        return self.match_count;
+        if (new_count != before_count or self.complete) {
+            self.refreshVisible(allocator, pane);
+            return true;
+        }
+        return false;
     }
 
     /// Advance to the next (older) match, if any.
@@ -133,26 +170,22 @@ pub const PaneSearch = struct {
         }
     }
 
-    /// Recompute the on-screen match ranges after the viewport moved. Cheap
-    /// enough to skip caching invalidation: only called on navigation, never
-    /// per render frame.
+    /// Recompute all on-screen match ranges after incremental progress or viewport movement.
     fn refreshVisible(self: *PaneSearch, allocator: std.mem.Allocator, pane: *Pane) void {
-        self.visible_count = 0;
+        self.visible.clearRetainingCapacity();
         if (self.search == null) return;
         const all = self.search.?.matches(allocator) catch return;
-        defer allocator.free(all); // shallow slice; entries alias the search's data
+        defer allocator.free(all);
         const pages = &pane.vt.terminal.screens.active.pages;
         for (all) |hl| {
-            if (self.visible_count >= self.visible.len) break;
             const sp = pages.pointFromPin(.viewport, hl.startPin()) orelse continue;
             const ep = pages.pointFromPin(.viewport, hl.endPin()) orelse continue;
-            self.visible[self.visible_count] = .{
+            self.visible.append(allocator, .{
                 .sx = @intCast(sp.viewport.x),
                 .sy = @intCast(sp.viewport.y),
                 .ex = @intCast(ep.viewport.x),
                 .ey = @intCast(ep.viewport.y),
-            };
-            self.visible_count += 1;
+            }) catch break;
         }
     }
 
@@ -207,7 +240,7 @@ test "PaneSearch finds and counts matches in scrollback" {
     try testing.expectEqual(@as(usize, 2), count);
     try testing.expectEqual(@as(usize, 1), search.current);
     // Both matches sit in the 24-row viewport, so both are highlightable.
-    try testing.expectEqual(@as(usize, 2), search.visible_count);
+    try testing.expectEqual(@as(usize, 2), search.visible.items.len);
 
     // Navigation is bounded and moves the selection.
     search.next(testing.allocator, &pane);

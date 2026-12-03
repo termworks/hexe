@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 
 pub const Palette = struct {
     enabled: bool = false,
@@ -83,15 +84,19 @@ pub fn printWarn(comptime fmt: []const u8, args: anytype) void {
 /// Print a styled success line to stdout (`✓ ...`).
 pub fn printOk(comptime fmt: []const u8, args: anytype) void {
     const p = Palette.forStdout();
-    var out = std.fs.File.stdout().deprecatedWriter();
-    out.print("{s}✓{s} " ++ fmt ++ "\n", .{ p.success, p.reset } ++ args) catch {};
+    var buf: [4096]u8 = undefined;
+    var out = std.Io.File.stdout().writer(compat.io(), &buf);
+    out.interface.print("{s}✓{s} " ++ fmt ++ "\n", .{ p.success, p.reset } ++ args) catch {};
+    out.interface.flush() catch {};
 }
 
 /// Print a styled informational line to stdout (`• ...`).
 pub fn printInfo(comptime fmt: []const u8, args: anytype) void {
     const p = Palette.forStdout();
-    var out = std.fs.File.stdout().deprecatedWriter();
-    out.print("{s}•{s} " ++ fmt ++ "\n", .{ p.accent, p.reset } ++ args) catch {};
+    var buf: [4096]u8 = undefined;
+    var out = std.Io.File.stdout().writer(compat.io(), &buf);
+    out.interface.print("{s}•{s} " ++ fmt ++ "\n", .{ p.accent, p.reset } ++ args) catch {};
+    out.interface.flush() catch {};
 }
 
 /// Format a 24-bit ANSI foreground color swatch (`██`) for terminal previews.
@@ -102,10 +107,10 @@ pub fn formatRgbSwatch(buf: []u8, r: u8, g: u8, b: u8) []const u8 {
 /// Whether ANSI color styling should be emitted to `fd`.
 pub fn useColor(fd: posix.fd_t) bool {
     return useColorWithEnv(
-        posix.isatty(fd),
-        posix.getenv("NO_COLOR"),
-        posix.getenv("CLICOLOR_FORCE"),
-        posix.getenv("TERM"),
+        compat.isatty(fd),
+        compat.getenv("NO_COLOR"),
+        compat.getenv("CLICOLOR_FORCE"),
+        compat.getenv("TERM"),
     );
 }
 
@@ -129,7 +134,7 @@ pub fn useColorWithEnv(
 
 /// Replace a leading `$HOME` prefix with `~` for compact display.
 pub fn compactHome(path: []const u8, buf: []u8) []const u8 {
-    const home = posix.getenv("HOME") orelse return path;
+    const home = compat.getenv("HOME") orelse return path;
     return compactHomeWith(path, home, buf);
 }
 

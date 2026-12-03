@@ -1,5 +1,6 @@
 const std = @import("std");
 const core = @import("core");
+const compat = core.compat;
 const ipc = core.ipc;
 const ses = @import("main.zig");
 const pane_spawn = @import("pane_spawn.zig");
@@ -81,7 +82,7 @@ pub fn beginCreatePane(
 pub fn finishCreatePane(self: anytype, flight: *InFlightPane, child_pid: std.posix.pid_t) !*store_mod.Pane {
     // Claimed before `deinit`, which closes whatever the spawn still owns.
     const env_fd = flight.spawn.takeEnvFd();
-    errdefer if (env_fd) |fd| std.posix.close(fd);
+    errdefer if (env_fd) |fd| compat.closeFd(fd);
     flight.spawn.deinit();
 
     var pane_inserted = false;
@@ -117,7 +118,7 @@ pub fn finishCreatePane(self: anytype, flight: *InFlightPane, child_pid: std.pos
         .sticky_session_name = sticky_session_name,
         .attached_to = flight.client_id,
         .session_id = null,
-        .created_at = std.time.timestamp(),
+        .created_at = compat.timestamp(),
         .orphaned_at = null,
         .pane_id = self.allocPaneId(),
         .env_fd = env_fd,
@@ -208,7 +209,7 @@ pub fn createPane(
         if (sticky_session_name) |ssn| self.allocator.free(ssn);
     };
 
-    const now = std.time.timestamp();
+    const now = compat.timestamp();
     const pane_id = self.allocPaneId();
 
     const pane = store_mod.Pane{

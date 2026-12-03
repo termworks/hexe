@@ -1,12 +1,60 @@
 const std = @import("std");
-const vaxis = @import("vaxis");
+const ghostty = @import("ghostty-vt");
 
-/// Display columns `text` occupies, counting graphemes rather than bytes.
+const GraphemeSpan = struct {
+    byte_end: usize,
+    width: u16,
+};
+
+fn nextGraphemeSpan(text: []const u8, start: usize) ?GraphemeSpan {
+    if (start >= text.len) return null;
+
+    // Decode a small window of UTF-8 codepoints so Ghostty's mode-2027
+    // graphemeWidth computes exact terminal cell width (including VS16,
+    // combining marks, ZWJ sequences, and regional indicators).
+    var cps: [32]u21 = undefined;
+    var ends: [32]usize = undefined;
+    var count: usize = 0;
+    var pos = start;
+    while (pos < text.len and count < cps.len) {
+        const seq_len = std.unicode.utf8ByteSequenceLength(text[pos]) catch {
+            if (count == 0) return .{ .byte_end = pos + 1, .width = 1 };
+            break;
+        };
+        if (pos + seq_len > text.len) {
+            if (count == 0) return .{ .byte_end = text.len, .width = 1 };
+            break;
+        }
+        const cp = std.unicode.utf8Decode(text[pos .. pos + seq_len]) catch {
+            if (count == 0) return .{ .byte_end = pos + 1, .width = 1 };
+            break;
+        };
+        // Control characters are zero-width singletons outside grapheme clustering.
+        if (cp < 0x20 or (cp >= 0x7f and cp <= 0x9f)) {
+            if (count == 0) return .{ .byte_end = pos + seq_len, .width = 0 };
+            break;
+        }
+        cps[count] = cp;
+        pos += seq_len;
+        ends[count] = pos;
+        count += 1;
+    }
+
+    const gw = ghostty.unicode.graphemeWidth(u21, cps[0..count]);
+    const consumed = @max(@as(usize, 1), gw.len);
+    return .{
+        .byte_end = ends[consumed - 1],
+        .width = gw.width,
+    };
+}
+
+/// Display columns `text` occupies, matching Ghostty's terminal cell widths.
 pub fn displayWidth(text: []const u8) u16 {
     var used: u16 = 0;
-    var it = vaxis.unicode.graphemeIterator(text);
-    while (it.next()) |g| {
-        used +|= @intCast(vaxis.gwidth.gwidth(g.bytes(text), .unicode));
+    var pos: usize = 0;
+    while (nextGraphemeSpan(text, pos)) |span| {
+        used +|= span.width;
+        pos = span.byte_end;
     }
     return used;
 }
@@ -16,17 +64,17 @@ pub fn clipTextToWidth(text: []const u8, max_width: u16) []const u8 {
 
     var used: u16 = 0;
     var end: usize = 0;
-    var it = vaxis.unicode.graphemeIterator(text);
-    while (it.next()) |g| {
-        const bytes = g.bytes(text);
-        const w = vaxis.gwidth.gwidth(bytes, .unicode);
-        if (w == 0) {
-            end = g.start + g.len;
+    var pos: usize = 0;
+    while (nextGraphemeSpan(text, pos)) |span| {
+        if (span.width == 0) {
+            end = span.byte_end;
+            pos = span.byte_end;
             continue;
         }
-        if (used + w > max_width) break;
-        used += w;
-        end = g.start + g.len;
+        if (used + span.width > max_width) break;
+        used += span.width;
+        end = span.byte_end;
+        pos = span.byte_end;
     }
     return text[0..end];
 }

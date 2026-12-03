@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.6.0] - 2026-12-03
+
+### <!-- 0 -->⛰️  Features
+
+- Add vt effects and styled export
+- Stream ghostty snapshots on reattach
+- Incremental search and alt-select
+- Use ghostty mouse and key encoders
+- Add focus, lz4, width, osc 7501
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Wire decode_png and finishQueries
+- Update flake.lock for zig 0.17 and nixgl
+
+### <!-- 2 -->🚜 Refactor
+
+- Use ghostty TerminalStream effects
+- Unify kitty placements and anims
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Build and pin v* releases
+- Drop github nix-cache, built by muros
+
 ## [0.5.15] - 2026-11-27
 
 ### <!-- 1 -->🐛 Bug Fixes

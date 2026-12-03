@@ -28,12 +28,12 @@ pub fn handleBlockingFloatCompletion(state: *State, pane: *Pane) void {
     defer if (stdout) |out| state.allocator.free(out);
 
     if (entry.value.result_path) |path| {
-        const content = std.fs.cwd().readFileAlloc(state.allocator, path, 1024 * 1024) catch |err| blk: {
+        const content = core.compat.readFileAlloc(state.allocator, path, 1024 * 1024) catch |err| blk: {
             core.logging.logError("terminal", "failed to read blocking float result file", err);
             break :blk null;
         };
         if (content) |buf| {
-            const trimmed = std.mem.trimRight(u8, buf, " \n\r\t");
+            const trimmed = std.mem.trimEnd(u8, buf, " \n\r\t");
             if (trimmed.len > 0) {
                 stdout = state.allocator.dupe(u8, trimmed) catch |err| blk: {
                     core.logging.logError("terminal", "failed to copy blocking float stdout", err);
@@ -42,7 +42,7 @@ pub fn handleBlockingFloatCompletion(state: *State, pane: *Pane) void {
             }
             state.allocator.free(buf);
         }
-        std.fs.cwd().deleteFile(path) catch |err| {
+        core.compat.deleteFile(path) catch |err| {
             if (err != error.FileNotFound) {
                 core.logging.logError("terminal", "failed to delete blocking float result file", err);
             }

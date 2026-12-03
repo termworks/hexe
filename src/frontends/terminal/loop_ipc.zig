@@ -63,7 +63,7 @@ fn sendFailedFloatResult(state: *State, request_id: u32, exit_code: i32, comptim
         return;
     };
     const result = wire.FloatResult{
-        .uuid = .{0} ** 32,
+        .uuid = @splat(0),
         .exit_code = exit_code,
         .output_len = 0,
     };
@@ -107,7 +107,7 @@ fn rollShiny(state: *State) bool {
     const chance = state.pop_config.widgets.pokemon.shiny_chance;
     if (chance <= 0) return false;
     if (chance >= 1) return true;
-    return std.crypto.random.float(f32) < chance;
+    return core.compat.random().float(f32) < chance;
 }
 
 /// Handle binary control messages from the SES control channel.
@@ -161,15 +161,13 @@ fn replayQueuedPushes(state: *State, buffer: []u8) void {
 /// write never blocks, and the read side then behaves exactly like the CTL
 /// socket did when the frame originally arrived.
 fn dispatchQueuedPush(state: *State, push: core.FrontendClient.QueuedPush, buffer: []u8) void {
-    var fds: [2]posix.fd_t = undefined;
-    const rc = std.os.linux.pipe2(&fds, .{ .CLOEXEC = true });
-    if (std.os.linux.E.init(rc) != .SUCCESS) return;
-    defer posix.close(fds[0]);
+    const fds = core.compat.pipe2(.{ .CLOEXEC = true }) catch return;
+    defer core.compat.closeFd(fds[0]);
     {
-        defer posix.close(fds[1]);
+        defer core.compat.closeFd(fds[1]);
         var off: usize = 0;
         while (off < push.payload.len) {
-            off += posix.write(fds[1], push.payload[off..]) catch {
+            off += core.compat.writeFd(fds[1], push.payload[off..]) catch {
                 return;
             };
         }
@@ -415,7 +413,7 @@ const PopupTarget = struct {
 };
 
 fn resolvePopupTarget(state: *State, uuid: [32]u8) PopupTarget {
-    const zero_uuid: [32]u8 = .{0} ** 32;
+    const zero_uuid: [32]u8 = @splat(0);
     if (!std.mem.eql(u8, &uuid, &zero_uuid)) {
         if (state.findPaneByUuid(uuid)) |pane| {
             return .{ .manager = &pane.popups, .scope = .pane, .pane = pane };
@@ -587,7 +585,7 @@ fn handleShellEvent(state: *State, fd: posix.fd_t, payload_len: u32, buffer: []u
     }
 
     if (phase_start) {
-        const now_ms: u64 = @intCast(std.time.milliTimestamp());
+        const now_ms: u64 = @intCast(core.compat.milliTimestamp());
         const started_at_ms = started_at_opt orelse now_ms;
         state.setPaneShellRunning(uuid, running, started_at_ms, cmd, cwd, jobs_opt);
 
@@ -624,7 +622,7 @@ fn handleShellEvent(state: *State, fd: posix.fd_t, payload_len: u32, buffer: []u
             }
         }
     } else {
-        const now_ms: u64 = @intCast(std.time.milliTimestamp());
+        const now_ms: u64 = @intCast(core.compat.milliTimestamp());
         var computed_dur: ?u64 = dur_opt;
         if (state.getPaneShell(uuid)) |info| {
             if (info.started_at_ms) |t0| {
@@ -708,7 +706,7 @@ fn handleSendKeys(state: *State, fd: posix.fd_t, payload_len: u32, buffer: []u8)
     } orelse return;
     defer payload.deinit(state.allocator);
 
-    const zero_uuid: [32]u8 = .{0} ** 32;
+    const zero_uuid: [32]u8 = @splat(0);
     if (std.mem.eql(u8, &payload.uuid, &zero_uuid)) {
         // Broadcast to all panes.
         for (state.view.tab_views.items) |*tab| {
@@ -988,7 +986,7 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
         };
     }
 
-    const zero_parent: [32]u8 = .{0} ** 32;
+    const zero_parent: [32]u8 = @splat(0);
     const is_sub = !std.mem.eql(u8, &fr.parent_pane, &zero_parent);
 
     // Determine spawn cwd - use explicit cwd if provided, else for `--sub`
@@ -1015,7 +1013,7 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
         }
         // Fallback to the terminal process CWD.
         if (spawn_cwd == null) {
-            spawn_cwd = std.posix.getcwd(&mux_cwd_buf) catch |err| blk: {
+            spawn_cwd = core.compat.getcwd(&mux_cwd_buf) catch |err| blk: {
                 core.logging.logError("terminal", "handleFloatRequest failed to get fallback cwd", err);
                 break :blk null;
             };
@@ -1211,7 +1209,7 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
         }
         // Only swallow input that is already in flight with the float request
         // (the trigger key's leftover bytes). See State.drop_input_until_ms.
-        state.drop_input_until_ms = std.time.milliTimestamp() + TRIGGER_KEY_DROP_WINDOW_MS;
+        state.drop_input_until_ms = core.compat.milliTimestamp() + TRIGGER_KEY_DROP_WINDOW_MS;
         state.renderer.invalidate();
         state.force_full_render = true;
     }

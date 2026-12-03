@@ -107,7 +107,10 @@ pub fn run(allocator: std.mem.Allocator) !void {
         total_panes += entry.pane_count;
     }
 
-    var out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = core.cli_ui.Palette.forStdout();
 
     try out.print("{s}SES Daemon Statistics{s}\n\n", .{ p.bold, p.reset });

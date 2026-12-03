@@ -23,13 +23,6 @@ const Backend = union(enum) {
     },
 };
 
-const DcsQueryState = enum {
-    idle,
-    esc,
-    dcs,
-    dcs_esc,
-};
-
 const CsiQueryState = enum {
     idle,
     esc,
@@ -78,6 +71,7 @@ pub const Pane = struct {
     allocator: std.mem.Allocator = undefined,
     id: u16 = 0,
     vt: core.VT = .{},
+    selection_gesture: ghostty.SelectionGesture = .init,
     backend: Backend = undefined,
     /// True while an adopted/reattached pod's backlog replay is in flight
     /// (cleared by the backlog_end frame or a bounded timeout). Freshly
@@ -85,6 +79,8 @@ pub const Pane = struct {
     /// leave a new pane permanently suppressed from rendering.
     backlog_replaying: bool = false,
     backlog_replay_started_ms: i64 = 0,
+    snapshot_buf: std.ArrayList(u8) = .empty,
+    snapshot_overflowed: bool = false,
 
     // UUID for tracking (32 hex chars)
     uuid: [32]u8 = undefined,
@@ -133,12 +129,7 @@ pub const Pane = struct {
     /// pane: a miss must not turn into a per-tick request storm.
     palette_restored: bool = false,
 
-    // Pane-local DCS query capture (DECRQSS support)
-    dcs_query_state: DcsQueryState = .idle,
-    dcs_query_buf: [128]u8 = undefined,
-    dcs_query_len: u8 = 0,
-
-    // Pane-local CSI query capture (CPR support)
+    // Pane-local CSI query capture (DA1/DA2 host forwarding + prompt anchor ?1440n)
     csi_query_state: CsiQueryState = .idle,
     csi_query_buf: [32]u8 = undefined,
     csi_query_len: u8 = 0,
@@ -216,9 +207,54 @@ pub const Pane = struct {
         return v;
     }
 
+    const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+
     pub fn beginBacklogReplay(self: *Pane) void {
         self.backlog_replaying = true;
-        self.backlog_replay_started_ms = std.time.milliTimestamp();
+        self.backlog_replay_started_ms = core.compat.milliTimestamp();
+        self.snapshot_buf.clearRetainingCapacity();
+        self.snapshot_overflowed = false;
+    }
+
+    pub fn appendSnapshotChunk(self: *Pane, data: []const u8) void {
+        if (data.len == 0) {
+            self.snapshot_buf.clearRetainingCapacity();
+            self.snapshot_overflowed = false;
+            return;
+        }
+        if (self.snapshot_overflowed) return;
+        if (self.snapshot_buf.items.len + data.len > MAX_SNAPSHOT_BYTES) {
+            self.snapshot_buf.clearAndFree(self.allocator);
+            self.snapshot_overflowed = true;
+            return;
+        }
+        self.snapshot_buf.appendSlice(self.allocator, data) catch {
+            self.snapshot_buf.clearAndFree(self.allocator);
+            self.snapshot_overflowed = true;
+        };
+    }
+
+    pub fn applyPendingSnapshot(self: *Pane) bool {
+        defer {
+            self.snapshot_buf.clearAndFree(self.allocator);
+            self.snapshot_overflowed = false;
+        }
+        if (self.snapshot_overflowed or self.snapshot_buf.items.len == 0) return false;
+        self.selection_gesture.deinit(&self.vt.terminal);
+        self.selection_gesture = .init;
+        self.vt.restoreSnapshot(self.snapshot_buf.items) catch |err| {
+            core.logging.logError("terminal", "failed to restore pod VT snapshot", err);
+            return false;
+        };
+        if (self.width > 0 and self.height > 0 and (self.vt.width != self.width or self.vt.height != self.height)) {
+            self.vt.resize(self.width, self.height) catch {};
+            const dropped = self.vt.takePtyResponses();
+            if (dropped.len > 0) self.vt.allocator.free(dropped);
+        }
+        self.vt.terminal.flags.focused = self.focused;
+        self.vt.applyCellPixels();
+        self.vt.invalidateRenderState();
+        return true;
     }
 
     /// Initialize a pane backed by a per-pane pod process.
@@ -232,6 +268,7 @@ pub const Pane = struct {
 
         try self.vt.init(allocator, width, height);
         errdefer self.vt.deinit();
+        self.vt.enableStreamEffects();
 
         self.notifications = NotificationManager.init(allocator);
         self.notifications_initialized = true;
@@ -266,6 +303,9 @@ pub const Pane = struct {
     }
 
     pub fn deinit(self: *Pane) void {
+        self.snapshot_buf.deinit(self.allocator);
+        self.selection_gesture.deinit(&self.vt.terminal);
+        self.selection_gesture = .init;
         self.vt.deinit();
         self.osc_buf.deinit(self.allocator);
         self.osc_notifications.deinit(self.allocator);
@@ -287,8 +327,11 @@ pub const Pane = struct {
         self.backend = .{ .pod = .{ .pane_id = pane_id, .vt_fd = vt_fd } };
 
         // Reset VT state (will be reconstructed from pod backlog replay).
+        self.selection_gesture.deinit(&self.vt.terminal);
+        self.selection_gesture = .init;
         self.vt.deinit();
         try self.vt.init(self.allocator, self.width, self.height);
+        self.vt.enableStreamEffects();
 
         self.did_clear = false;
         self.esc_tail = .{ 0, 0, 0 };
@@ -313,8 +356,6 @@ pub const Pane = struct {
         self.host_color_query_len = 0;
         self.host_color_invalidation = .{};
         self.host_color_refresh_requested = false;
-        self.dcs_query_state = .idle;
-        self.dcs_query_len = 0;
         self.csi_query_state = .idle;
         self.csi_query_len = 0;
 
@@ -342,6 +383,11 @@ pub const Pane = struct {
             self.width = width;
             self.height = height;
             try self.vt.resize(width, height);
+            const replies = self.vt.takePtyResponses();
+            if (replies.len > 0) {
+                defer self.vt.allocator.free(replies);
+                if (!self.backlog_replaying) self.write(replies) catch {};
+            }
             self.sendResizeToPod(width, height);
         }
     }
@@ -396,33 +442,25 @@ pub const Pane = struct {
 
     /// Scroll up by given number of lines
     pub fn scrollUp(self: *Pane, lines: u32) void {
-        self.vt.terminal.scrollViewport(.{ .delta = -@as(isize, @intCast(lines)) }) catch |err| {
-            core.logging.logError("terminal", "scroll up failed", err);
-        };
+        self.vt.terminal.scrollViewport(.{ .delta = -@as(isize, @intCast(lines)) });
         self.vt.invalidateRenderState();
     }
 
     /// Scroll down by given number of lines
     pub fn scrollDown(self: *Pane, lines: u32) void {
-        self.vt.terminal.scrollViewport(.{ .delta = @as(isize, @intCast(lines)) }) catch |err| {
-            core.logging.logError("terminal", "scroll down failed", err);
-        };
+        self.vt.terminal.scrollViewport(.{ .delta = @as(isize, @intCast(lines)) });
         self.vt.invalidateRenderState();
     }
 
     /// Scroll to top of history
     pub fn scrollToTop(self: *Pane) void {
-        self.vt.terminal.scrollViewport(.top) catch |err| {
-            core.logging.logError("terminal", "scroll to top failed", err);
-        };
+        self.vt.terminal.scrollViewport(.top);
         self.vt.invalidateRenderState();
     }
 
     /// Scroll to bottom (current output)
     pub fn scrollToBottom(self: *Pane) void {
-        self.vt.terminal.scrollViewport(.bottom) catch |err| {
-            core.logging.logError("terminal", "scroll to bottom failed", err);
-        };
+        self.vt.terminal.scrollViewport(.bottom);
         self.vt.invalidateRenderState();
     }
 

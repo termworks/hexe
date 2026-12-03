@@ -106,7 +106,7 @@ fn podFrameCallback(ctx_ptr: *anyopaque, frame: pod_protocol.Frame) void {
 }
 
 fn parseEnvU16(name: []const u8, default: u16) u16 {
-    const s = std.posix.getenv(name) orelse return default;
+    const s = core.compat.getenv(name) orelse return default;
     return std.fmt.parseInt(u16, s, 10) catch default;
 }
 

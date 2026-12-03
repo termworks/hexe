@@ -11,10 +11,6 @@ const core = @import("core");
 
 const rtp = core.runtimepath;
 
-fn out() @TypeOf(std.fs.File.stdout().deprecatedWriter()) {
-    return std.fs.File.stdout().deprecatedWriter();
-}
-
 /// The path, and the files it would run, in the order it would run them.
 ///
 /// Both, because either alone leaves the interesting case unexplained: a plugin
@@ -26,7 +22,10 @@ pub fn runList(allocator: std.mem.Allocator, json: bool) !void {
     const files = try rtp.pluginFiles(allocator, roots);
     defer rtp.deinitFiles(allocator, files);
 
-    var w = out();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const w = &out_w.interface;
+    defer w.flush() catch {};
     if (json) {
         try w.writeAll("{\"runtimepath\":[");
         for (roots, 0..) |r, i| {
@@ -47,7 +46,7 @@ pub fn runList(allocator: std.mem.Allocator, json: bool) !void {
     for (roots) |r| {
         // Saying which of them exist turns "my plugin does not load" into one
         // look: the directory it is in is usually not on the path at all.
-        const exists = if (std.fs.cwd().statFile(r.path)) |_| true else |_| false;
+        const exists = if (std.Io.Dir.cwd().statFile(core.compat.io(), r.path, .{})) |_| true else |_| false;
         const there: []const u8 = if (exists) " " else "-";
         const col: []const u8 = if (exists) p.reset else p.dim;
         try w.print("  {s}{s}{s} {s}{s}{s}\n", .{ p.muted, there, p.reset, col, r.path, p.reset });

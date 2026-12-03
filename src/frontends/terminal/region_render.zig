@@ -106,7 +106,7 @@ pub fn drawSurface(
     y: u16,
     w: u16,
     h: u16,
-    stdout: std.fs.File,
+    stdout: std.Io.File,
 ) bool {
     if (w == 0 or h == 0 or ansi.len == 0) return false;
 
@@ -154,7 +154,7 @@ pub fn drawPaneSprite(
     y: u16,
     w: u16,
     h: u16,
-    stdout: std.fs.File,
+    stdout: std.Io.File,
 ) void {
     const registry = core.regions.active orelse return;
     if (w == 0 or h == 0) return;
@@ -164,13 +164,12 @@ pub fn drawPaneSprite(
     // broke the JSON frame, which the painter then rejected -- killing that
     // pane's sprite with no error anywhere.
     var extra_buf: [512]u8 = undefined;
-    var extra_stream = std.io.fixedBufferStream(&extra_buf);
-    const ew = extra_stream.writer();
+    var ew = std.Io.Writer.fixed(&extra_buf);
     ew.writeAll("\"sprite_name\":") catch return;
-    core.regions.writeJsonString(ew, name) catch return;
+    core.regions.writeJsonString(&ew, name) catch return;
     ew.print(",\"sprite_shiny\":{s},\"sprite_position\":", .{if (shiny) "true" else "false"}) catch return;
-    core.regions.writeJsonString(ew, position) catch return;
-    const extra = extra_stream.getWritten();
+    core.regions.writeJsonString(&ew, position) catch return;
+    const extra = ew.buffered();
 
     const snap = registry.snapshot(.{
         .selector = cfg.sprite_view,
@@ -182,8 +181,8 @@ pub fn drawPaneSprite(
         .key_suffix = name,
         .exec = cfg.exec,
     }, .{
-        .now_ms = @intCast(std.time.milliTimestamp()),
-        .home = std.posix.getenv("HOME"),
+        .now_ms = @intCast(core.compat.milliTimestamp()),
+        .home = core.compat.getenv("HOME"),
         .extra_json = extra,
     });
     if (!snap.done or snap.ansi.len == 0) return;

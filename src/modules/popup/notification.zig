@@ -1,4 +1,5 @@
 const std = @import("std");
+const core = @import("core");
 const style = @import("style.zig");
 
 const log = std.log.scoped(.popup_notification);
@@ -17,7 +18,7 @@ pub const Notification = struct {
     style: Style,
 
     pub fn isExpired(self: Notification) bool {
-        return std.time.milliTimestamp() >= self.expires_at;
+        return core.compat.milliTimestamp() >= self.expires_at;
     }
 };
 
@@ -111,7 +112,7 @@ pub const NotificationManager = struct {
 
         const notif = Notification{
             .message = stored,
-            .expires_at = std.time.milliTimestamp() + (if (opts.duration_ms > 0) opts.duration_ms else self.default_duration_ms),
+            .expires_at = core.compat.milliTimestamp() + (if (opts.duration_ms > 0) opts.duration_ms else self.default_duration_ms),
             .owned = stored_owned,
             .style = opts.style orelse self.default_style,
         };

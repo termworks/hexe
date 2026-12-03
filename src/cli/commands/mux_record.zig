@@ -24,8 +24,8 @@ pub fn runMuxRecord(session: []const u8, out_path: []const u8, capture_input: bo
     // the moment the two builds disagree about the wire protocol: the cast then
     // contains the daemon-mismatch notice rather than the session. `hexe record
     // start` already resolved itself this way; this path did not.
-    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const exe = std.fs.selfExePath(&exe_buf) catch "hexe";
+    var exe_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const exe = core.compat.selfExePath(&exe_buf) catch "hexe";
 
     // Reject shell metacharacters / single quotes in session names before
     // building the command line passed to /bin/sh -c.
@@ -38,7 +38,7 @@ pub fn runMuxRecord(session: []const u8, out_path: []const u8, capture_input: bo
         }
     }
 
-    var cmd_buf: [std.fs.max_path_bytes + 256]u8 = undefined;
+    var cmd_buf: [std.Io.Dir.max_path_bytes + 256]u8 = undefined;
     const attach_cmd = std.fmt.bufPrint(&cmd_buf, "'{s}' terminal attach '{s}'", .{ exe, session }) catch {
         cli_ui.printErr("attach command too long", .{});
         std.process.exit(1);
@@ -64,7 +64,7 @@ pub fn runMuxRecord(session: []const u8, out_path: []const u8, capture_input: bo
         cli_ui.printWarn("failed to set PTY size: {s}", .{@errorName(err)});
     };
 
-    const stdin_is_tty = posix.isatty(posix.STDIN_FILENO);
+    const stdin_is_tty = core.compat.isatty(posix.STDIN_FILENO);
     var orig_termios: ?posix.termios = null;
     if (stdin_is_tty) {
         orig_termios = try tty.enableRawMode(posix.STDIN_FILENO);
@@ -95,7 +95,7 @@ pub fn runMuxRecord(session: []const u8, out_path: []const u8, capture_input: bo
         if ((fds[1].revents & posix.POLL.IN) != 0) {
             const n = pty.read(&out_buf) catch 0;
             if (n > 0) {
-                _ = try posix.write(posix.STDOUT_FILENO, out_buf[0..n]);
+                _ = try core.compat.writeFd(posix.STDOUT_FILENO, out_buf[0..n]);
                 try rec.writeOutput(out_buf[0..n]);
             }
         }

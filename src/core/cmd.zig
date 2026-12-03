@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 const logging = @import("logging.zig");
 const async_cmd = @import("async_cmd.zig");
 
@@ -52,7 +53,7 @@ pub fn hasAsyncCache() bool {
 pub const DEFAULT_TIMEOUT_MS: i32 = 500;
 
 fn deadlineExpired(deadline_ms: i64) bool {
-    return std.time.milliTimestamp() >= deadline_ms;
+    return compat.milliTimestamp() >= deadline_ms;
 }
 
 /// Kill the child and reap it. The caller must NOT also call `wait()` — that

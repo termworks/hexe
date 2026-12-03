@@ -133,9 +133,12 @@ pub fn tryHandleHelp(
     const empty_subsystem = (cmd != root and cmd.hasProperty(.help_on_empty_args) and !has_cmd_arg);
     if (!wants_help and !empty_subsystem) return false;
 
-    const out = std.fs.File.stdout().deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(core.compat.io(), &out_buf);
+    const out = &out_w.interface;
     const p = cli_ui.Palette.forStdout();
     try renderHelp(out, root, cmd, path_buf[0..path_len], p);
+    try out.flush();
     return true;
 }
 
@@ -432,27 +435,27 @@ test "renderHelp emits grouped sections with ANSI when enabled and clean plain t
     try ses.addSubcommand(ses_list);
     try root.addSubcommands(&.{ attach, ses });
 
-    var plain_buf: std.ArrayList(u8) = .empty;
-    defer plain_buf.deinit(allocator);
-    try renderHelp(plain_buf.writer(allocator), root, root, &.{"hexe"}, cli_ui.Palette.styled(false));
-    try std.testing.expect(std.mem.indexOf(u8, plain_buf.items, "\x1b[") == null);
-    try std.testing.expect(std.mem.indexOf(u8, plain_buf.items, "Session Shortcuts:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plain_buf.items, "Core Subsystems:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plain_buf.items, "attach (a)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plain_buf.items, "-P, --profile=<profile>") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plain_buf.items, "Print this help and exit") != null);
+    var plain_buf: std.Io.Writer.Allocating = .init(allocator);
+    defer plain_buf.deinit();
+    try renderHelp(&plain_buf.writer, root, root, &.{"hexe"}, cli_ui.Palette.styled(false));
+    try std.testing.expect(std.mem.indexOf(u8, plain_buf.written(), "\x1b[") == null);
+    try std.testing.expect(std.mem.indexOf(u8, plain_buf.written(), "Session Shortcuts:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain_buf.written(), "Core Subsystems:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain_buf.written(), "attach (a)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain_buf.written(), "-P, --profile=<profile>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain_buf.written(), "Print this help and exit") != null);
 
-    var color_buf: std.ArrayList(u8) = .empty;
-    defer color_buf.deinit(allocator);
-    try renderHelp(color_buf.writer(allocator), root, root, &.{"hexe"}, cli_ui.Palette.styled(true));
-    try std.testing.expect(std.mem.indexOf(u8, color_buf.items, "\x1b[36m") != null);
-    try std.testing.expect(std.mem.indexOf(u8, color_buf.items, "\x1b[33m") != null);
+    var color_buf: std.Io.Writer.Allocating = .init(allocator);
+    defer color_buf.deinit();
+    try renderHelp(&color_buf.writer, root, root, &.{"hexe"}, cli_ui.Palette.styled(true));
+    try std.testing.expect(std.mem.indexOf(u8, color_buf.written(), "\x1b[36m") != null);
+    try std.testing.expect(std.mem.indexOf(u8, color_buf.written(), "\x1b[33m") != null);
 
-    var sub_buf: std.ArrayList(u8) = .empty;
-    defer sub_buf.deinit(allocator);
+    var sub_buf: std.Io.Writer.Allocating = .init(allocator);
+    defer sub_buf.deinit();
     const ses_ptr = root.findSubcommand("session").?;
-    try renderHelp(sub_buf.writer(allocator), root, ses_ptr, &.{ "hexe", "session" }, cli_ui.Palette.styled(false));
-    try std.testing.expect(std.mem.indexOf(u8, sub_buf.items, "hexe session (alias: ses)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, sub_buf.items, "Commands:") != null);
-    try std.testing.expect(std.mem.indexOf(u8, sub_buf.items, "list") != null);
+    try renderHelp(&sub_buf.writer, root, ses_ptr, &.{ "hexe", "session" }, cli_ui.Palette.styled(false));
+    try std.testing.expect(std.mem.indexOf(u8, sub_buf.written(), "hexe session (alias: ses)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sub_buf.written(), "Commands:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sub_buf.written(), "list") != null);
 }

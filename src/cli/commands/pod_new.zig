@@ -19,7 +19,8 @@ pub fn runPodNew(
     const pod_socket_path = try ipc.getPodSocketPath(allocator, uuid_str);
     defer allocator.free(pod_socket_path);
 
-    const exe_path = try std.fs.selfExePathAlloc(allocator);
+    const io = core.compat.io();
+    const exe_path = try core.compat.selfExePathAlloc(allocator);
     defer allocator.free(exe_path);
 
     var args: std.ArrayList([]const u8) = .empty;
@@ -30,13 +31,13 @@ pub fn runPodNew(
     try args.append(allocator, "daemon");
 
     // Preserve instance/test-only behavior by passing through flags (env still drives runtime dir).
-    if (std.posix.getenv("HEXE_INSTANCE")) |inst| {
+    if (core.compat.getenv("HEXE_INSTANCE")) |inst| {
         if (inst.len > 0) {
             try args.append(allocator, "--instance");
             try args.append(allocator, inst);
         }
     }
-    if (std.posix.getenv("HEXE_TEST_ONLY")) |v| {
+    if (core.compat.getenv("HEXE_TEST_ONLY")) |v| {
         if (v.len > 0 and !std.mem.eql(u8, v, "0")) {
             try args.append(allocator, "--test-only");
         }
@@ -76,25 +77,25 @@ pub fn runPodNew(
     try args.append(allocator, "--foreground");
 
     // Spawn in foreground so we can read the existing ready handshake.
-    var child = std.process.Child.init(args.items, allocator);
-    child.stdin_behavior = .Ignore;
-    child.stderr_behavior = .Inherit;
-    child.stdout_behavior = .Pipe;
+    const child = try std.process.spawn(io, .{
+        .argv = args.items,
+        .stdin = .ignore,
+        .stderr = .inherit,
+        .stdout = .pipe,
+    });
 
-    try child.spawn();
-
-    const pod_pid: i64 = @intCast(child.id);
+    const pod_pid: i64 = @intCast(child.id.?);
     var stdout_file = child.stdout orelse return error.PodNoStdout;
-    defer stdout_file.close();
+    defer stdout_file.close(io);
 
     // Read JSON handshake line with timeout.
     const spawn_timeout_ms: i64 = core.constants.Timing.pod_spawn_timeout;
-    const deadline_ms = std.time.milliTimestamp() + spawn_timeout_ms;
+    const deadline_ms = core.compat.milliTimestamp() + spawn_timeout_ms;
     const stdout_fd = stdout_file.handle;
     var line_buf: [512]u8 = undefined;
     var pos: usize = 0;
     while (pos < line_buf.len) {
-        const remaining_ms = deadline_ms - std.time.milliTimestamp();
+        const remaining_ms = deadline_ms - core.compat.milliTimestamp();
         if (remaining_ms <= 0) return error.PodSpawnTimeout;
 
         core.wire.waitReadableTimeout(stdout_fd, @intCast(remaining_ms)) catch |err| switch (err) {
@@ -103,7 +104,7 @@ pub fn runPodNew(
         };
 
         var one: [1]u8 = undefined;
-        const n = try stdout_file.read(&one);
+        const n = try std.posix.read(stdout_fd, &one);
         if (n == 0) break;
         if (one[0] == '\n') break;
         line_buf[pos] = one[0];
@@ -138,16 +139,18 @@ pub fn runPodNew(
         .child_pid = @intCast(child_pid),
     };
 
-    const stdout = std.fs.File.stdout();
-    const is_tty = std.posix.isatty(std.posix.STDOUT_FILENO);
+    const is_tty = core.compat.isatty(std.posix.STDOUT_FILENO);
     if (!is_tty or json_output) {
         var buf: [4096]u8 = undefined;
         const json_str = try std.fmt.bufPrint(&buf, "{{\"type\":\"{s}\",\"uuid\":\"{s}\",\"socket\":\"{s}\",\"pod_pid\":{d},\"child_pid\":{d}}}\n", .{ response.type, response.uuid, response.socket, response.pod_pid, response.child_pid });
-        try stdout.writeAll(json_str);
+        try core.compat.stdoutWriteAll(json_str);
         return;
     }
 
-    var out = stdout.deprecatedWriter();
+    var out_buf: [4096]u8 = undefined;
+    var out_w = std.Io.File.stdout().writer(io, &out_buf);
+    const out = &out_w.interface;
+    defer out.flush() catch {};
     const p = cli_ui.Palette.forStdout();
     const disp_name: []const u8 = if (name.len > 0) name else uuid_str[0..8];
     try out.print("{s}✓{s} Created pod {s}{s}{s} {s}[{s}]{s}\n", .{

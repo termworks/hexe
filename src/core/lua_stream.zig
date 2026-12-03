@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const posix = std.posix;
+const compat = @import("compat.zig");
 const zlua = @import("zlua");
 
 const Lua = zlua.Lua;
@@ -45,16 +46,16 @@ fn streamConnect(lstate: ?*LuaState) callconv(.c) c_int {
     else
         DEFAULT_TIMEOUT_MS;
 
-    const fd = posix.socket(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0) catch
+    const fd = compat.socketFd(posix.AF.UNIX, posix.SOCK.STREAM | posix.SOCK.CLOEXEC, 0) catch
         return pushErr(lua, "could not make a socket");
-    errdefer posix.close(fd);
+    errdefer compat.closeFd(fd);
 
     var addr = posix.sockaddr.un{ .family = posix.AF.UNIX, .path = undefined };
     @memset(&addr.path, 0);
     @memcpy(addr.path[0..path.len], path);
 
-    posix.connect(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un)) catch {
-        posix.close(fd);
+    compat.connectFd(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un)) catch {
+        compat.closeFd(fd);
         return pushErr(lua, "nothing is listening there");
     };
 
@@ -79,7 +80,7 @@ fn streamSend(lstate: ?*LuaState) callconv(.c) c_int {
 
     var sent: usize = 0;
     while (sent < bytes.len) {
-        const n = posix.write(fd, bytes[sent..]) catch return pushErr(lua, "the connection went away");
+        const n = compat.writeFd(fd, bytes[sent..]) catch return pushErr(lua, "the connection went away");
         if (n == 0) return pushErr(lua, "the connection went away");
         sent += n;
     }
@@ -111,7 +112,7 @@ fn streamRecv(lstate: ?*LuaState) callconv(.c) c_int {
 fn streamClose(lstate: ?*LuaState) callconv(.c) c_int {
     const lua: *Lua = @ptrCast(lstate orelse return 0);
     const fd: posix.fd_t = @intCast(lua.toInteger(1) catch return 0);
-    posix.close(fd);
+    compat.closeFd(fd);
     lua.pushBoolean(true);
     return 1;
 }

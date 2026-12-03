@@ -59,7 +59,7 @@ fn copyFd(direction: CopyDirection) !void {
         };
         if (len == 0) {
             if (direction.shutdown_send_on_eof) {
-                posix.shutdown(direction.dst_fd, .send) catch |err| {
+                core.compat.shutdownFd(direction.dst_fd, .send) catch |err| {
                     if (err != error.NotConnected and err != error.BrokenPipe) return err;
                 };
             }
@@ -72,7 +72,7 @@ fn copyFd(direction: CopyDirection) !void {
 fn writeAll(fd: posix.fd_t, data: []const u8) !void {
     var offset: usize = 0;
     while (offset < data.len) {
-        const wrote = posix.write(fd, data[offset..]) catch |err| switch (err) {
+        const wrote = core.compat.writeFd(fd, data[offset..]) catch |err| switch (err) {
             error.WouldBlock => continue,
             error.BrokenPipe, error.ConnectionResetByPeer => return,
             else => return err,

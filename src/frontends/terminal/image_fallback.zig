@@ -55,8 +55,9 @@ pub const Source = struct {
             else => return null,
         };
         if (image.width == 0 or image.height == 0) return null;
-        if (image.data.len < @as(usize, image.width) * @as(usize, image.height) * bpp) return null;
-        return .{ .data = image.data, .width = image.width, .height = image.height, .bpp = bpp };
+        const data = image.renderData().bytes() orelse return null;
+        if (data.len < @as(usize, image.width) * @as(usize, image.height) * bpp) return null;
+        return .{ .data = data, .width = image.width, .height = image.height, .bpp = bpp };
     }
 
     fn at(self: Source, x: u32, y: u32) Rgba {
@@ -239,19 +240,21 @@ test "Source rejects an image it cannot sample" {
     // concrete.
     const Img = ghostty.kitty.graphics.Image;
 
-    // Claims 4x4 RGBA but carries 8 bytes; sampling it would read past the end.
-    const short: Img = .{ .format = .rgba, .width = 4, .height = 4, .data = &[_]u8{0} ** 8 };
+    const short_buf: [8]u8 = @splat(0);
+    const short: Img = .{ .format = .rgba, .width = 4, .height = 4, .data = .{ .complete = &short_buf } };
     try testing.expect(Source.from(short) == null);
 
-    const ok: Img = .{ .format = .rgb, .width = 2, .height = 1, .data = &[_]u8{0} ** 6 };
+    const ok_buf: [6]u8 = @splat(0);
+    const ok: Img = .{ .format = .rgb, .width = 2, .height = 1, .data = .{ .complete = &ok_buf } };
     try testing.expect(Source.from(ok) != null);
 
     // Still encoded, so there are no pixels to read. ghostty decodes PNG on the
     // way in, so this is only reachable if that ever changes.
-    const encoded: Img = .{ .format = .png, .width = 2, .height = 1, .data = &[_]u8{0} ** 64 };
+    const encoded_buf: [64]u8 = @splat(0);
+    const encoded: Img = .{ .format = .png, .width = 2, .height = 1, .data = .{ .complete = &encoded_buf } };
     try testing.expect(Source.from(encoded) == null);
 
     // Zero-sized is not sampleable either.
-    const empty: Img = .{ .format = .rgba, .width = 0, .height = 0, .data = "" };
+    const empty: Img = .{ .format = .rgba, .width = 0, .height = 0, .data = .{ .complete = "" } };
     try testing.expect(Source.from(empty) == null);
 }

@@ -107,9 +107,9 @@ pub const PodMeta = struct {
     }
 
     pub fn formatMetaLine(self: *const PodMeta, allocator: std.mem.Allocator) ![]u8 {
-        var buf: std.ArrayList(u8) = .empty;
-        errdefer buf.deinit(allocator);
-        const w = buf.writer(allocator);
+        var aw: std.Io.Writer.Allocating = .init(allocator);
+        errdefer aw.deinit();
+        const w = &aw.writer;
 
         try w.print("{s} uuid={s}", .{ POD_META_PREFIX, self.uuid[0..] });
 
@@ -144,7 +144,7 @@ pub const PodMeta = struct {
         }
 
         try w.print(" created_at={d}", .{self.created_at});
-        return buf.toOwnedSlice(allocator);
+        return aw.toOwnedSlice();
     }
 };
 

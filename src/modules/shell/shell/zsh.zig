@@ -1,9 +1,10 @@
 const std = @import("std");
+const core = @import("core");
 
-pub fn printInit(stdout: std.fs.File, no_comms: bool) !void {
+pub fn printInit(stdout: std.Io.File, no_comms: bool) !void {
     if (no_comms) return;
 
-    try stdout.writeAll(
+    try core.compat.fileWriteAll(stdout,
         \\# Hexe shell->mux communication hooks (Zsh)
         \\__hexe_last_cmd=""
         \\__hexe_start=""
