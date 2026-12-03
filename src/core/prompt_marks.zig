@@ -326,7 +326,33 @@ fn extractHighlightPlainAlloc(
     return try allocator.dupe(u8, plain);
 }
 
-/// Extract up to `n` OSC 133 command blocks (oldest first) with prompt, command, output, exit code, and row span.
+fn extractPromptOnlyPlainAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    prm_hl: ?ghostty.highlight.Untracked,
+    inp_hl: ?ghostty.highlight.Untracked,
+) ![]u8 {
+    const prm = prm_hl orelse return try allocator.alloc(u8, 0);
+    if (inp_hl) |inp| {
+        const screen = vt.terminal.screens.active;
+        const ps = screen.pages.pointFromPin(.screen, prm.start) orelse return try allocator.alloc(u8, 0);
+        const is = screen.pages.pointFromPin(.screen, inp.start) orelse return try allocator.alloc(u8, 0);
+        if (is.screen.y < ps.screen.y or (is.screen.y == ps.screen.y and is.screen.x <= ps.screen.x)) {
+            return try allocator.alloc(u8, 0);
+        }
+        var end = inp.start;
+        if (end.x > 0) {
+            end.x -= 1;
+        } else if (end.up(1)) |prev_row| {
+            end = prev_row;
+            if (vt.terminal.cols > 0) end.x = @intCast(vt.terminal.cols - 1);
+        } else {
+            return try allocator.alloc(u8, 0);
+        }
+        return extractHighlightPlainAlloc(allocator, vt, ghostty.Selection.init(prm.start, end, false));
+    }
+    return extractHighlightPlainAlloc(allocator, vt, ghostty.Selection.init(prm.start, prm.end, false));
+}
 pub fn lastCommandBlocksAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?[]CommandBlock {
     if (!hasMarks(vt)) return null;
     if (n == 0) return try allocator.alloc(CommandBlock, 0);
@@ -353,10 +379,7 @@ pub fn lastCommandBlocksAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: u
 
         if (is_first and out_sel == null and (active_prompt_unfinished or inp_hl == null)) continue;
 
-        const prompt_txt = if (prm_hl) |hl|
-            try extractHighlightPlainAlloc(allocator, vt, ghostty.Selection.init(hl.start, hl.end, false))
-        else
-            try allocator.alloc(u8, 0);
+        const prompt_txt = try extractPromptOnlyPlainAlloc(allocator, vt, prm_hl, inp_hl);
         errdefer allocator.free(prompt_txt);
 
         const cmd_txt = if (inp_hl) |hl|
@@ -428,10 +451,7 @@ pub fn currentPromptAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT) !?Curren
     const prm_hl = screen.pages.highlightSemanticContent(prompt_pin, .prompt);
     const inp_hl = screen.pages.highlightSemanticContent(prompt_pin, .input);
 
-    const prompt_txt = if (prm_hl) |hl|
-        try extractHighlightPlainAlloc(allocator, vt, ghostty.Selection.init(hl.start, hl.end, false))
-    else
-        try allocator.alloc(u8, 0);
+    const prompt_txt = try extractPromptOnlyPlainAlloc(allocator, vt, prm_hl, inp_hl);
     errdefer allocator.free(prompt_txt);
 
     const input_txt = if (inp_hl) |hl|
