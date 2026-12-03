@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.1] - 2026-12-03
+
+### <!-- 0 -->⛰️  Features
+
+- Add live pane server and stretch html
+- Add text input popup widget
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Cap frame arena capacity on reset
+
 ## [0.6.0] - 2026-12-03
 
 ### <!-- 0 -->⛰️  Features
