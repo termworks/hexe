@@ -1,4 +1,5 @@
 const std = @import("std");
+const build_options = @import("build_options");
 const vaxis = @import("vaxis");
 const compat = @import("compat.zig");
 const palette_mod = @import("palette.zig");
@@ -99,14 +100,91 @@ pub const VT = struct {
     /// the VT.
     images: image_import.Importer = .{},
 
-    /// Queued Kitty graphics responses written back by Ghostty's stream handler.
+    /// Queued PTY replies written back by Ghostty's stream handler.
     image_responses: std.ArrayList(u8) = .empty,
+    /// Queued OSC 52 clipboard payloads emitted from Ghostty's clipboard_write effect.
+    clipboard_writes: std.ArrayList(u8) = .empty,
+    /// When true, Ghostty's TerminalStream handles DECRQM/DSR/DECRQSS/XTGETTCAP/
+    /// XTVERSION/XTWINOPS/mode-2048/mode-2026/clipboard effects natively.
+    stream_effects_enabled: bool = false,
+    /// Edge-triggered synchronized output hold (mode 2026).
+    render_hold: bool = false,
+    render_hold_since_ms: i64 = 0,
+
+    fn vtFromHandler(handler: *ReadonlyStream.Handler) *VT {
+        const stream: *ReadonlyStream = @alignCast(@fieldParentPtr("handler", handler));
+        return @alignCast(@fieldParentPtr("stream", stream));
+    }
 
     fn onWritePty(handler: *ReadonlyStream.Handler, bytes: []const u8) void {
-        if (!std.mem.startsWith(u8, bytes, "\x1b_G")) return;
-        const stream: *ReadonlyStream = @alignCast(@fieldParentPtr("handler", handler));
-        const self: *VT = @alignCast(@fieldParentPtr("stream", stream));
+        const self = vtFromHandler(handler);
+        if (!self.stream_effects_enabled and !std.mem.startsWith(u8, bytes, "\x1b_G")) return;
         self.image_responses.appendSlice(self.allocator, bytes) catch {};
+    }
+
+    fn onXtVersion(_: *ReadonlyStream.Handler) []const u8 {
+        return "hexe(" ++ build_options.version ++ ")";
+    }
+
+    fn onSize(handler: *ReadonlyStream.Handler) ?ghostty.size_report.Size {
+        const self = vtFromHandler(handler);
+        return .{
+            .rows = self.height,
+            .columns = self.width,
+            .cell_width = cell_px.w,
+            .cell_height = cell_px.h,
+        };
+    }
+
+    fn onRenderHold(handler: *ReadonlyStream.Handler, held: bool) void {
+        const self = vtFromHandler(handler);
+        if (held) {
+            self.render_state.update(self.allocator, &self.terminal) catch {};
+            self.render_hold = true;
+            self.render_hold_since_ms = compat.milliTimestamp();
+            self.render_state_dirty = false;
+        } else {
+            self.render_hold = false;
+            self.render_state_dirty = true;
+        }
+    }
+
+    fn onClipboardWrite(handler: *ReadonlyStream.Handler, req: ghostty.clipboard.Write) void {
+        const self = vtFromHandler(handler);
+        const dest: u8 = switch (req.location) {
+            .primary, .selection => 'p',
+            else => 'c',
+        };
+        for (req.contents) |content| {
+            if (!ghostty.clipboard.isTextMime(content.mime)) continue;
+            const enc_len = std.base64.standard.Encoder.calcSize(content.data.len);
+            const enc_buf = self.allocator.alloc(u8, enc_len) catch {
+                req.reply(.io_error);
+                return;
+            };
+            defer self.allocator.free(enc_buf);
+            const b64 = std.base64.standard.Encoder.encode(enc_buf, content.data);
+            self.clipboard_writes.appendSlice(self.allocator, "\x1b]52;") catch break;
+            self.clipboard_writes.append(self.allocator, dest) catch break;
+            self.clipboard_writes.append(self.allocator, ';') catch break;
+            self.clipboard_writes.appendSlice(self.allocator, b64) catch break;
+            self.clipboard_writes.appendSlice(self.allocator, "\x1b\\") catch break;
+            req.reply(.{ .success = .{} });
+            return;
+        }
+        req.reply(.unsupported);
+    }
+
+    /// Enable full Ghostty TerminalStream effects for live panes.
+    /// Headless VTs (pod/tests) stay readonly unless this is called.
+    pub fn enableStreamEffects(self: *VT) void {
+        self.stream_effects_enabled = true;
+        self.stream.handler.terminfo_name = "xterm-256color";
+        self.stream.handler.effects.write_pty = &onWritePty;
+        self.stream.handler.effects.xtversion = &onXtVersion;
+        self.stream.handler.effects.size = &onSize;
+        self.stream.handler.effects.render_hold = &onRenderHold;
+        self.stream.handler.effects.clipboard_write = &onClipboardWrite;
     }
 
     /// Initialize the VT in-place.
@@ -140,6 +218,7 @@ pub const VT = struct {
     }
 
     pub fn deinit(self: *VT) void {
+        self.clipboard_writes.deinit(self.allocator);
         self.image_responses.deinit(self.allocator);
         self.images.deinit(self.allocator);
         self.ns_table.deinit();
@@ -181,9 +260,18 @@ pub const VT = struct {
     /// carry the image.
     ///
     /// Caller frees with the VT's allocator.
-    pub fn takeImageResponses(self: *VT) []u8 {
+    pub fn takePtyResponses(self: *VT) []u8 {
         if (self.image_responses.items.len == 0) return &.{};
         return self.image_responses.toOwnedSlice(self.allocator) catch &.{};
+    }
+
+    pub fn takeImageResponses(self: *VT) []u8 {
+        return self.takePtyResponses();
+    }
+
+    pub fn takeClipboardWrites(self: *VT) []u8 {
+        if (self.clipboard_writes.items.len == 0) return &.{};
+        return self.clipboard_writes.toOwnedSlice(self.allocator) catch &.{};
     }
 
     /// Mark the VT as needing a fresh render snapshot.
@@ -204,7 +292,17 @@ pub const VT = struct {
     pub fn resize(self: *VT, width: u16, height: u16) !void {
         if (width == self.width and height == self.height) return;
         self.render_state_dirty = true;
-        try self.terminal.resize(self.allocator, .{ .cols = width, .rows = height });
+        self.render_hold = false;
+        const resize_val: Terminal.Resize = .{
+            .cols = width,
+            .rows = height,
+            .cell_size_px = if (cell_px.known) .{ .width = cell_px.w, .height = cell_px.h } else null,
+        };
+        if (self.stream_effects_enabled) {
+            try self.stream.handler.resize(resize_val);
+        } else {
+            try self.terminal.resize(self.allocator, resize_val);
+        }
         self.width = width;
         self.height = height;
     }
@@ -361,6 +459,13 @@ pub const VT = struct {
     /// SAFETY: When scrollback is very large, this can fail or return invalid data.
     /// Callers should check the returned RenderState's rows/cols are reasonable.
     pub fn getRenderState(self: *VT) !*const ghostty.RenderState {
+        if (self.render_hold and self.render_state.rows > 0) {
+            if (compat.milliTimestamp() - self.render_hold_since_ms < 150) {
+                return &self.render_state;
+            }
+            self.render_hold = false;
+            self.render_state_dirty = true;
+        }
         // Reuse the previous snapshot while the terminal is unchanged; the
         // idle render loop redraws every pane at a fixed cadence and the
         // snapshot rebuild (full viewport duplication) dominates that cost.

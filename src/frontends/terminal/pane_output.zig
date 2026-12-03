@@ -19,7 +19,6 @@ fn processVtOutput(self: *Pane, data: []const u8) void {
     }
 
     handleCsiQueries(self, data);
-    handleDcsQueries(self, data);
 
     if (containsClearSeq(self.esc_tail[0..self.esc_tail_len], data)) {
         self.did_clear = true;
@@ -42,32 +41,35 @@ fn feedVtOutput(self: *Pane, data: []const u8) void {
 }
 
 fn feedVtSegments(self: *Pane, data: []const u8) void {
-    var offset: usize = 0;
-    while (offset < data.len) {
-        const remaining = data[offset..];
-        const segment_len = nextResponseBoundary(self, remaining) orelse remaining.len;
-        const segment = remaining[0..segment_len];
-        self.vt.feed(segment) catch |err| {
-            core.logging.logError("terminal", "pane VT feed failed", err);
-            return;
-        };
-        processVtOutput(self, segment);
-        sendImageResponses(self);
-        offset += segment_len;
-    }
+    if (data.len == 0) return;
+    self.vt.feed(data) catch |err| {
+        core.logging.logError("terminal", "pane VT feed failed", err);
+        return;
+    };
+    processVtOutput(self, data);
+    sendPtyResponses(self);
 }
 
-/// Post back whatever the Kitty graphics protocol owes the program.
-///
-/// Answering matters more than it looks: `a=q` is how an image tool decides
-/// whether to send an image at all. Silence reads as "no support", and every
-/// such tool then downgrades itself -- so a pane that could show a picture
-/// showed half blocks instead.
-fn sendImageResponses(self: *Pane) void {
-    const replies = self.vt.takeImageResponses();
-    if (replies.len == 0) return;
-    defer self.vt.allocator.free(replies);
-    writeResponse(self, replies, "failed to answer a Kitty graphics query");
+/// Drain PTY responses (DECRQM, DSR, DECRQSS, XTGETTCAP, XTVERSION, XTWINOPS,
+/// Kitty keyboard/graphics) and OSC 5522 clipboard writes produced by Ghostty's
+/// TerminalStream. Suppresses writes back to the PTY during backlog replay.
+fn sendPtyResponses(self: *Pane) void {
+    const replies = self.vt.takePtyResponses();
+    if (replies.len > 0) {
+        defer self.vt.allocator.free(replies);
+        if (!self.backlog_replaying) {
+            writeResponse(self, replies, "failed to write Ghostty VT response to pane");
+        }
+    }
+    const clip = self.vt.takeClipboardWrites();
+    if (clip.len > 0) {
+        defer self.vt.allocator.free(clip);
+        if (!self.backlog_replaying) {
+            core.compat.stdoutWriteAll(clip) catch |err| {
+                core.logging.logError("terminal", "failed to forward clipboard write to host terminal", err);
+            };
+        }
+    }
 }
 
 /// Split `data` into OSC sequences and everything else, feeding the rest to the
@@ -126,43 +128,9 @@ pub fn feedOutput(self: *Pane, data: []const u8) void {
     }
 }
 
-pub fn nextResponseBoundary(self: *const Pane, data: []const u8) ?usize {
-    var csi_state = self.csi_query_state;
-    var dcs_state = self.dcs_query_state;
-
-    for (data, 0..) |byte, index| {
-        switch (csi_state) {
-            .idle => if (byte == 0x1b) {
-                csi_state = .esc;
-            },
-            .esc => csi_state = if (byte == '[') .csi else .idle,
-            .csi => if (byte >= 0x40 and byte <= 0x7e) {
-                csi_state = .idle;
-                if (std.mem.indexOfScalar(u8, "cnpqu", byte) != null) return index + 1;
-            },
-        }
-
-        switch (dcs_state) {
-            .idle => if (byte == 0x1b) {
-                dcs_state = .esc;
-            },
-            .esc => dcs_state = if (byte == 'P') .dcs else .idle,
-            .dcs => if (byte == 0x1b) {
-                dcs_state = .dcs_esc;
-            },
-            .dcs_esc => {
-                if (byte == '\\') return index + 1;
-                dcs_state = .dcs;
-            },
-        }
-    }
-    return null;
-}
-
 fn canSkipControlScanners(self: *const Pane, data: []const u8) bool {
     if (data.len == 0) return true;
     if (self.csi_query_state != .idle) return false;
-    if (self.dcs_query_state != .idle) return false;
     if (self.osc_in_progress or self.osc_pending_esc or self.osc_prev_esc) return false;
     if (std.mem.indexOfScalar(u8, self.esc_tail[0..self.esc_tail_len], 0x1b) != null) return false;
 
@@ -213,16 +181,26 @@ fn scanCsi(scanner: anytype, data: []const u8, context: anytype, comptime on_fin
     }
 }
 
+/// Handle only the two CSI queries Ghostty's TerminalStream intentionally
+/// leaves to the embedder: hexe's prompt anchor (`CSI ? 1440 n`) and host
+/// device-attribute passthrough (`CSI c` / `CSI 0 c` / `CSI > c`).
 fn handleCsiQueryFinal(self: *Pane, final: u8, params: []const u8) void {
-    var reply_buf: [128]u8 = undefined;
-    switch (pane_respond.csiDisposition(&self.vt, final, params, &reply_buf)) {
-        .ignore => return,
-        .reply => |reply| {
-            writeResponse(self, reply, "local CSI response write failed");
-            return;
-        },
-        .forward_to_host => {},
+    if (final == 'n' and std.mem.eql(u8, params, "?1440")) {
+        var reply_buf: [128]u8 = undefined;
+        switch (pane_respond.csiDisposition(&self.vt, final, params, &reply_buf)) {
+            .reply => |reply| {
+                if (!self.backlog_replaying) {
+                    writeResponse(self, reply, "local CSI response write failed");
+                }
+            },
+            else => {},
+        }
+        return;
     }
+
+    if (final != 'c') return;
+    if (!(params.len == 0 or std.mem.eql(u8, params, "0") or params[0] == '>')) return;
+    if (self.backlog_replaying) return;
 
     var seq_buf: [80]u8 = undefined;
     var n: usize = 0;
@@ -241,91 +219,6 @@ fn handleCsiQueryFinal(self: *Pane, final: u8, params: []const u8) void {
     core.compat.stdoutWriteAll(seq_buf[0..n]) catch |err| {
         core.logging.logError("terminal", "forward CSI query to terminal stdout", err);
     };
-}
-
-fn handleDcsQueries(self: *Pane, data: []const u8) void {
-    const ESC: u8 = 0x1b;
-
-    for (data) |b| {
-        switch (self.dcs_query_state) {
-            .idle => {
-                if (b == ESC) self.dcs_query_state = .esc;
-            },
-            .esc => {
-                if (b == 'P') {
-                    self.dcs_query_state = .dcs;
-                    self.dcs_query_len = 0;
-                } else {
-                    self.dcs_query_state = .idle;
-                }
-            },
-            .dcs => {
-                if (b == ESC) {
-                    self.dcs_query_state = .dcs_esc;
-                } else if (self.dcs_query_len < self.dcs_query_buf.len) {
-                    self.dcs_query_buf[self.dcs_query_len] = b;
-                    self.dcs_query_len += 1;
-                } else {
-                    self.dcs_query_state = .idle;
-                    self.dcs_query_len = 0;
-                }
-            },
-            .dcs_esc => {
-                if (b == '\\') {
-                    handleDcsQuery(self, self.dcs_query_buf[0..self.dcs_query_len]);
-                    self.dcs_query_state = .idle;
-                    self.dcs_query_len = 0;
-                } else if (self.dcs_query_len + 2 <= self.dcs_query_buf.len) {
-                    self.dcs_query_buf[self.dcs_query_len] = ESC;
-                    self.dcs_query_len += 1;
-                    self.dcs_query_buf[self.dcs_query_len] = b;
-                    self.dcs_query_len += 1;
-                    self.dcs_query_state = .dcs;
-                } else {
-                    self.dcs_query_state = .idle;
-                    self.dcs_query_len = 0;
-                }
-            },
-        }
-    }
-}
-
-fn handleDcsQuery(self: *Pane, payload: []const u8) void {
-    // DECRQSS: DCS $ q <request> ST
-    if (!std.mem.startsWith(u8, payload, "$q")) return;
-    const req = std.mem.trim(u8, payload[2..], " ");
-
-    // SGR request
-    if (std.mem.eql(u8, req, "m")) {
-        writeResponse(self, "\x1bP1$r 0m\x1b\\", "DCS SGR response write failed");
-        return;
-    }
-
-    // DECSCUSR request (SP q)
-    if (std.mem.eql(u8, req, "q")) {
-        const style = self.vt.getCursorStyle();
-        var buf: [64]u8 = undefined;
-        const resp = std.fmt.bufPrint(&buf, "\x1bP1$r q{d}\x1b\\", .{style}) catch |err| {
-            core.logging.logError("terminal", "DCS cursor-style response format failed", err);
-            return;
-        };
-        writeResponse(self, resp, "DCS cursor-style response write failed");
-        return;
-    }
-
-    // DECSTBM request
-    if (std.mem.eql(u8, req, "r")) {
-        var buf: [64]u8 = undefined;
-        const resp = std.fmt.bufPrint(&buf, "\x1bP1$r 1;{d}r\x1b\\", .{self.height}) catch |err| {
-            core.logging.logError("terminal", "DCS margin response format failed", err);
-            return;
-        };
-        writeResponse(self, resp, "DCS margin response write failed");
-        return;
-    }
-
-    // Invalid/unavailable request
-    writeResponse(self, "\x1bP0$r\x1b\\", "DCS unavailable response write failed");
 }
 
 fn beginOsc(self: *Pane, c1: bool) void {
@@ -913,7 +806,39 @@ test "DSR replies use pane-local coordinates across every query split" {
     pane.feedPodOutput("\x1b[24;80H");
     pane.feedPodOutput("\x1b[?6n");
     const decxcpr = try readTestFrame(fds[1], &frame_buf);
-    try std.testing.expectEqualStrings("\x1b[?24;80R", decxcpr.payload[16..]);
+    try std.testing.expectEqualStrings("\x1b[?24;80;1R", decxcpr.payload[16..]);
+}
+
+test "DECRQSS reports real SGR/margins and XTGETTCAP answers TN" {
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
+
+    var pane: Pane = undefined;
+    try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
+    defer pane.deinit();
+
+    var frame_buf: [256]u8 = undefined;
+    _ = try readTestFrame(fds[1], &frame_buf);
+
+    // Real SGR DECRQSS reflects active attributes rather than hardcoded 0m.
+    pane.feedPodOutput("\x1b[1;3m\x1bP$qm\x1b\\");
+    const sgr_frame = try readTestFrame(fds[1], &frame_buf);
+    try std.testing.expectEqualStrings("\x1bP1$r0;1;3m\x1b\\", sgr_frame.payload[16..]);
+
+    // Real DECSTBM reflects the configured scroll region.
+    pane.feedPodOutput("\x1b[3;18r\x1bP$qr\x1b\\");
+    const margin_frame = try readTestFrame(fds[1], &frame_buf);
+    try std.testing.expectEqualStrings("\x1bP1$r3;18r\x1b\\", margin_frame.payload[16..]);
+
+    // XTGETTCAP query for TN (544E) returns hex-encoded "xterm-256color".
+    pane.feedPodOutput("\x1bP+q544E\x1b\\");
+    const tcap_frame = try readTestFrame(fds[1], &frame_buf);
+    try std.testing.expectEqualStrings(
+        "\x1bP1+r" ++ std.fmt.bytesToHex("TN", .upper) ++ "=" ++
+            std.fmt.bytesToHex("xterm-256color", .upper) ++ "\x1b\\",
+        tcap_frame.payload[16..],
+    );
 }
 
 test "local replies preserve byte ordering within one output frame" {

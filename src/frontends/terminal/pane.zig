@@ -23,13 +23,6 @@ const Backend = union(enum) {
     },
 };
 
-const DcsQueryState = enum {
-    idle,
-    esc,
-    dcs,
-    dcs_esc,
-};
-
 const CsiQueryState = enum {
     idle,
     esc,
@@ -133,12 +126,7 @@ pub const Pane = struct {
     /// pane: a miss must not turn into a per-tick request storm.
     palette_restored: bool = false,
 
-    // Pane-local DCS query capture (DECRQSS support)
-    dcs_query_state: DcsQueryState = .idle,
-    dcs_query_buf: [128]u8 = undefined,
-    dcs_query_len: u8 = 0,
-
-    // Pane-local CSI query capture (CPR support)
+    // Pane-local CSI query capture (DA1/DA2 host forwarding + prompt anchor ?1440n)
     csi_query_state: CsiQueryState = .idle,
     csi_query_buf: [32]u8 = undefined,
     csi_query_len: u8 = 0,
@@ -232,6 +220,7 @@ pub const Pane = struct {
 
         try self.vt.init(allocator, width, height);
         errdefer self.vt.deinit();
+        self.vt.enableStreamEffects();
 
         self.notifications = NotificationManager.init(allocator);
         self.notifications_initialized = true;
@@ -289,6 +278,7 @@ pub const Pane = struct {
         // Reset VT state (will be reconstructed from pod backlog replay).
         self.vt.deinit();
         try self.vt.init(self.allocator, self.width, self.height);
+        self.vt.enableStreamEffects();
 
         self.did_clear = false;
         self.esc_tail = .{ 0, 0, 0 };
@@ -313,8 +303,6 @@ pub const Pane = struct {
         self.host_color_query_len = 0;
         self.host_color_invalidation = .{};
         self.host_color_refresh_requested = false;
-        self.dcs_query_state = .idle;
-        self.dcs_query_len = 0;
         self.csi_query_state = .idle;
         self.csi_query_len = 0;
 
@@ -342,6 +330,11 @@ pub const Pane = struct {
             self.width = width;
             self.height = height;
             try self.vt.resize(width, height);
+            const replies = self.vt.takePtyResponses();
+            if (replies.len > 0) {
+                defer self.vt.allocator.free(replies);
+                if (!self.backlog_replaying) self.write(replies) catch {};
+            }
             self.sendResizeToPod(width, height);
         }
     }
