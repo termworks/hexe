@@ -477,8 +477,12 @@ fn dispatchSesVtFrame(ctx: SesVtDispatchContext, vt_event: frontend_core.VtFrame
                     state.needs_render = true;
                 }
             },
+            .snapshot => {
+                pane.appendSnapshotChunk(payload);
+            },
             .backlog_end => {
                 terminal_main.debugLogUuid(&pane.uuid, "vt recv: pane_id={d} backlog_end", .{vt_event.pane_id});
+                _ = pane.applyPendingSnapshot();
                 pane.backlog_replaying = false;
                 pane.vt.invalidateRenderState();
                 state.needs_render = true;

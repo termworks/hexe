@@ -39,24 +39,19 @@ pub fn hasMarks(vt: *vt_mod.VT) bool {
     return false;
 }
 
-/// Whether a row has anything on it.
-fn rowIsBlank(allocator: std.mem.Allocator, screen: anytype, pin: ghostty.PageList.Pin) bool {
-    const sel = ghostty.Selection.init(pin, pin, false);
-    const text = screen.selectionString(allocator, .{ .sel = sel, .trim = true }) catch return false;
-    defer allocator.free(text);
-    return std.mem.sliceTo(text, 0).len == 0;
+/// Whether a row has any non-space text on it.
+fn rowIsBlank(pin: ghostty.PageList.Pin) bool {
+    const cells = pin.cells(.all);
+    if (!ghostty.Cell.hasTextAny(cells)) return true;
+    for (cells) |cell| {
+        if (!cell.hasText()) continue;
+        if (cell.content_tag == .codepoint and cell.codepoint() == ' ') continue;
+        return false;
+    }
+    return true;
 }
 
 /// The last `n` rows that have something on them, as text.
-///
-/// The plain answer for a pane with no shell integration, and the one `-n`
-/// asks for. Rows rather than bytes: `screen_text` budgets bytes and anchors at
-/// the cursor, which answers a different question.
-///
-/// The walk starts at the last row with content, not at the bottom of the
-/// screen. A shell that just printed a line leaves the cursor on the blank row
-/// below it, so counting from the bottom spent one of the `n` on nothing and
-/// `-n 2` came back with a single line.
 pub fn lastLinesAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?[:0]const u8 {
     if (n == 0) return try allocator.dupeSentinel(u8, "", 0);
     const screen = vt.terminal.screens.active;
@@ -65,7 +60,7 @@ pub fn lastLinesAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?
     var bottom = screen_bottom;
     var down = screen_bottom.rowIterator(.left_up, null);
     while (down.next()) |pin| {
-        if (!rowIsBlank(allocator, screen, pin)) {
+        if (!rowIsBlank(pin)) {
             bottom = pin;
             break;
         }

@@ -78,6 +78,8 @@ pub const Pane = struct {
     /// leave a new pane permanently suppressed from rendering.
     backlog_replaying: bool = false,
     backlog_replay_started_ms: i64 = 0,
+    snapshot_buf: std.ArrayList(u8) = .empty,
+    snapshot_overflowed: bool = false,
 
     // UUID for tracking (32 hex chars)
     uuid: [32]u8 = undefined,
@@ -204,9 +206,52 @@ pub const Pane = struct {
         return v;
     }
 
+    const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+
     pub fn beginBacklogReplay(self: *Pane) void {
         self.backlog_replaying = true;
         self.backlog_replay_started_ms = core.compat.milliTimestamp();
+        self.snapshot_buf.clearRetainingCapacity();
+        self.snapshot_overflowed = false;
+    }
+
+    pub fn appendSnapshotChunk(self: *Pane, data: []const u8) void {
+        if (data.len == 0) {
+            self.snapshot_buf.clearRetainingCapacity();
+            self.snapshot_overflowed = false;
+            return;
+        }
+        if (self.snapshot_overflowed) return;
+        if (self.snapshot_buf.items.len + data.len > MAX_SNAPSHOT_BYTES) {
+            self.snapshot_buf.clearAndFree(self.allocator);
+            self.snapshot_overflowed = true;
+            return;
+        }
+        self.snapshot_buf.appendSlice(self.allocator, data) catch {
+            self.snapshot_buf.clearAndFree(self.allocator);
+            self.snapshot_overflowed = true;
+        };
+    }
+
+    pub fn applyPendingSnapshot(self: *Pane) bool {
+        defer {
+            self.snapshot_buf.clearAndFree(self.allocator);
+            self.snapshot_overflowed = false;
+        }
+        if (self.snapshot_overflowed or self.snapshot_buf.items.len == 0) return false;
+        self.vt.restoreSnapshot(self.snapshot_buf.items) catch |err| {
+            core.logging.logError("terminal", "failed to restore pod VT snapshot", err);
+            return false;
+        };
+        if (self.width > 0 and self.height > 0 and (self.vt.width != self.width or self.vt.height != self.height)) {
+            self.vt.resize(self.width, self.height) catch {};
+            const dropped = self.vt.takePtyResponses();
+            if (dropped.len > 0) self.vt.allocator.free(dropped);
+        }
+        self.vt.terminal.flags.focused = self.focused;
+        self.vt.applyCellPixels();
+        self.vt.invalidateRenderState();
+        return true;
     }
 
     /// Initialize a pane backed by a per-pane pod process.
@@ -255,6 +300,7 @@ pub const Pane = struct {
     }
 
     pub fn deinit(self: *Pane) void {
+        self.snapshot_buf.deinit(self.allocator);
         self.vt.deinit();
         self.osc_buf.deinit(self.allocator);
         self.osc_notifications.deinit(self.allocator);

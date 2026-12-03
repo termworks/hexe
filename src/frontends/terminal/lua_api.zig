@@ -2021,25 +2021,36 @@ fn rowsForBudget(pane: *Pane, max_bytes: usize) usize {
     return @max(max_bytes / (cols * 4 + 1), 1);
 }
 
-/// Text between two viewport rows of a pane, inclusive.
-///
-/// Goes through ghostty's own `selectionString` rather than decoding cells by
-/// hand: it already handles wide cells, spacer tails and graphemes. The CALLER
-/// bounds the row span, which is what keeps the allocation bounded — one row is
-/// at most `cols * 4` bytes.
+fn readFormat(lua: *Lua, idx: i32) ghostty.formatter.Format {
+    if (lua.typeOf(idx) != .table) return .plain;
+    const ty = lua.getField(idx, "format");
+    defer lua.pop(1);
+    if (ty != .string) return .plain;
+    const s = lua.toString(-1) catch return .plain;
+    if (std.mem.eql(u8, s, "vt")) return .vt;
+    if (std.mem.eql(u8, s, "html")) return .html;
+    return .plain;
+}
+
 /// The pane's whole visible screen as text, caller owns it.
-///
-/// So a viewer joining a stream sees the pane as it looks now rather than a
-/// blank rectangle until something is printed next.
 pub fn paneScreenText(allocator: std.mem.Allocator, pane: *Pane) ?[]u8 {
     const rows: usize = pane.vt.terminal.rows;
     if (rows == 0) return null;
-    return extractRows(allocator, pane, 0, rows - 1);
+    return extractRowsFormatted(allocator, pane, 0, rows - 1, .plain);
 }
 
 fn extractRows(allocator: std.mem.Allocator, pane: *Pane, top: usize, bottom: usize) ?[]u8 {
-    const screen = pane.vt.terminal.screens.active;
-    const pages = &screen.pages;
+    return extractRowsFormatted(allocator, pane, top, bottom, .plain);
+}
+
+fn extractRowsFormatted(
+    allocator: std.mem.Allocator,
+    pane: *Pane,
+    top: usize,
+    bottom: usize,
+    emit: ghostty.formatter.Format,
+) ?[]u8 {
+    const pages = &pane.vt.terminal.screens.active.pages;
     const cols = pane.vt.terminal.cols;
     if (cols == 0) return null;
 
@@ -2047,9 +2058,7 @@ fn extractRows(allocator: std.mem.Allocator, pane: *Pane, top: usize, bottom: us
     const end_pin = pages.pin(.{ .viewport = .{ .x = @intCast(cols - 1), .y = @intCast(bottom) } }) orelse return null;
 
     const sel = ghostty.Selection.init(start_pin, end_pin, false);
-    const text_z = screen.selectionString(allocator, .{ .sel = sel, .trim = true }) catch return null;
-    defer allocator.free(text_z);
-    return allocator.dupe(u8, std.mem.sliceTo(text_z, 0)) catch null;
+    return pane.vt.formatSelection(allocator, sel, emit, true) catch null;
 }
 
 /// `ctx.line([selector,] n)` — one row of the viewport, 0-based from the top;
@@ -2130,22 +2139,20 @@ fn hexe_screen_text(lstate: ?*LuaState) callconv(.c) c_int {
         lua.pushNil();
         return 1;
     };
-    const max_bytes = readMaxBytes(lua, if (sel_first) 2 else 1);
+    const opts_idx: i32 = if (sel_first) 2 else 1;
+    const max_bytes = readMaxBytes(lua, opts_idx);
+    const emit = readFormat(lua, opts_idx);
 
     const rows: usize = pane.vt.terminal.rows;
     if (rows == 0) {
         lua.pushNil();
         return 1;
     }
-    // When the budget cannot hold the whole viewport, anchor the window at the
-    // cursor rather than at the last row. On a mostly-blank screen the bottom
-    // rows are empty, so a capped read there returns nothing at all — which
-    // looks exactly like "the pane has no text".
     const budget_rows = @min(rowsForBudget(pane, max_bytes), rows);
     const anchor: usize = if (budget_rows >= rows) rows - 1 else @min(@as(usize, pane.vt.getCursor().y), rows - 1);
     const bottom = @max(anchor, budget_rows - 1);
     const top = bottom + 1 - budget_rows;
-    const text = extractRows(state.allocator, pane, top, bottom) orelse {
+    const text = extractRowsFormatted(state.allocator, pane, top, bottom, emit) orelse {
         lua.pushNil();
         return 1;
     };

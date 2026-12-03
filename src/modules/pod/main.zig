@@ -19,9 +19,7 @@ const input_dedup_mod = @import("input_dedup.zig");
 const xev = @import("xev").Dynamic;
 const PodUplink = @import("uplink.zig").PodUplink;
 const buffering = @import("buffering.zig");
-const RingBuffer = buffering.RingBuffer;
 const Osc7Scanner = buffering.Osc7Scanner;
-const containsClearSeq = buffering.containsClearSeq;
 
 const POD_CTL_IO_TIMEOUT_MS: i32 = 2000;
 
@@ -445,16 +443,12 @@ fn redirectStderrToLog(log_path: []const u8) void {
 /// Write buffer capacity for non-blocking PTY writes.
 /// Large enough to absorb typical clipboard pastes without dropping data.
 const PTY_WRITE_BUF_CAP: usize = 256 * 1024;
-/// Reattach replay window: enough for the visible screen plus generous recent
-/// scrollback, small enough that a reattach never feels stuck. A torn head is
-/// the same status quo as a wrapped ring.
-const REPLAY_TAIL_CAP: usize = 1024 * 1024;
-
-/// How far `alignReplayToLine` will scan for a line boundary before giving up
-/// and replaying from the raw offset. Generous enough to clear any escape
-/// sequence or long single line, small enough that we never discard real
-/// history chasing a newline that is not coming.
-const REPLAY_ALIGN_SCAN: usize = 64 * 1024;
+/// Resident pod VT scrollback budget (LZ4-compressed incrementally on tick).
+const POD_SCROLLBACK_BYTES: usize = 2 * 1024 * 1024;
+/// Per-pod Kitty image ceiling (allocated on demand only when images arrive).
+const POD_KITTY_IMAGE_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+/// Chunk size for streaming binary snapshots and VT replay frames.
+const SNAPSHOT_CHUNK_BYTES: usize = 32 * 1024;
 /// Hard ceiling for the PTY input buffer. Dropping input bytes is NEVER okay
 /// short of this: a torn bracketed paste (lost ESC[201~) leaves the shell or
 /// app in paste mode swallowing every later keystroke — the pane looks
@@ -470,10 +464,23 @@ const POD_SOCKET_HEAL_MS: i64 = 5_000;
 /// How long without pty traffic before a pane counts as quiet.
 const QUIET_AFTER_MS: i64 = 3_000;
 
-fn applyPasswordMode(backlog: *RingBuffer, password_mode: *bool, enabled: bool) void {
+fn applyPasswordMode(vt: *core.VT, has_vt_output: *bool, scrollback_truncated: *bool, password_mode: *bool, enabled: bool) void {
     if (password_mode.* == enabled) return;
     password_mode.* = enabled;
-    if (enabled) backlog.clear();
+    if (enabled) {
+        const w = if (vt.width > 0) vt.width else 80;
+        const h = if (vt.height > 0) vt.height else 24;
+        const alloc = vt.allocator;
+        vt.deinit();
+        vt.initWithOptions(alloc, w, h, .{
+            .max_scrollback_bytes = POD_SCROLLBACK_BYTES,
+            .kitty_image_storage_limit = POD_KITTY_IMAGE_LIMIT_BYTES,
+            .continuation_max_bytes = core.vt.SNAPSHOT_MAX_CONTINUATION_BYTES,
+            .enable_kitty_responses = false,
+        }) catch {};
+        has_vt_output.* = false;
+        scrollback_truncated.* = false;
+    }
 }
 
 const Pod = struct {
@@ -498,11 +505,10 @@ const Pod = struct {
     /// loses: whatever opened them reconnects in the time it takes to read the
     /// notification, and "stop sharing" would silently not have.
     share_blocked: bool = false,
-    backlog: RingBuffer,
-    /// Absolute offset of the byte AFTER the last one appended to `backlog`
-    /// (ring start offset = backlog_abs - backlog.len).
-    backlog_abs: u64 = 0,
-    alt_tracker: buffering.AltScreenTracker = .{},
+    /// Resident terminal state (heap-pinned so Ghostty stream pointers stay stable).
+    vt: *core.VT,
+    has_vt_output: bool = false,
+    scrollback_truncated: bool = false,
     reader: pod_protocol.Reader,
     password_mode: bool = false,
     /// Last pty output or input. A pane quiet for `QUIET_AFTER_MS` polls its
@@ -561,8 +567,22 @@ const Pod = struct {
         var server = try core.ipc.Server.init(allocator, socket_path);
         errdefer server.deinit();
 
-        var backlog = try RingBuffer.init(allocator, core.wire.MAX_PAYLOAD_LEN);
-        errdefer backlog.deinit(allocator);
+        var cols: u16 = 80;
+        var rows: u16 = 24;
+        if (pty.getSize()) |size| {
+            if (size.cols > 0) cols = size.cols;
+            if (size.rows > 0) rows = size.rows;
+        } else |_| {}
+
+        const vt = try allocator.create(core.VT);
+        errdefer allocator.destroy(vt);
+        try vt.initWithOptions(allocator, cols, rows, .{
+            .max_scrollback_bytes = POD_SCROLLBACK_BYTES,
+            .kitty_image_storage_limit = POD_KITTY_IMAGE_LIMIT_BYTES,
+            .continuation_max_bytes = core.vt.SNAPSHOT_MAX_CONTINUATION_BYTES,
+            .enable_kitty_responses = false,
+        });
+        errdefer vt.deinit();
 
         var reader = try pod_protocol.Reader.init(allocator, pod_protocol.MAX_FRAME_LEN);
         errdefer reader.deinit(allocator);
@@ -580,7 +600,7 @@ const Pod = struct {
             .pty = pty,
             .server = server,
             .observers = std.array_list.Managed(core.IpcConnection).init(allocator),
-            .backlog = backlog,
+            .vt = vt,
             .reader = reader,
             .pty_wbuf = pty_wbuf,
             .uplink = PodUplink.init(allocator, uuid),
@@ -602,7 +622,8 @@ const Pod = struct {
         self.observers.deinit();
         self.server.deinit();
         self.pty.close();
-        self.backlog.deinit(self.allocator);
+        self.vt.deinit();
+        self.allocator.destroy(self.vt);
         self.reader.deinit(self.allocator);
         self.allocator.free(self.pty_wbuf);
         self.uplink.deinit();
@@ -620,7 +641,7 @@ const Pod = struct {
 
     fn setPasswordMode(self: *Pod, enabled: bool) void {
         const old = self.password_mode;
-        applyPasswordMode(&self.backlog, &self.password_mode, enabled);
+        applyPasswordMode(self.vt, &self.has_vt_output, &self.scrollback_truncated, &self.password_mode, enabled);
         if (old == self.password_mode) return;
         debugLog("password_mode: {}", .{enabled});
 
@@ -673,8 +694,6 @@ const Pod = struct {
         // pod emits, which keeps SES's routing scratch bounded too.
         const buf = try self.allocator.alloc(u8, IO_BUF_LEN);
         defer self.allocator.free(buf);
-        const backlog_tmp = try self.allocator.alloc(u8, pod_protocol.MAX_FRAME_LEN);
-        defer self.allocator.free(backlog_tmp);
 
         var should_stop = false;
         var callback_error: ?anyerror = null;
@@ -718,7 +737,6 @@ const Pod = struct {
 
         var accept_ctx = AcceptContext{
             .pod = self,
-            .backlog_tmp = backlog_tmp,
             .pty_ctx = &pty_ctx,
             .client_ctx = &client_ctx,
             .watcher_armed = true,
@@ -780,7 +798,6 @@ const Pod = struct {
 
     const AcceptContext = struct {
         pod: *Pod,
-        backlog_tmp: []u8,
         pty_ctx: *PtyContext,
         client_ctx: *ClientContext,
         // Accept-watcher health (see healServerSocket): whether some accept
@@ -974,7 +991,7 @@ const Pod = struct {
                 accept_ctx.client_ctx.watched_fd,
                 accept_ctx.pty_ctx.armed.*,
             });
-            accept_ctx.pod.handleAcceptedConnection(conn, accept_ctx.backlog_tmp);
+            accept_ctx.pod.handleAcceptedConnection(conn);
             debugLog("acceptCallback: after handle, client={?d}, watched_fd={?d}, pty_armed={}", .{
                 if (accept_ctx.pod.client) |cl| cl.fd else null,
                 accept_ctx.client_ctx.watched_fd,
@@ -1283,7 +1300,7 @@ const Pod = struct {
         // Peers whose handshake did not complete inline (PLAN.md C-4).
         {
             const client_before = if (timer_ctx.pod.client) |cl| cl.fd else null;
-            timer_ctx.pod.processPendingHandshakes(timer_ctx.accept_ctx.backlog_tmp);
+            timer_ctx.pod.processPendingHandshakes();
             timer_ctx.pod.processPendingRequests();
             const client_after = if (timer_ctx.pod.client) |cl| cl.fd else null;
             // A deferred handshake can install a VT client from here, which
@@ -1293,6 +1310,7 @@ const Pod = struct {
             }
         }
 
+        _ = timer_ctx.pod.vt.compressIncremental();
         timer_ctx.pod.pollPasswordMode();
 
         const uplink_attached = timer_ctx.pod.client != null or timer_ctx.pod.observers.items.len > 0;
@@ -1355,7 +1373,7 @@ const Pod = struct {
         return .disarm;
     }
 
-    fn handleAcceptedConnection(self: *Pod, conn: core.IpcConnection, backlog_tmp: []u8) void {
+    fn handleAcceptedConnection(self: *Pod, conn: core.IpcConnection) void {
         if (!verifyPeerCredentials(conn.fd)) {
             var tmp = conn;
             tmp.close();
@@ -1373,7 +1391,7 @@ const Pod = struct {
         // wrote both bytes before we accepted) completes inside this call, so a
         // well-behaved connection is no slower than the old blocking read.
         var pending = PendingPodHandshake{ .fd = conn.fd, .started_ms = compat.milliTimestamp() };
-        if (self.advancePodHandshake(&pending, backlog_tmp) == .pending) {
+        if (self.advancePodHandshake(&pending) == .pending) {
             self.pending_handshakes.append(self.allocator, pending) catch |err| {
                 debugLog("failed to track pending handshake fd={d}: {s}", .{ conn.fd, @errorName(err) });
                 compat.closeFd(conn.fd);
@@ -1385,7 +1403,7 @@ const Pod = struct {
 
     /// Read what is available of the preamble right now. `.done` means the
     /// connection was dispatched or closed, and the entry must be dropped.
-    fn advancePodHandshake(self: *Pod, ph: *PendingPodHandshake, backlog_tmp: []u8) PodHandshakeProgress {
+    fn advancePodHandshake(self: *Pod, ph: *PendingPodHandshake) PodHandshakeProgress {
         while (ph.got < ph.buf.len) {
             const n = posix.read(ph.fd, ph.buf[ph.got..]) catch |err| switch (err) {
                 error.WouldBlock => return .pending,
@@ -1402,20 +1420,20 @@ const Pod = struct {
             }
             ph.got += n;
         }
-        self.dispatchHandshake(core.IpcConnection{ .fd = ph.fd }, ph.buf, backlog_tmp);
+        self.dispatchHandshake(core.IpcConnection{ .fd = ph.fd }, ph.buf);
         return .done;
     }
 
     /// Drive handshakes that could not complete inline. Runs on the periodic
     /// tick, so a peer that trickles (or withholds) its preamble costs latency
     /// for itself instead of freezing the pod.
-    fn processPendingHandshakes(self: *Pod, backlog_tmp: []u8) void {
+    fn processPendingHandshakes(self: *Pod) void {
         if (self.pending_handshakes.items.len == 0) return;
         const now = compat.milliTimestamp();
         var i: usize = 0;
         while (i < self.pending_handshakes.items.len) {
             const ph = &self.pending_handshakes.items[i];
-            if (self.advancePodHandshake(ph, backlog_tmp) == .done) {
+            if (self.advancePodHandshake(ph) == .done) {
                 _ = self.pending_handshakes.swapRemove(i);
                 continue;
             }
@@ -1429,7 +1447,7 @@ const Pod = struct {
         }
     }
 
-    fn dispatchHandshake(self: *Pod, conn: core.IpcConnection, handshake: [2]u8, backlog_tmp: []u8) void {
+    fn dispatchHandshake(self: *Pod, conn: core.IpcConnection, handshake: [2]u8) void {
         if (!wire.isProtocolVersionSupported(handshake[1])) {
             debugLog("reject: unsupported protocol version {d} fd={d}", .{ handshake[1], conn.fd });
             var tmp_conn = conn;
@@ -1442,7 +1460,7 @@ const Pod = struct {
 
         if (handshake[0] == wire.POD_HANDSHAKE_SES_VT) {
             debugLog("accept: SES VT client fd={d}", .{conn.fd});
-            self.acceptVtClient(conn, backlog_tmp);
+            self.acceptVtClient(conn);
         } else if (handshake[0] == wire.POD_HANDSHAKE_SHP_CTL) {
             debugLog("accept: SHP ctl fd={d}", .{conn.fd});
             self.beginPodRequest(conn, .shp);
@@ -1451,13 +1469,13 @@ const Pod = struct {
             self.beginPodRequest(conn, .aux_input);
         } else if (handshake[0] == wire.POD_HANDSHAKE_AUX_OBSERVER) {
             debugLog("accept: aux observer fd={d}", .{conn.fd});
-            self.acceptObserver(conn, backlog_tmp);
+            self.acceptObserver(conn);
         } else if (handshake[0] == wire.POD_HANDSHAKE_AUX_CONTROL) {
             debugLog("accept: share control fd={d}", .{conn.fd});
             self.acceptShareControl(conn);
         } else if (handshake[0] == wire.POD_HANDSHAKE_AUX_READ) {
             debugLog("accept: read control fd={d}", .{conn.fd});
-            self.acceptReadControl(conn, backlog_tmp);
+            self.acceptReadControl(conn);
         } else {
             debugLog("accept: unknown handshake 0x{x:0>2} fd={d}", .{ handshake[0], conn.fd });
             var tmp_conn = conn;
@@ -1524,16 +1542,9 @@ const Pod = struct {
         };
     }
 
-    /// Answer a read of this pane's text, from the backlog ring.
-    ///
-    /// The ring is raw bytes, so a VT is built here, fed the ring, asked, and
-    /// thrown away. On demand rather than kept up to date: the pod's one hard
-    /// rule is that nothing may slow the pty drain, and a resident VT would
-    /// parse every byte of output forever to serve a read that may never come.
-    ///
-    /// Password mode reads as empty, the same rule the observer path follows:
-    /// output nobody recorded cannot be handed back.
-    fn acceptReadControl(self: *Pod, conn: core.IpcConnection, backlog_tmp: []u8) void {
+    /// Answer a read of this pane's text directly from the resident pod VT.
+    /// Password mode reads as empty.
+    fn acceptReadControl(self: *Pod, conn: core.IpcConnection) void {
         var ctl = conn;
         defer ctl.close();
 
@@ -1543,11 +1554,26 @@ const Pod = struct {
             return;
         };
 
-        const n = if (self.password_mode) 0 else self.backlog.copyOut(backlog_tmp);
-        const truncated = self.backlog_abs > self.backlog.len;
+        const mode = std.enums.fromInt(wire.PodReadMode, req.mode) orelse {
+            self.replyRead(ctl.fd, .unreadable, false, "");
+            return;
+        };
+        const truncated = self.scrollback_truncated;
 
-        const text = self.renderRing(backlog_tmp[0..n], req) catch |err| {
-            debugLog("read control: render failed: {s}", .{@errorName(err)});
+        if (self.password_mode or !self.has_vt_output) {
+            switch (mode) {
+                .lines => self.replyRead(ctl.fd, .ok, false, ""),
+                .commands => self.replyRead(ctl.fd, .no_marks, false, ""),
+            }
+            return;
+        }
+
+        const count: usize = req.count;
+        const text = switch (mode) {
+            .lines => core.prompt_marks.lastLinesAlloc(self.allocator, self.vt, count),
+            .commands => core.prompt_marks.lastCommandsAlloc(self.allocator, self.vt, count),
+        } catch |err| {
+            debugLog("read control: extract failed: {s}", .{@errorName(err)});
             self.replyRead(ctl.fd, .unreadable, false, "");
             return;
         };
@@ -1558,39 +1584,6 @@ const Pod = struct {
         } else {
             self.replyRead(ctl.fd, .no_marks, truncated, "");
         }
-    }
-
-    /// Parse `bytes` as terminal output and pull out what the request asked for.
-    ///
-    /// Null means the screen could not answer -- no prompt marks for a
-    /// command-based read.
-    fn renderRing(self: *Pod, bytes: []const u8, req: wire.PodReadRequest) !?[]const u8 {
-        // A pty that will not report its size still has history worth reading,
-        // so fall back to a conventional screen rather than refusing.
-        var cols: u16 = 80;
-        var rows: u16 = 24;
-        if (self.pty.getSize()) |size| {
-            if (size.cols > 0) cols = size.cols;
-            if (size.rows > 0) rows = size.rows;
-        } else |_| {}
-
-        var vt: core.VT = .{};
-        try vt.init(self.allocator, cols, rows);
-        defer vt.deinit();
-        // A ring that wrapped mid-escape-sequence makes the first bytes
-        // garbage, which is the same trade the reattach replay already takes:
-        // a wrong first line beats losing the history behind it.
-        vt.feed(bytes) catch {};
-
-        const mode = std.enums.fromInt(wire.PodReadMode, req.mode) orelse return error.InvalidMode;
-        const count: usize = req.count;
-        const owned = switch (mode) {
-            .lines => try core.prompt_marks.lastLinesAlloc(self.allocator, &vt, count),
-            .commands => try core.prompt_marks.lastCommandsAlloc(self.allocator, &vt, count),
-        } orelse return null;
-        // Hand back a plain slice: the sentinel is of no use over a socket, and
-        // the caller frees what it gets either way.
-        return owned;
     }
 
     fn replyRead(
@@ -1624,67 +1617,36 @@ const Pod = struct {
         conn.close();
     }
 
-    fn acceptObserver(self: *Pod, conn: core.IpcConnection, backlog_tmp: []u8) void {
+    fn acceptObserver(self: *Pod, conn: core.IpcConnection) void {
         var obs_conn = conn;
         if (self.share_blocked) {
             debugLog("reject observer fd={d}: sharing is blocked for this pane", .{conn.fd});
             refuse(&obs_conn, .blocked);
             return;
         }
-        // Refuse before the backlog replay below, not at the append: the replay
-        // is the expensive part, so capping afterwards would let a caller pay
-        // for a full scrollback dump per rejected observer.
         if (self.observers.items.len >= MAX_OBSERVERS) {
             debugLog("reject observer fd={d}: observer limit ({d}) reached", .{ conn.fd, MAX_OBSERVERS });
             refuse(&obs_conn, .at_capacity);
             return;
         }
-        // Observers are secondary/diagnostic clients. Keep their fd
-        // non-blocking so a stalled observer that stops draining returns
-        // EAGAIN on write instead of blocking the PTY hot path forever; the
-        // write-failure paths below (and broadcastToObservers) then drop it.
-        // The main VT client fd is ALSO non-blocking now (acceptVtClient) with
-        // bounded writeFrameBounded writes; output survives in the backlog
-        // ring and replays on reconnect.
         setNonBlocking(conn.fd);
 
-        // Replay current backlog to new observer unless password mode is
-        // active; password-mode output is live-only and never recorded.
-        const n = if (self.password_mode) 0 else self.backlog.copyOut(backlog_tmp);
-        const obs_ring_start = self.backlog_abs -| self.backlog.len;
-        var off: usize = buffering.replaySkipBytes(
-            self.alt_tracker.in_alt,
-            self.alt_tracker.alt_enter_offset,
-            obs_ring_start,
-            n,
-            REPLAY_TAIL_CAP,
-        );
-        // Same two hazards as the VT path: never begin mid-escape-sequence, and
-        // never paint a fullscreen app onto the observer's main screen.
-        off = buffering.alignReplayToLine(backlog_tmp[0..n], off, REPLAY_ALIGN_SCAN);
-        const obs_start = buffering.alignReplayOutOfStringSeq(backlog_tmp[0..n], off);
-        off = obs_start.skip;
-        if (buffering.replayNeedsAltEnter(self.alt_tracker.in_alt, self.alt_tracker.alt_enter_offset, obs_ring_start, off)) {
-            pod_protocol.writeFrameBounded(&obs_conn, .output, buffering.ALT_ENTER_SEQ, CLIENT_WRITE_TIMEOUT_MS) catch {};
-        }
-        if (obs_start.prefix.len > 0) {
-            pod_protocol.writeFrameBounded(&obs_conn, .output, obs_start.prefix, CLIENT_WRITE_TIMEOUT_MS) catch {};
-        }
-        // Bounded writes, like the VT client path. The fd was just set
-        // non-blocking and Connection.send is a bare write loop with no
-        // readiness wait, so plain writeFrame returned WouldBlock as soon as
-        // the socket buffer filled — a few hundred KB in. Any pane with real
-        // scrollback therefore dropped the observer mid-replay, before it was
-        // ever appended to self.observers: `hexe pod record` failed
-        // deterministically with a truncated cast and no error surfaced.
-        while (off < n) {
-            const chunk = @min(@as(usize, 16 * 1024), n - off);
-            pod_protocol.writeFrameBounded(&obs_conn, .output, backlog_tmp[off .. off + chunk], CLIENT_WRITE_TIMEOUT_MS) catch {
-                var tmp = obs_conn;
-                tmp.close();
-                return;
-            };
-            off += chunk;
+        if (!self.password_mode and self.has_vt_output) {
+            if (self.vt.formatVtReplay(self.allocator)) |vt_bytes| {
+                defer self.allocator.free(vt_bytes);
+                var off: usize = 0;
+                while (off < vt_bytes.len) {
+                    const chunk = @min(@as(usize, 16 * 1024), vt_bytes.len - off);
+                    pod_protocol.writeFrameBounded(&obs_conn, .output, vt_bytes[off .. off + chunk], CLIENT_WRITE_TIMEOUT_MS) catch {
+                        var tmp = obs_conn;
+                        tmp.close();
+                        return;
+                    };
+                    off += chunk;
+                }
+            } else |err| {
+                debugLog("acceptObserver: formatVtReplay failed: {s}", .{@errorName(err)});
+            }
         }
         pod_protocol.writeFrameBounded(&obs_conn, .backlog_end, &[_]u8{}, CLIENT_WRITE_TIMEOUT_MS) catch {
             var tmp = obs_conn;
@@ -1698,7 +1660,6 @@ const Pod = struct {
             return;
         };
 
-        // Refresh cwd/fg info right away — detached polling is slow.
         self.uplink.forceRefresh();
         self.uplink.tick(self.pty.child_pid, true);
         self.publishObservers();
@@ -1728,13 +1689,15 @@ const Pod = struct {
 
     fn processPtyOutput(self: *Pod, data: []const u8) void {
         self.scanOutputMetadata(data);
-        // Track alt-screen enter/leave against ring offsets so reattach
-        // replay can start at the fullscreen app's initial paint instead of
-        // replaying megabytes of invisible history behind it.
-        self.alt_tracker.feed(data, self.backlog_abs);
-        if (!self.password_mode) {
-            self.backlog.append(data);
-            self.backlog_abs += data.len;
+        if (!self.password_mode and data.len > 0) {
+            const pri_before = if (self.vt.terminal.screens.get(.primary)) |s| s.pages.pages.first else null;
+            self.vt.feed(data) catch {};
+            self.has_vt_output = true;
+            if (self.vt.terminal.screens.get(.primary)) |s| {
+                if (pri_before != null and s.pages.pages.first != pri_before and s.pages.total_rows > s.pages.rows) {
+                    self.scrollback_truncated = true;
+                }
+            }
         }
         if (self.client) |*client| {
             pod_protocol.writeFrameBounded(client, .output, data, CLIENT_WRITE_TIMEOUT_MS) catch {
@@ -1743,7 +1706,7 @@ const Pod = struct {
                 self.client = null;
             };
         } else if (self.observers.items.len == 0) {
-            debugLog("processPtyOutput: no client, data goes to backlog only ({d} bytes)", .{data.len});
+            debugLog("processPtyOutput: no client, data goes to pod VT only ({d} bytes)", .{data.len});
         }
         self.broadcastToObservers(.output, data);
     }
@@ -1762,25 +1725,31 @@ const Pod = struct {
         }
     }
 
+    fn applyResize(self: *Pod, payload: []const u8) void {
+        if (payload.len < 4) return;
+        const cols = std.mem.readInt(u16, payload[0..2], .big);
+        const rows = std.mem.readInt(u16, payload[2..4], .big);
+        const cell = buffering.cellSizeFromResize(payload);
+        self.pty.setSize(cols, rows, cell.w, cell.h) catch |err| {
+            debugLog("applyResize: pty resize to {d}x{d} failed: {s}", .{ cols, rows, @errorName(err) });
+        };
+        if (cols > 0 and rows > 0) {
+            if (cell.w > 0 and cell.h > 0) {
+                _ = core.vt.setCellPixels(cell.w, cell.h);
+            }
+            self.vt.resize(cols, rows) catch |err| {
+                debugLog("applyResize: vt resize to {d}x{d} failed: {s}", .{ cols, rows, @errorName(err) });
+            };
+            self.vt.applyCellPixels();
+        }
+    }
+
     fn handleFrame(self: *Pod, frame: pod_protocol.Frame) void {
         switch (frame.frame_type) {
             .input => {
-                // mux→pod input from the SES main client carries a 16-byte
-                // (epoch, seq) prefix for exactly-once dedup across reconnects.
-                // applyInputFrame strips it and applies the real bytes. (The aux
-                // input path, handleAuxInput, is a separate un-prefixed channel.)
                 self.applyInputFrame(frame.payload);
             },
-            .resize => {
-                if (frame.payload.len >= 4) {
-                    const cols = std.mem.readInt(u16, frame.payload[0..2], .big);
-                    const rows = std.mem.readInt(u16, frame.payload[2..4], .big);
-                    const cell = buffering.cellSizeFromResize(frame.payload);
-                    self.pty.setSize(cols, rows, cell.w, cell.h) catch |err| {
-                        debugLog("handleFrame: resize to {d}x{d} failed: {s}", .{ cols, rows, @errorName(err) });
-                    };
-                }
-            },
+            .resize => self.applyResize(frame.payload),
             .password_mode => {
                 if (frame.payload.len < 1) return;
                 self.setPasswordMode(frame.payload[0] != 0);
@@ -1814,22 +1783,15 @@ const Pod = struct {
         if (real.len > 0) self.queuePtyWrite(real);
     }
 
-    /// Accept a VT client — replays backlog, then streams live output.
-    fn acceptVtClient(self: *Pod, conn: core.IpcConnection, backlog_tmp: []u8) void {
+    /// Accept a VT client — streams a lossless binary snapshot, then live output.
+    fn acceptVtClient(self: *Pod, conn: core.IpcConnection) void {
         debugLog("acceptVtClient: fd={d} replacing={}", .{ conn.fd, self.client != null });
-        // Replace existing client if any.
         if (self.client) |*old| old.close();
 
-        // Non-blocking: writes go through writeFrameBounded so a wedged SES
-        // costs at most CLIENT_WRITE_TIMEOUT_MS before the drop-and-replay
-        // path takes over, instead of freezing the pod (and shell) forever.
         setNonBlocking(conn.fd);
         self.client = conn;
         self.client_gen +%= 1;
 
-        // Send acknowledgment so client knows we're ready. Bounded like every
-        // other write to this peer — plain writeControl carries the 10s wire
-        // default, which is 10s of frozen shell on the attach path.
         wire.writeControlTimeout(conn.fd, .ok, &.{}, CLIENT_WRITE_TIMEOUT_MS) catch {
             debugLog("acceptVtClient: failed to send ack, closing fd={d}", .{conn.fd});
             var tmp = conn;
@@ -1840,50 +1802,37 @@ const Pod = struct {
         self.vt_client_ever_attached = true;
         self.reader.reset();
 
-        // Replay backlog unless password mode is active; while active, screen
-        // contents are intentionally not persisted or replayed.
-        const n = if (self.password_mode) 0 else self.backlog.copyOut(backlog_tmp);
-        // Bounded window: reattaching to tens of thousands of lines used to
-        // replay the whole 4MB ring, wedging the frontend. Start at the alt
-        // enter for fullscreen apps, else the last REPLAY_TAIL_CAP bytes.
-        const ring_start = self.backlog_abs -| self.backlog.len;
-        var off: usize = buffering.replaySkipBytes(
-            self.alt_tracker.in_alt,
-            self.alt_tracker.alt_enter_offset,
-            ring_start,
-            n,
-            REPLAY_TAIL_CAP,
-        );
-        // The skip above is pure arithmetic, so it can land mid-escape-sequence
-        // and desync the frontend's parser. Start on a line boundary instead.
-        off = buffering.alignReplayToLine(backlog_tmp[0..n], off, REPLAY_ALIGN_SCAN);
-        // A newline resynchronises every sequence a text program emits, but a
-        // Kitty image payload is base64 and holds none, so the line align
-        // leaves the cut inside it and the frontend prints the payload.
-        const seq_start = buffering.alignReplayOutOfStringSeq(backlog_tmp[0..n], off);
-        off = seq_start.skip;
-        // If that window begins after the app entered the alt screen, the
-        // frontend would paint a fullscreen app onto its MAIN screen — the
-        // content lands in scrollback and scrolling fights every redraw. Put it
-        // in the right mode first.
-        if (buffering.replayNeedsAltEnter(self.alt_tracker.in_alt, self.alt_tracker.alt_enter_offset, ring_start, off)) {
-            debugLog("acceptVtClient: re-sending alt-screen enter (replay starts past it)", .{});
-            pod_protocol.writeFrameBounded(&self.client.?, .output, buffering.ALT_ENTER_SEQ, CLIENT_WRITE_TIMEOUT_MS) catch {};
-        }
-        if (seq_start.prefix.len > 0) {
-            debugLog("acceptVtClient: replay starts inside an unterminated string sequence, re-opening it", .{});
-            pod_protocol.writeFrameBounded(&self.client.?, .output, seq_start.prefix, CLIENT_WRITE_TIMEOUT_MS) catch {};
-        }
-        if (off > 0) debugLog("acceptVtClient: replay skipping {d} of {d} backlog bytes (alt={})", .{ off, n, self.alt_tracker.in_alt });
-        while (off < n) {
-            const chunk = @min(@as(usize, 16 * 1024), n - off);
-            pod_protocol.writeFrameBounded(&self.client.?, .output, backlog_tmp[off .. off + chunk], CLIENT_WRITE_TIMEOUT_MS) catch |err| {
-                debugLog("acceptVtClient: backlog replay failed at offset={d}: {s}", .{ off, @errorName(err) });
-                if (self.client) |*current| current.close();
-                self.client = null;
-                return;
-            };
-            off += chunk;
+        if (!self.password_mode and self.has_vt_output) {
+            if (self.vt.encodeSnapshot(self.allocator)) |snap| {
+                defer self.allocator.free(snap);
+                debugLog("acceptVtClient: streaming snapshot ({d} bytes)", .{snap.len});
+                var off: usize = 0;
+                while (off < snap.len) {
+                    const chunk = @min(SNAPSHOT_CHUNK_BYTES, snap.len - off);
+                    pod_protocol.writeFrameBounded(&self.client.?, .snapshot, snap[off .. off + chunk], CLIENT_WRITE_TIMEOUT_MS) catch |err| {
+                        debugLog("acceptVtClient: snapshot write failed at offset={d}: {s}", .{ off, @errorName(err) });
+                        if (self.client) |*current| current.close();
+                        self.client = null;
+                        return;
+                    };
+                    off += chunk;
+                }
+            } else |err| {
+                debugLog("acceptVtClient: snapshot encode failed ({s}), falling back to VT replay", .{@errorName(err)});
+                if (self.vt.formatVtReplay(self.allocator)) |vt_bytes| {
+                    defer self.allocator.free(vt_bytes);
+                    var off: usize = 0;
+                    while (off < vt_bytes.len) {
+                        const chunk = @min(@as(usize, 16 * 1024), vt_bytes.len - off);
+                        pod_protocol.writeFrameBounded(&self.client.?, .output, vt_bytes[off .. off + chunk], CLIENT_WRITE_TIMEOUT_MS) catch {
+                            if (self.client) |*current| current.close();
+                            self.client = null;
+                            return;
+                        };
+                        off += chunk;
+                    }
+                } else |_| {}
+            }
         }
         pod_protocol.writeFrameBounded(&self.client.?, .backlog_end, &[_]u8{}, CLIENT_WRITE_TIMEOUT_MS) catch |err| {
             debugLog("acceptVtClient: backlog_end write failed: {s}", .{@errorName(err)});
@@ -1892,14 +1841,8 @@ const Pod = struct {
             return;
         };
 
-        // Refresh cwd/fg info right away — detached polling is slow, so the
-        // session authority may hold values up to one slow tick stale.
         self.uplink.forceRefresh();
         self.uplink.tick(self.pty.child_pid, true);
-
-        // Keep backlog after replay so repeated detach/reattach cycles can
-        // still restore scrollback for panes that stayed idle between
-        // attaches. Ring capacity naturally bounds history size.
     }
 
     /// Register a one-shot request connection, trying to complete it inline so
@@ -2027,12 +1970,7 @@ const Pod = struct {
             // to the child's stdin, which is strictly more powerful.
             self.processPtyOutput(payload);
         } else if (frame_type_byte == @intFromEnum(pod_protocol.FrameType.resize) and payload.len >= 4) {
-            const cols = std.mem.readInt(u16, payload[0..2], .big);
-            const rows = std.mem.readInt(u16, payload[2..4], .big);
-            const cell = buffering.cellSizeFromResize(payload);
-            self.pty.setSize(cols, rows, cell.w, cell.h) catch |err| {
-                debugLog("handleAuxInput: resize to {d}x{d} failed: {s}", .{ cols, rows, @errorName(err) });
-            };
+            self.applyResize(payload);
         }
     }
 
@@ -2057,18 +1995,12 @@ const Pod = struct {
     fn scanOutputMetadata(self: *Pod, data: []const u8) void {
         if (!self.shouldScanOutputMetadata(data)) return;
         self.scanOsc7(data);
-        if (containsClearSeq(data)) {
-            self.backlog.clear();
-        }
     }
 
     fn shouldScanOutputMetadata(self: *const Pod, data: []const u8) bool {
         if (data.len == 0) return false;
         if (!self.osc7_scanner.isIdle()) return true;
-        for (data) |byte| {
-            if (byte == 0x1b or byte == 0x0c) return true;
-        }
-        return false;
+        return std.mem.indexOfScalar(u8, data, 0x1b) != null;
     }
 };
 
@@ -2077,30 +2009,25 @@ fn podFrameCallback(ctx: *anyopaque, frame: pod_protocol.Frame) void {
     pod.handleFrame(frame);
 }
 
-test "ring buffer basic" {
-    var buf: [8]u8 = undefined;
-    var rb = RingBuffer{ .buf = &buf };
-    rb.append("abcd");
-    rb.append("ef");
-    var out: [8]u8 = undefined;
-    const n1 = rb.copyOut(&out);
-    try std.testing.expectEqual(@as(usize, 6), n1);
-    try std.testing.expect(std.mem.eql(u8, out[0..6], "abcdef"));
+test "password mode clears pod VT state on enter" {
+    var vt: core.VT = undefined;
+    try vt.initWithOptions(std.testing.allocator, 40, 8, .{
+        .max_scrollback_bytes = POD_SCROLLBACK_BYTES,
+        .continuation_max_bytes = core.vt.SNAPSHOT_MAX_CONTINUATION_BYTES,
+        .enable_kitty_responses = false,
+    });
+    defer vt.deinit();
+    try vt.feed("secret-ish");
 
-    rb.append("0123456789");
-    const n2 = rb.copyOut(&out);
-    try std.testing.expectEqual(@as(usize, 8), n2);
-}
-
-test "password mode clears backlog on enter" {
-    var buf: [16]u8 = undefined;
-    var rb = RingBuffer{ .buf = &buf };
-    rb.append("secret-ish");
-
+    var has_output = true;
+    var truncated = true;
     var password_mode = false;
-    applyPasswordMode(&rb, &password_mode, true);
+    applyPasswordMode(&vt, &has_output, &truncated, &password_mode, true);
 
     try std.testing.expect(password_mode);
-    var out: [16]u8 = undefined;
-    try std.testing.expectEqual(@as(usize, 0), rb.copyOut(&out));
+    try std.testing.expect(!has_output);
+    try std.testing.expect(!truncated);
+    const text = try vt.formatSelection(std.testing.allocator, null, .plain, true);
+    defer std.testing.allocator.free(text);
+    try std.testing.expectEqual(@as(usize, 0), text.len);
 }

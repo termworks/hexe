@@ -24,6 +24,8 @@ pub const FrameType = enum(u8) {
     /// then turns "stop sharing" into a reconnect loop that quietly defeats it.
     /// One byte is enough to tell "give up" from "try again later".
     refused = 6,
+    /// Chunked ghostty.snapshot binary payload sent before `backlog_end`.
+    snapshot = 7,
 };
 
 /// Why the pod refused an observer. The distinction a client actually needs is

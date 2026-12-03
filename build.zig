@@ -607,6 +607,8 @@ pub fn build(b: *std.Build) void {
         }),
     });
     prompt_navigation_tests.root_module.addImport("core", core_module);
+    prompt_navigation_tests.root_module.addOptions("build_options", build_options);
+    prompt_navigation_tests.root_module.addImport("vaxis", vaxis_mod);
     if (ghostty_vt_mod) |vt| {
         prompt_navigation_tests.root_module.addImport("ghostty-vt", vt);
     }

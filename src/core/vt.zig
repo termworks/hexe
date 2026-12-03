@@ -28,6 +28,14 @@ const DEFAULT_SCROLLBACK_BYTES: usize = 16 * 1024 * 1024;
 /// image (33MB) — the largest thing `icat` will hand over without downscaling
 /// — and evicts oldest-first past that. It is a ceiling, not an allocation.
 const KITTY_IMAGE_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+pub const SNAPSHOT_MAX_CONTINUATION_BYTES: usize = 64 * 1024;
+
+pub const InitOptions = struct {
+    max_scrollback_bytes: usize = DEFAULT_SCROLLBACK_BYTES,
+    kitty_image_storage_limit: usize = KITTY_IMAGE_LIMIT_BYTES,
+    continuation_max_bytes: ?usize = null,
+    enable_kitty_responses: bool = true,
+};
 
 const ReadonlyStream = @TypeOf((@as(*Terminal, undefined)).vtStream());
 
@@ -187,12 +195,19 @@ pub const VT = struct {
         self.stream.handler.effects.clipboard_write = &onClipboardWrite;
     }
 
-    /// Initialize the VT in-place.
-    ///
-    /// IMPORTANT: Ghostty terminal state must not be moved after initialization.
-    /// This function initializes fields directly on `self` so the terminal lives
-    /// at its final stable address.
+    /// Initialize the VT in-place with default interactive options.
     pub fn init(self: *VT, allocator: std.mem.Allocator, width: u16, height: u16) !void {
+        try self.initWithOptions(allocator, width, height, .{});
+    }
+
+    /// Initialize the VT in-place at its final stable address.
+    pub fn initWithOptions(
+        self: *VT,
+        allocator: std.mem.Allocator,
+        width: u16,
+        height: u16,
+        opts: InitOptions,
+    ) !void {
         if (ghostty.sys.decode_png == null) {
             ghostty.sys.decode_png = &ghostty.sys.decodePngWuffs;
         }
@@ -201,20 +216,24 @@ pub const VT = struct {
         self.terminal = try Terminal.init(compat.io(), allocator, .{
             .cols = width,
             .rows = height,
-            .max_scrollback_bytes = DEFAULT_SCROLLBACK_BYTES,
-            .kitty_image_storage_limit = KITTY_IMAGE_LIMIT_BYTES,
+            .max_scrollback_bytes = opts.max_scrollback_bytes,
+            .kitty_image_storage_limit = opts.kitty_image_storage_limit,
         });
         errdefer self.terminal.deinit(allocator);
-        // Ghostty's full Termio path defaults cursor blinking on from config.
-        // Hexe uses the raw Terminal, so apply the same default here while
-        // still allowing DECSCUSR steady-cursor sequences to disable it.
         self.terminal.modes.set(.cursor_blinking, true);
 
-        self.stream = self.terminal.vtStream();
-        self.stream.handler.effects.write_pty = &onWritePty;
+        self.stream = ReadonlyStream.init(.{
+            .allocator = allocator,
+            .handler = self.terminal.vtHandler(),
+            .continuation_max_bytes = opts.continuation_max_bytes,
+        });
+        if (opts.enable_kitty_responses) {
+            self.stream.handler.effects.write_pty = &onWritePty;
+        }
         self.render_state = .empty;
         self.kitty_image_cache = std.AutoHashMap(u32, KittyImageCache).init(allocator);
         self.ns_table = palette_mod.NamespaceTable.init(allocator);
+        self.applyCellPixels();
     }
 
     pub fn deinit(self: *VT) void {
@@ -499,7 +518,162 @@ pub const VT = struct {
         self.render_state_dirty = false;
         return &self.render_state;
     }
+
+    /// Encode complete terminal state (screens, scrollback, modes, palette,
+    /// Kitty images, and unfinished stream continuation) into a CRC32C binary
+    /// snapshot. Caller owns the returned slice.
+    pub fn encodeSnapshot(self: *const VT, allocator: std.mem.Allocator) ![]u8 {
+        var cont_writer: std.Io.Writer.Allocating = .init(allocator);
+        defer cont_writer.deinit();
+
+        const cont: ghostty.snapshot.Continuation = blk: {
+            if (self.stream.continuation == null or self.stream.ground()) break :blk .ground;
+            self.stream.writeContinuation(&cont_writer.writer) catch break :blk .ground;
+            const bytes = cont_writer.written();
+            if (bytes.len == 0) break :blk .ground;
+            break :blk .{ .bytes = bytes };
+        };
+
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        errdefer out.deinit();
+        try ghostty.snapshot.encode(allocator, &out.writer, &self.terminal, .{
+            .continuation = cont,
+        });
+        return out.toOwnedSlice();
+    }
+
+    /// Restore terminal state transactionally from a `ghostty.snapshot` payload.
+    /// Existing state is untouched if decoding fails.
+    pub fn restoreSnapshot(self: *VT, data: []const u8) !void {
+        var reader = std.Io.Reader.fixed(data);
+        var decoded = try ghostty.snapshot.decode(self.allocator, compat.io(), &reader, .{
+            .max_continuation_bytes = SNAPSHOT_MAX_CONTINUATION_BYTES,
+            .compress_history = true,
+            .kitty_image_storage_limit = KITTY_IMAGE_LIMIT_BYTES,
+        });
+        defer decoded.deinit(self.allocator);
+
+        const was_effects = self.stream_effects_enabled;
+        const had_write_pty = self.stream.handler.effects.write_pty != null;
+
+        self.stream.deinit();
+        self.terminal.deinit(self.allocator);
+        self.terminal = decoded.toOwned();
+        self.width = self.terminal.cols;
+        self.height = self.terminal.rows;
+
+        self.stream = self.terminal.vtStream();
+        if (had_write_pty) {
+            self.stream.handler.effects.write_pty = &onWritePty;
+        }
+        if (was_effects) {
+            self.enableStreamEffects();
+        }
+
+        switch (decoded.continuation) {
+            .ground => {},
+            .bytes => |cont_bytes| {
+                self.stream.nextSlice(cont_bytes);
+                const dropped = self.takePtyResponses();
+                if (dropped.len > 0) self.allocator.free(dropped);
+            },
+        }
+
+        self.kitty_image_cache.clearRetainingCapacity();
+        self.render_hold = false;
+        self.render_state_dirty = true;
+    }
+
+    /// Format the active screen (scrollback + modes + cursor + styles) as VT
+    /// escape sequences for raw-byte observers (`hexe pod attach`, `pod record`).
+    pub fn formatVtReplay(self: *const VT, allocator: std.mem.Allocator) ![]u8 {
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        errdefer out.deinit();
+
+        var fmt: ghostty.formatter.TerminalFormatter = .init(&self.terminal, .{
+            .emit = .vt,
+            .trim = true,
+        });
+        fmt.extra = .{
+            .palette = false,
+            .modes = true,
+            .scrolling_region = true,
+            .tabstops = false,
+            .pwd = true,
+            .keyboard = true,
+            .screen = .all,
+        };
+        try fmt.format(&out.writer);
+        return out.toOwnedSlice();
+    }
+
+    /// Format an optional selection on the active screen in `.plain`, `.vt`,
+    /// or `.html`. Caller owns the returned slice.
+    pub fn formatSelection(
+        self: *const VT,
+        allocator: std.mem.Allocator,
+        sel: ?ghostty.Selection,
+        emit: ghostty.formatter.Format,
+        trim: bool,
+    ) ![]u8 {
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        errdefer out.deinit();
+
+        var fmt: ghostty.formatter.ScreenFormatter = .init(self.terminal.screens.active, .{
+            .emit = emit,
+            .trim = trim,
+        });
+        fmt.content = .{ .selection = sel };
+        try fmt.format(&out.writer);
+        return out.toOwnedSlice();
+    }
 };
+
+test "VT snapshot round-trip preserves primary, alt, modes, Kitty PNG, and continuation" {
+    const testing = std.testing;
+    var src: VT = undefined;
+    try src.initWithOptions(testing.allocator, 40, 8, .{
+        .continuation_max_bytes = SNAPSHOT_MAX_CONTINUATION_BYTES,
+        .enable_kitty_responses = false,
+    });
+    defer src.deinit();
+
+    // Primary screen text, Kitty PNG, modes, alt screen, and an unfinished CSI SGR.
+    try src.feed("primary-line-1\r\nprimary-line-2\r\n");
+    try src.feed("\x1b_Ga=T,f=100,i=7;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==\x1b\\");
+    try src.feed("\x1b[?2004h\x1b[?1004h\x1b[?1049hALT_CONTENT\x1b[3");
+
+    const snap = try src.encodeSnapshot(testing.allocator);
+    defer testing.allocator.free(snap);
+
+    var dst: VT = undefined;
+    try dst.init(testing.allocator, 80, 24);
+    defer dst.deinit();
+    dst.enableStreamEffects();
+
+    try dst.restoreSnapshot(snap);
+    try testing.expectEqual(@as(u16, 40), dst.width);
+    try testing.expectEqual(@as(u16, 8), dst.height);
+    try testing.expect(dst.inAltScreen());
+    try testing.expect(dst.terminal.modes.get(.bracketed_paste));
+    try testing.expect(dst.terminal.modes.get(.focus_event));
+
+    // Finish the split CSI sequence ("\x1b[3" + "1mRED") after restore.
+    try dst.feed("1mRED");
+    const alt_text = try dst.formatSelection(testing.allocator, null, .plain, true);
+    defer testing.allocator.free(alt_text);
+    try testing.expect(std.mem.indexOf(u8, alt_text, "ALT_CONTENTRED") != null);
+
+    // Leave alt screen and verify primary screen + Kitty PNG survived intact.
+    try dst.feed("\x1b[?1049l");
+    try testing.expect(!dst.inAltScreen());
+    const pri_text = try dst.formatSelection(testing.allocator, null, .plain, true);
+    defer testing.allocator.free(pri_text);
+    try testing.expect(std.mem.indexOf(u8, pri_text, "primary-line-1") != null);
+    const img = dst.terminal.screens.active.kitty_images.imageById(7) orelse
+        return error.TestExpectedEqual;
+    try testing.expectEqual(@as(u32, 1), img.width);
+}
 
 test "VT decodes f=100 PNG Kitty graphics via wuffs" {
     const testing = std.testing;
