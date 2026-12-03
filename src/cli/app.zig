@@ -222,7 +222,7 @@ fn runFrontendServe(
 
     print("{s} frontend serve ready\n", .{kind});
     printFrontendProbeSummary(kind, caps, session.runtime);
-    if (session.view) |*view| printFrontendViewSummary(kind, view);
+    if (session.currentView()) |view| printFrontendViewSummary(kind, view);
     print("{s} host protocol: tick | render | resize <cols> <rows> | close | disconnect | exit\n", .{kind});
 
     var in_buf: [4096]u8 = undefined;
@@ -246,7 +246,7 @@ fn runFrontendServe(
             },
             .render => {
                 try session.refreshViewFromRuntime();
-                if (session.view) |*view| printFrontendViewSummary(kind, view);
+                if (session.currentView()) |view| printFrontendViewSummary(kind, view);
             },
             .exit => break,
         }
@@ -271,9 +271,8 @@ fn runWebProbe(allocator: std.mem.Allocator, socket_path: []const u8, no_autosta
 
     var startup_attach = try session.attach();
     defer startup_attach.deinit(allocator);
-    if (session.view) |*view| {
+    if (session.currentView()) |_| {
         host.current_view = try frontend_core.SessionView.fromRuntime(allocator, session.runtime);
-        _ = view;
     }
     printFrontendProbeSummary("web", web_frontend.WebHost.capabilities(), session.runtime);
     if (host.current_view) |*view| printFrontendViewSummary("web", view);
@@ -322,9 +321,8 @@ fn runSyslinkProbe(allocator: std.mem.Allocator, socket_path: []const u8, no_aut
 
     var startup_attach = try session.attach();
     defer startup_attach.deinit(allocator);
-    if (session.view) |*view| {
+    if (session.currentView()) |_| {
         host.current_view = try frontend_core.SessionView.fromRuntime(allocator, session.runtime);
-        _ = view;
     }
     printFrontendProbeSummary("syslink", syslink_frontend.SyslinkHost.capabilities(), session.runtime);
     if (host.current_view) |*view| printFrontendViewSummary("syslink", view);

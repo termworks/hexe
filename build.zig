@@ -136,13 +136,25 @@ pub fn build(b: *std.Build) void {
         core_module.addImport("liblink", ll);
     }
 
-    // Create frontend-core module (host-neutral frontend event/action boundary)
+    // Create popup module (popup/overlay system, vaxis-free)
+    const pop_module = b.createModule(.{
+        .root_source_file = b.path("src/modules/popup/mod.zig"),
+        .target = target,
+        .optimize = cold,
+    });
+    pop_module.addImport("core", core_module);
+
+    // Create frontend-core module (host-neutral frontend controller/view/pane boundary, vaxis-free)
     const frontend_core_module = b.createModule(.{
         .root_source_file = b.path("src/frontends/core/mod.zig"),
         .target = target,
         .optimize = optimize,
     });
     frontend_core_module.addImport("core", core_module);
+    frontend_core_module.addImport("pop", pop_module);
+    if (ghostty_vt_mod) |vt| {
+        frontend_core_module.addImport("ghostty-vt", vt);
+    }
 
     // Create shell module (shell prompt/status bar segments)
     const shp_module = b.createModule(.{
@@ -151,14 +163,6 @@ pub fn build(b: *std.Build) void {
         .optimize = cold,
     });
     shp_module.addImport("core", core_module);
-
-    // Create popup module (popup/overlay system)
-    const pop_module = b.createModule(.{
-        .root_source_file = b.path("src/modules/popup/mod.zig"),
-        .target = target,
-        .optimize = cold,
-    });
-    pop_module.addImport("core", core_module);
 
     // Create terminal frontend module for unified CLI
     const terminal_module = b.createModule(.{
@@ -690,6 +694,10 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     frontend_core_test_module.addImport("core", core_module);
+    frontend_core_test_module.addImport("pop", pop_module);
+    if (ghostty_vt_mod) |vt| {
+        frontend_core_test_module.addImport("ghostty-vt", vt);
+    }
 
     const frontend_core_tests = b.addTest(.{
         .root_module = frontend_core_test_module,
