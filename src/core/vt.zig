@@ -67,15 +67,7 @@ pub fn setCellPixels(w: u16, h: u16) bool {
 pub const VT = struct {
     const KittyImageCache = struct {
         vaxis_id: u32,
-        width: u32,
-        height: u32,
-        data_len: usize,
-        data_hash: u64,
-        /// Address of the payload we last uploaded. An unchanged image keeps
-        /// its buffer, so this lets syncKittyImages skip re-hashing megabytes
-        /// every frame; a retransmit reallocates and falls through to the hash.
-        data_ptr: usize,
-        format_tag: u8,
+        generation: u64,
     };
 
     allocator: std.mem.Allocator = undefined,
@@ -331,6 +323,21 @@ pub const VT = struct {
     /// applies, the program does, by selecting one and releasing it.
     pub fn cursorNamespace(self: *VT) u8 {
         return self.ns_table.currentSlot();
+    }
+
+    /// Advance any active Kitty image animations on the active screen.
+    /// Returns true if an image frame changed and the viewport needs redraw.
+    pub fn tickAnimations(self: *VT, now_ms: u64) bool {
+        const Storage = @TypeOf(self.terminal.screens.active.kitty_images);
+        if (comptime !@hasDecl(Storage, "animationTick")) return false;
+        const storage = &self.terminal.screens.active.kitty_images;
+        const before = storage.generation;
+        _ = storage.animationTick(compat.io(), now_ms);
+        if (storage.generation != before) {
+            self.render_state_dirty = true;
+            return true;
+        }
+        return false;
     }
 
     /// Run one incremental LZ4 compression step on cold scrollback pages.

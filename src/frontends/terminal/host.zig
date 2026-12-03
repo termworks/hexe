@@ -132,12 +132,31 @@ fn compressIdleScrollback(state: *State, now_ms: i64) void {
     compress_pane_cursor = 0;
 }
 
+/// Advance active Kitty image animations on visible panes.
+fn tickPaneAnimations(state: *State, now_ms: i64) void {
+    const now_u64: u64 = @intCast(@max(now_ms, 0));
+    var changed = false;
+    if (state.view.tab_views.items.len > 0) {
+        var split_it = state.currentLayout().splitIterator();
+        while (split_it.next()) |pane| {
+            if (pane.*.vt.tickAnimations(now_u64)) changed = true;
+        }
+        const active_tab = state.activeTabIndex();
+        for (state.view.float_views.items) |pane| {
+            if (!float_util.isFloatRenderableOnTab(state, pane, active_tab)) continue;
+            if (pane.vt.tickAnimations(now_u64)) changed = true;
+        }
+    }
+    if (changed) state.needs_render = true;
+}
+
 fn finalizeCapabilities(state: *State, now_ms: i64) void {
     state.host_colors.expire(now_ms);
     if (!state.terminal_query_in_flight) {
         if (state.terminal_caps_ready) {
             pollHostColors(state, now_ms);
             compressIdleScrollback(state, now_ms);
+            tickPaneAnimations(state, now_ms);
         }
         return;
     }
