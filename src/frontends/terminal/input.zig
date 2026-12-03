@@ -15,6 +15,10 @@ pub fn parseEvent(parser: *vaxis.Parser, bytes: []const u8, allocator: std.mem.A
 }
 
 pub fn handlePopupEvent(popups: *pop.PopupManager, event: vaxis.Event) bool {
+    if (event == .paste) {
+        _ = popups.insertPaste(event.paste);
+        return false;
+    }
     const key = popupKeyFromVaxisEvent(event) orelse return false;
     const result = popups.handleKey(key);
     return result == .dismissed;
@@ -43,7 +47,7 @@ pub fn popupKeyFromVaxisEvent(event: vaxis.Event) ?pop.PopupKey {
         vaxis.Key.page_down => .page_down,
         vaxis.Key.home => .home,
         vaxis.Key.end => .end,
-        vaxis.Key.enter => .enter,
+        vaxis.Key.enter, vaxis.Key.kp_enter => .enter,
         vaxis.Key.tab => if (key.mods.shift) .shift_tab else .tab,
         vaxis.Key.backspace => .backspace,
         vaxis.Key.escape => .escape,

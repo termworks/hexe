@@ -500,6 +500,15 @@ pub fn build(b: *std.Build) void {
     const host_color_tests = b.addTest(.{ .root_module = host_color_test_module });
     const run_host_color_tests = b.addRunArtifact(host_color_tests);
 
+    const html_server_test_module = b.createModule(.{
+        .root_source_file = b.path("src/frontends/terminal/html_server.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    html_server_test_module.addImport("core", core_module);
+    const html_server_tests = b.addTest(.{ .root_module = html_server_test_module });
+    const run_html_server_tests = b.addRunArtifact(html_server_tests);
+
     const blend_bench_module = b.createModule(.{
         .root_source_file = b.path("scripts/bench_blend.zig"),
         .target = target,
@@ -764,6 +773,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_sixel_tests.step);
     test_step.dependOn(&run_pane_osc_tests.step);
     test_step.dependOn(&run_host_color_tests.step);
+    test_step.dependOn(&run_html_server_tests.step);
     test_step.dependOn(&run_lua_events_tests.step);
     test_step.dependOn(&run_api_json_tests.step);
     test_step.dependOn(&run_float_geometry_tests.step);

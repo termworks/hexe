@@ -5,6 +5,7 @@ pub const style = @import("style.zig");
 pub const notification = @import("notification.zig");
 pub const confirm = @import("confirm.zig");
 pub const picker = @import("picker.zig");
+pub const input = @import("input.zig");
 pub const config = @import("config.zig");
 pub const overlay = @import("overlay/mod.zig");
 pub const widgets = @import("widgets/mod.zig");
@@ -38,6 +39,9 @@ pub const Picker = picker.Picker;
 pub const PickerOptions = picker.PickerOptions;
 pub const PickerAction = picker.PickerAction;
 
+pub const Input = input.Input;
+pub const InputOptions = input.InputOptions;
+
 /// Blocking popup scope
 pub const Scope = enum {
     mux, // Blocks entire mux until resolved
@@ -49,11 +53,13 @@ pub const Scope = enum {
 pub const Popup = union(enum) {
     confirm: *Confirm,
     picker: *Picker,
+    input: *Input,
 
     pub fn handleInput(self: Popup, key: u8) InputResult {
         return switch (self) {
             .confirm => |c| c.handleInput(key),
             .picker => |p| p.handleInput(key),
+            .input => |i| i.handleInput(key),
         };
     }
 
@@ -61,6 +67,7 @@ pub const Popup = union(enum) {
         return switch (self) {
             .confirm => |c| c.handleKey(key),
             .picker => |p| p.handleKey(key),
+            .input => |i| i.handleKey(key),
         };
     }
 
@@ -68,6 +75,7 @@ pub const Popup = union(enum) {
         return switch (self) {
             .confirm => |c| c.isBlocking(),
             .picker => |p| p.isBlocking(),
+            .input => |i| i.isBlocking(),
         };
     }
 
@@ -75,6 +83,7 @@ pub const Popup = union(enum) {
         return switch (self) {
             .confirm => |c| c.isTimedOut(),
             .picker => |p| p.isTimedOut(),
+            .input => |i| i.isTimedOut(),
         };
     }
 
@@ -82,6 +91,7 @@ pub const Popup = union(enum) {
         switch (self) {
             .confirm => |c| c.forceTimeout(),
             .picker => |p| p.forceTimeout(),
+            .input => |i| i.forceTimeout(),
         }
     }
 
@@ -94,6 +104,10 @@ pub const Popup = union(enum) {
             .picker => |p| {
                 p.deinit();
                 allocator.destroy(p);
+            },
+            .input => |i| {
+                i.deinit();
+                allocator.destroy(i);
             },
         }
     }
@@ -110,6 +124,8 @@ pub const PopupManager = struct {
     last_picker_result: ?usize,
     last_picker_action: ?PickerAction,
     last_picker_cancelled: bool,
+    last_input_result: ?[]u8 = null,
+    last_input_cancelled: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) PopupManager {
         return .{
@@ -139,6 +155,10 @@ pub const PopupManager = struct {
 
     pub fn deinit(self: *PopupManager) void {
         self.notifications.deinit();
+        if (self.last_input_result) |buf| {
+            self.allocator.free(buf);
+            self.last_input_result = null;
+        }
         if (self.active) |popup| {
             popup.deinit(self.allocator);
         }
@@ -214,6 +234,16 @@ pub const PopupManager = struct {
         self.active = .{ .picker = p };
     }
 
+    /// Show a text input dialog (blocking).
+    pub fn showInput(self: *PopupManager, message: []const u8, opts: InputOptions) !void {
+        if (self.active != null) return error.PopupAlreadyActive;
+
+        const i = try self.allocator.create(Input);
+        errdefer self.allocator.destroy(i);
+        i.* = try Input.initOwned(self.allocator, message, opts);
+        self.active = .{ .input = i };
+    }
+
     // =========================================================================
     // Lifecycle methods
     // =========================================================================
@@ -243,6 +273,17 @@ pub const PopupManager = struct {
                         self.last_picker_cancelled = true;
                         self.last_confirm_result = null;
                         self.last_confirm_cancelled = false;
+                        self.clearInputResult();
+                    },
+                    .input => |i| {
+                        i.forceTimeout();
+                        self.clearInputResult();
+                        self.last_input_cancelled = true;
+                        self.last_confirm_result = null;
+                        self.last_confirm_cancelled = false;
+                        self.last_picker_result = null;
+                        self.last_picker_action = null;
+                        self.last_picker_cancelled = false;
                     },
                 }
                 // Clean up the popup
@@ -275,6 +316,19 @@ pub const PopupManager = struct {
                         self.last_picker_cancelled = p.wasCancelled();
                         self.last_confirm_result = null;
                         self.last_confirm_cancelled = false;
+                        self.clearInputResult();
+                    },
+                    .input => |i| {
+                        self.clearInputResult();
+                        if (i.getResult()) |res| {
+                            self.last_input_result = self.allocator.dupe(u8, res) catch null;
+                        }
+                        self.last_input_cancelled = i.wasCancelled();
+                        self.last_confirm_result = null;
+                        self.last_confirm_cancelled = false;
+                        self.last_picker_result = null;
+                        self.last_picker_action = null;
+                        self.last_picker_cancelled = false;
                     },
                 }
                 popup.deinit(self.allocator);
@@ -344,6 +398,32 @@ pub const PopupManager = struct {
         return self.last_picker_cancelled;
     }
 
+    pub fn getInputResult(self: *PopupManager) ?[]const u8 {
+        return self.last_input_result;
+    }
+
+    pub fn wasInputCancelled(self: *PopupManager) bool {
+        return self.last_input_cancelled;
+    }
+
+    pub fn insertPaste(self: *PopupManager, txt: []const u8) bool {
+        if (self.active) |popup| {
+            if (popup == .input) {
+                popup.input.insertText(txt);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn clearInputResult(self: *PopupManager) void {
+        if (self.last_input_result) |buf| {
+            self.allocator.free(buf);
+            self.last_input_result = null;
+        }
+        self.last_input_cancelled = false;
+    }
+
     /// Clear stored results
     pub fn clearResults(self: *PopupManager) void {
         self.last_confirm_result = null;
@@ -351,6 +431,7 @@ pub const PopupManager = struct {
         self.last_picker_result = null;
         self.last_picker_action = null;
         self.last_picker_cancelled = false;
+        self.clearInputResult();
     }
 
     /// Dismiss the active popup without waiting for user input
@@ -370,4 +451,5 @@ pub const PopupManager = struct {
 test {
     _ = confirm;
     _ = picker;
+    _ = input;
 }

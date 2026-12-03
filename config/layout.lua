@@ -36,56 +36,29 @@ hexe.layout("default", {
     }),
   },
   floats = {
-    hexe.float("magi", {
+    hexe.float("oslo_1", {
       key = "1",
       enabled = true,
-      title = "magi",
+      title = "oslo",
       attrs = { per_cwd = true, inherit_env = true, exclusive = true },
-      command = "magi",
-      add_env = env({ OSLO_PROFILE = "magi", HEXE_FLOAT_NAME = "magi" }),
+      command = "oslo",
+      add_env = env({ HEXE_FLOAT_NAME = "oslo" }),
       add_path = float_path,
     }),
-    hexe.float("claude", {
+    hexe.float("oslo_2", {
       key = "2",
       enabled = true,
+      title = "oslo",
       attrs = { per_cwd = true, inherit_env = true, exclusive = true },
-      title = "claude",
-      command = "bun x --package @anthropic-ai/claude-code claude",
-      add_env = env({ HEXE_FLOAT_NAME = "claude" }),
-      add_path = float_path,
-    }),
-    hexe.float("codex", {
-      key = "3",
-      enabled = true,
-      attrs = { per_cwd = true, inherit_env = true, exclusive = true },
-      title = "codex",
-      command = "codex",
-      add_env = env({ HEXE_FLOAT_NAME = "codex" }),
-      add_path = float_path,
-    }),
-    hexe.float("antigravity", {
-      key = "4",
-      enabled = true,
-      attrs = { per_cwd = true, inherit_env = true, exclusive = true },
-      title = "antigravity",
-      command = "agy",
-      add_env = env({ HEXE_FLOAT_NAME = "antigravity" }),
-      add_path = float_path,
-    }),
-    hexe.float("explorer", {
-      key = "p",
-      enabled = true,
-      title = "explorer",
-      position = { x = 100, y = 50 },
-      size = { width = 40, height = 80 },
-      attrs = { global = false, navigatable = true, inherit_env = true },
-      add_env = { HEXE_FLOAT = 1, HEXE_FLOAT_NAME = "explorer" },
+      command = "oslo",
+      add_env = env({ HEXE_FLOAT_NAME = "oslo" }),
       add_path = float_path,
     }),
     hexe.float("sandbox", {
       key = "0",
       enabled = true,
       title = "sandbox",
+      add_env = env({ OSLO_PROFILE = "isolated", HEXE_FLOAT_NAME = "isolated" }),
       isolation = {
         profile = "sandbox",
         memory = "512M",
@@ -101,8 +74,6 @@ hexe.key({ hexe.key.ctrl, hexe.key.alt, hexe.key.l }, hexe.action.layout.load())
 
 hexe.key({ hexe.key.alt, hexe.key["1"] }, hexe.action.float.toggle("1"))
 hexe.key({ hexe.key.alt, hexe.key["2"] }, hexe.action.float.toggle("2"))
-hexe.key({ hexe.key.alt, hexe.key["3"] }, hexe.action.float.toggle("3"))
-hexe.key({ hexe.key.alt, hexe.key["4"] }, hexe.action.float.toggle("4"))
 
-hexe.key({ hexe.key.ctrl, hexe.key.alt, hexe.key["9"] }, hexe.action.float.toggle("p"))
 hexe.key({ hexe.key.ctrl, hexe.key.alt, hexe.key["0"] }, hexe.action.float.toggle("0"))
+hexe.key({ hexe.key.alt, hexe.key["0"] }, hexe.action.float.toggle("0"))

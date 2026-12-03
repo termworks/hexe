@@ -750,6 +750,13 @@ fn hexe_ui(lstate: ?*LuaState) callconv(.c) c_int {
     setBool(lua, "pane_select", state.overlays.isPaneSelectActive());
     setBool(lua, "float_focused", state.activeFloatingIndex() != null);
     setBool(lua, "sync_input", state.sync_input);
+    setBool(lua, "popup_blocked", state.popups.isBlocked());
+    if (state.html_server.isRunning()) {
+        var url_buf: [64]u8 = undefined;
+        setStr(lua, "html_server_url", state.html_server.formatUrl(&url_buf));
+    } else {
+        setStr(lua, "html_server_url", "");
+    }
 
     // Copy-mode cursor, so a plugin can follow it.
     setInt(lua, "copy_x", state.copy_mode.x);
@@ -1102,6 +1109,68 @@ fn hexe_request_clipboard(lstate: ?*LuaState) callconv(.c) c_int {
     };
     const ok = @import("loop_input.zig").requestHostClipboard(state);
     lua.pushBoolean(ok);
+    return 1;
+}
+
+fn hexe_serve_html(lstate: ?*LuaState) callconv(.c) c_int {
+    const lua: *Lua = @ptrCast(lstate orelse return 0);
+    const state = liveState(lua) orelse {
+        lua.pushNil();
+        return 1;
+    };
+    const html_srv = @import("html_server.zig");
+    var addr: []const u8 = "";
+    var target: ?html_srv.ServeTarget = null;
+
+    if (lua.typeOf(2) == .string) {
+        const arg1_is_tab = lua.typeOf(1) == .string and std.mem.eql(u8, lua.toString(1) catch "", "tab");
+        if (arg1_is_tab) {
+            target = .{ .tab = state.activeTabIndex() };
+        } else if (resolvePane(lua, state, 1)) |pane| {
+            target = .{ .pane = pane.uuid };
+        }
+        addr = lua.toString(2) catch "";
+    } else if (lua.typeOf(1) == .string) {
+        const arg1 = lua.toString(1) catch "";
+        if (std.mem.eql(u8, arg1, "tab")) {
+            target = .{ .tab = state.activeTabIndex() };
+        } else if (html_srv.parseBindAddress(arg1)) |_| {
+            addr = arg1;
+            if (focusedPane(state)) |pane| target = .{ .pane = pane.uuid };
+        } else |_| {
+            if (resolvePane(lua, state, 1)) |pane| target = .{ .pane = pane.uuid };
+        }
+    } else {
+        if (focusedPane(state)) |pane| target = .{ .pane = pane.uuid };
+    }
+
+    const tgt = target orelse {
+        lua.pushNil();
+        return 1;
+    };
+    if (!html_srv.startFromInput(state, tgt, addr)) {
+        lua.pushNil();
+        return 1;
+    }
+    var url_buf: [64]u8 = undefined;
+    const url = state.html_server.formatUrl(&url_buf);
+    _ = lua.pushString(url);
+    return 1;
+}
+
+fn hexe_stop_html_server(lstate: ?*LuaState) callconv(.c) c_int {
+    const lua: *Lua = @ptrCast(lstate orelse return 0);
+    const state = liveState(lua) orelse {
+        lua.pushBoolean(false);
+        return 1;
+    };
+    const was_running = state.html_server.isRunning();
+    state.html_server.stop(state.allocator);
+    if (was_running) {
+        state.notifications.showFor("HTML server stopped", 2000);
+        state.needs_render = true;
+    }
+    lua.pushBoolean(was_running);
     return 1;
 }
 
@@ -2487,6 +2556,8 @@ const ENTRIES = [_]Entry{
     .{ .name = "notify", .func = hexe_notify, .about = "put a line in front of the user", .needs = .popup },
     .{ .name = "request_clipboard", .func = hexe_request_clipboard, .about = "request host system clipboard via OSC 52", .needs = .screen },
     .{ .name = "drop_files", .func = hexe_drop_files, .about = "drop file paths onto a pane (OSC 72 DnD or paste fallback)", .needs = .typing, .pane_local = true },
+    .{ .name = "serve_html", .func = hexe_serve_html, .about = "serve a pane or float as live HTML over HTTP", .needs = .screen },
+    .{ .name = "stop_html_server", .func = hexe_stop_html_server, .about = "stop the in-mux HTML preview server", .needs = .screen },
     .{ .name = "draw", .func = hexe_draw, .about = "put something on the screen and leave it there", .needs = .popup },
     .{ .name = "undraw", .func = hexe_undraw, .about = "take a drawing back off the screen", .needs = .popup },
     .{ .name = "send", .func = hexe_send, .about = "write bytes into a pane, uninterpreted", .needs = .typing, .pane_local = true },

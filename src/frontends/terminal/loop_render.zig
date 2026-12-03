@@ -739,7 +739,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
     const frame_arena_compact_bytes: usize = 8 * 1024 * 1024;
     if (renderer.frame_arena.queryCapacity() > frame_arena_compact_bytes) {
         renderer.invalidate();
-        _ = renderer.frame_arena.reset(.retain_capacity);
+        _ = renderer.frame_arena.reset(.{ .retain_with_limit = 512 * 1024 });
         state.force_full_render = true;
         state.needs_render = true;
     }

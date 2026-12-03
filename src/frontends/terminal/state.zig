@@ -29,6 +29,7 @@ const layout_mod = @import("layout.zig");
 const pane_search = @import("pane_search.zig");
 const capture_mod = @import("capture.zig");
 const api_server = @import("api_server.zig");
+const html_server_mod = @import("html_server.zig");
 const stream_attach = @import("stream_attach.zig");
 const Layout = layout_mod.Layout;
 
@@ -407,6 +408,8 @@ pub const State = struct {
     /// Attention picker entries (pane UUIDs listed in the open attention picker).
     attention_uuids: [64][32]u8 = undefined,
     attention_count: usize = 0,
+    html_server: html_server_mod.HtmlServer = .{},
+    html_serve_target: ?html_server_mod.ServeTarget = null,
     /// Recorded before teardown so `main.zig` can print a styled banner to
     /// `real_stderr` after restoring the terminal screen.
     exit_summary: state_types.ExitSummary,
@@ -1268,6 +1271,24 @@ pub const State = struct {
         return true;
     }
 
+    pub fn showInputWithOptions(
+        self: *State,
+        pending_action: PendingAction,
+        message: []const u8,
+        opts: pop.InputOptions,
+    ) bool {
+        self.popups.showInput(message, opts) catch |err| {
+            core.logging.logError("terminal", "failed to show input popup", err);
+            self.pending_action = null;
+            self.notifications.show("Input popup failed");
+            self.needs_render = true;
+            return false;
+        };
+        self.pending_action = pending_action;
+        self.needs_render = true;
+        return true;
+    }
+
     pub fn showPickerOrNotify(
         self: *State,
         pending_action: PendingAction,
@@ -1547,6 +1568,7 @@ pub const State = struct {
         self.notifications.deinit();
         self.overlays.deinit();
         self.drawings.deinit();
+        self.html_server.deinit(self.allocator);
         self.popups.deinit();
         var req_it = self.pending_float_requests.iterator();
         while (req_it.next()) |entry| {

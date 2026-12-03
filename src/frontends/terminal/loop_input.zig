@@ -634,6 +634,26 @@ fn handleMuxLevelPopup(state: *State, parsed_event: ?vaxis.Event) bool {
                     state.popups.clearResults();
                     @import("attention.zig").handlePickerResult(state, selected, act);
                 },
+                .html_serve_scope => {
+                    const selected = state.popups.getPickerResult();
+                    state.pending_action = null;
+                    state.popups.clearResults();
+                    @import("html_server.zig").handleScopeResult(state, selected);
+                },
+                .html_serve_input => {
+                    const raw_copy = if (state.popups.getInputResult()) |r| state.allocator.dupe(u8, r) catch null else null;
+                    defer if (raw_copy) |r| state.allocator.free(r);
+                    const cancelled = state.popups.wasInputCancelled();
+                    state.pending_action = null;
+                    state.popups.clearResults();
+                    @import("html_server.zig").handleInputResult(state, raw_copy, cancelled);
+                },
+                .html_serve_menu => {
+                    const selected = state.popups.getPickerResult();
+                    state.pending_action = null;
+                    state.popups.clearResults();
+                    @import("html_server.zig").handleMenuResult(state, selected);
+                },
                 .startup_attach_confirm => {
                     // Bare `hexe`, level 1 with a single same-cwd session.
                     const attach = state.popups.getConfirmResult() orelse false;
@@ -1667,8 +1687,22 @@ pub fn handleInput(state: *State, input_bytes: []const u8) void {
         var pos: usize = 0;
         while (pos < inp.len) {
             const parsed = parseEventHead(state, inp[pos..]) orelse break;
+            const raw_ev = inp[pos .. pos + parsed.n];
             pos += parsed.n;
             const ev = parsed.event;
+            if (ev) |event| {
+                switch (event) {
+                    .winsize => |ws| {
+                        applyInBandWinsize(state, ws);
+                        continue;
+                    },
+                    .color_report => |report| {
+                        _ = handleHostColorReport(state, report, raw_ev);
+                        continue;
+                    },
+                    else => {},
+                }
+            }
             if (handleMuxLevelPopup(state, ev)) {
                 if (!state.popups.isBlocked()) break;
                 continue;
