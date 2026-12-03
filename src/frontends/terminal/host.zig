@@ -99,10 +99,46 @@ fn logTerminalCapabilities(state: *State, timed_out: bool) void {
     }
 }
 
+const COMPRESS_INTERVAL_MS: i64 = 250;
+var last_compress_ms: i64 = 0;
+var compress_pane_cursor: usize = 0;
+
+/// Incrementally LZ4-compress cold scrollback pages across panes during idle ticks.
+fn compressIdleScrollback(state: *State, now_ms: i64) void {
+    if (now_ms - last_compress_ms < COMPRESS_INTERVAL_MS) return;
+    last_compress_ms = now_ms;
+
+    var idx: usize = 0;
+    const target = compress_pane_cursor;
+    for (state.view.tab_views.items) |*tab| {
+        var it = tab.layout.splitIterator();
+        while (it.next()) |pane| {
+            if (idx == target) {
+                _ = pane.*.vt.compressIncremental();
+                compress_pane_cursor = target + 1;
+                return;
+            }
+            idx += 1;
+        }
+    }
+    for (state.view.float_views.items) |pane| {
+        if (idx == target) {
+            _ = pane.vt.compressIncremental();
+            compress_pane_cursor = target + 1;
+            return;
+        }
+        idx += 1;
+    }
+    compress_pane_cursor = 0;
+}
+
 fn finalizeCapabilities(state: *State, now_ms: i64) void {
     state.host_colors.expire(now_ms);
     if (!state.terminal_query_in_flight) {
-        if (state.terminal_caps_ready) pollHostColors(state, now_ms);
+        if (state.terminal_caps_ready) {
+            pollHostColors(state, now_ms);
+            compressIdleScrollback(state, now_ms);
+        }
         return;
     }
 

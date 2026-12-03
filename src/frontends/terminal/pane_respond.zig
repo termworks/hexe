@@ -95,6 +95,7 @@ fn modeValue(vt: *const core.VT, mode: u16, private: bool) ?bool {
         1000 => vt.terminal.modes.get(.mouse_event_normal),
         1002 => vt.terminal.modes.get(.mouse_event_button),
         1003 => vt.terminal.modes.get(.mouse_event_any),
+        1004 => vt.terminal.modes.get(.focus_event),
         1006 => vt.terminal.modes.get(.mouse_format_sgr),
         1049 => vt.terminal.modes.get(.alt_screen_save_cursor_clear_enter),
         2004 => vt.terminal.modes.get(.bracketed_paste),

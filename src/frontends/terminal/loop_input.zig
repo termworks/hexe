@@ -19,6 +19,7 @@ const loop_mouse = @import("loop_mouse.zig");
 
 const tab_switch = @import("tab_switch.zig");
 const startup_chooser = @import("startup_chooser.zig");
+const state_sync = @import("state_sync.zig");
 
 // Mouse helpers moved to loop_mouse.zig.
 
@@ -252,6 +253,13 @@ fn sendEncodedPasteToPane(state: *State, pane: *Pane, txt: []const u8) void {
     if (txt.len == 0) return;
 
     const opts = ghostty.input.PasteOptions.fromTerminal(&pane.vt.terminal);
+    if (!ghostty.input.isSafePasteWith(txt, opts)) {
+        if (std.mem.indexOf(u8, txt, "\x1b[201~") != null) {
+            log.warn("paste contained bracketed-paste terminator; sanitizing via encodePaste", .{});
+            state.notifications.show("Sanitized unsafe escape sequence in paste");
+            state.needs_render = true;
+        }
+    }
     const vecs = ghostty.input.encodePaste(txt, opts) catch |err| switch (err) {
         error.MutableRequired => {
             const copy = state.allocator.dupe(u8, txt) catch |alloc_err| {
@@ -1036,11 +1044,21 @@ fn handleParsedNonKeyEvent(state: *State, ev: vaxis.Event) bool {
         },
         .key_press => |k| return isModifierOnlyKey(k.codepoint),
         .key_release => |k| return isModifierOnlyKey(k.codepoint),
+        .focus_in => {
+            if (resolveFocusedPaneForInput(state)) |pane| {
+                state_sync.sendFocusEventToPane(state, pane, .gained);
+            }
+            return true;
+        },
+        .focus_out => {
+            if (resolveFocusedPaneForInput(state)) |pane| {
+                state_sync.sendFocusEventToPane(state, pane, .lost);
+            }
+            return true;
+        },
         .color_report,
         .cursor_position,
         .terminal_version,
-        .focus_in,
-        .focus_out,
         .cap_kitty_keyboard,
         .cap_kitty_graphics,
         .cap_rgb,

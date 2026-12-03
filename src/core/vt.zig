@@ -333,6 +333,12 @@ pub const VT = struct {
         return self.ns_table.currentSlot();
     }
 
+    /// Run one incremental LZ4 compression step on cold scrollback pages.
+    /// Returns true while more pages remain eligible for compression.
+    pub fn compressIncremental(self: *VT) bool {
+        return self.terminal.compress(.incremental) == .pending;
+    }
+
     /// Get current working directory (from OSC 7)
     pub fn getPwd(self: *VT) ?[]const u8 {
         if (self.terminal.pwd.items.len == 0) return null;

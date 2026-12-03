@@ -1,5 +1,6 @@
 const std = @import("std");
 const core = @import("core");
+const ghostty = core.vt.ghostty;
 
 pub const QUERY_TIMEOUT_MS: i64 = 1500;
 pub const REFRESH_COOLDOWN_MS: i64 = 50;
@@ -114,13 +115,17 @@ pub const HostColors = struct {
             // Never cached: hexe does not draw with the host's cursor colour.
             .cursor => return null,
         };
-        // Two hex digits per channel, written twice, which is the width terminals reply in.
-        return switch (key) {
-            .foreground => std.fmt.bufPrint(buf, "\x1b]10;rgb:{0x:0>2}{0x:0>2}/{1x:0>2}{1x:0>2}/{2x:0>2}{2x:0>2}\x1b\\", .{ rgb.r, rgb.g, rgb.b }),
-            .background => std.fmt.bufPrint(buf, "\x1b]11;rgb:{0x:0>2}{0x:0>2}/{1x:0>2}{1x:0>2}/{2x:0>2}{2x:0>2}\x1b\\", .{ rgb.r, rgb.g, rgb.b }),
-            .palette => |index| std.fmt.bufPrint(buf, "\x1b]4;{0d};rgb:{1x:0>2}{1x:0>2}/{2x:0>2}{2x:0>2}/{3x:0>2}{3x:0>2}\x1b\\", .{ index, rgb.r, rgb.g, rgb.b }),
+        const g_rgb: ghostty.color.RGB = .{ .r = rgb.r, .g = rgb.g, .b = rgb.b };
+        var writer: std.Io.Writer = .fixed(buf);
+        switch (key) {
+            .foreground => writer.writeAll("\x1b]10;") catch return null,
+            .background => writer.writeAll("\x1b]11;") catch return null,
+            .palette => |index| writer.print("\x1b]4;{d};", .{index}) catch return null,
             .cursor => unreachable,
-        } catch null;
+        }
+        g_rgb.encodeRgb16(&writer) catch return null;
+        writer.writeAll("\x1b\\") catch return null;
+        return writer.buffered();
     }
 
     /// The query for `key`, with no pending recorded: the caller owns the answer.

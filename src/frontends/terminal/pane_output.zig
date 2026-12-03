@@ -429,6 +429,10 @@ fn finishOsc(self: *Pane) void {
         consumeStatusOsc(self, self.osc_buf.items);
         return;
     }
+    if (code == 7501) {
+        consumeProgramStatusOsc(self, self.osc_buf.items);
+        return;
+    }
     if (isConsumedOscCode(code)) {
         consumeOsc(self, self.osc_buf.items);
         return;
@@ -512,6 +516,60 @@ fn consumeStatusOsc(self: *Pane, seq: []const u8) void {
         .have => writeResponse(self, "\x1b]1333;have;1\x1b\\", "OSC 1333 capability response write failed"),
         .changed => {
             self.status_changed = true;
+        },
+    }
+}
+
+/// OSC 7501 — Program Status Protocol (parsed via libghostty-vt).
+fn consumeProgramStatusOsc(self: *Pane, seq: []const u8) void {
+    const start: usize = if (std.mem.startsWith(u8, seq, "\x1b]")) 2 else if (seq.len > 0 and seq[0] == 0x9d) 1 else return;
+    var end = seq.len;
+    var term_byte: ?u8 = null;
+    if (end > start and seq[end - 1] == 0x07) {
+        end -= 1;
+        term_byte = 0x07;
+    } else if (end > start and seq[end - 1] == 0x9c) {
+        end -= 1;
+        term_byte = 0x1b;
+    } else if (end >= start + 2 and seq[end - 2] == 0x1b and seq[end - 1] == '\\') {
+        end -= 2;
+        term_byte = 0x1b;
+    } else return;
+
+    var parser = core.vt.ghostty.osc.Parser.init(self.allocator);
+    defer parser.deinit();
+    parser.nextSlice(seq[start..end]);
+    const cmd = parser.end(term_byte) orelse return;
+    const ps = switch (cmd.*) {
+        .program_status => |v| v,
+        else => return,
+    };
+
+    switch (ps) {
+        .query => |term| {
+            const reply = switch (term) {
+                .bel => "\x1b]7501;" ++ core.vt.ghostty.osc.program_status.query_reply ++ "\x07",
+                .st => "\x1b]7501;" ++ core.vt.ghostty.osc.program_status.query_reply ++ "\x1b\\",
+            };
+            writeResponse(self, reply, "OSC 7501 capability response write failed");
+        },
+        .report => |rep| {
+            const now_ms = core.compat.milliTimestamp();
+            if (rep.state == .clear) {
+                if (self.status_state.clear(now_ms)) self.status_changed = true;
+                return;
+            }
+            const next: core.pane_status.Status = switch (rep.state) {
+                .idle => .idle,
+                .working => .working,
+                .done => .done,
+                .blocked, .@"error" => .blocked,
+                .clear => unreachable,
+            };
+            const note = rep.readOption(.msg) orelse rep.readOption(.title);
+            if (self.status_state.set(next, note, self.focused, now_ms)) {
+                self.status_changed = true;
+            }
         },
     }
 }

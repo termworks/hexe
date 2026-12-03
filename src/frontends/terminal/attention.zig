@@ -88,8 +88,43 @@ fn floatPreferredTab(state: *State, pane: *Pane) ?usize {
     return null;
 }
 
+/// Forward pane status to the host terminal via OSC 7501 when supported.
+fn reportHostProgramStatus(state: *State, pane: *Pane) void {
+    if (!state.renderer.vx.caps.program_status) return;
+    const stdout = std.Io.File.stdout();
+    var writer_buf: [512]u8 = undefined;
+    var writer = stdout.writerStreaming(core.compat.io(), &writer_buf);
+
+    const record_id = pane.uuid[0..8];
+    const st = pane.status_state.status;
+    if (st == .idle) {
+        state.renderer.vx.clearProgramStatus(&writer.interface, record_id) catch |err| {
+            core.logging.logError("terminal", "OSC 7501 clearProgramStatus failed", err);
+        };
+        return;
+    }
+
+    var label_buf: [96]u8 = undefined;
+    const label = paneDisplayLabel(state, pane, &label_buf);
+    state.renderer.vx.reportProgramStatus(&writer.interface, .{
+        .state = switch (st) {
+            .idle => .idle,
+            .working => .working,
+            .done => .done,
+            .blocked => .blocked,
+        },
+        .id = record_id,
+        .app = "hexe",
+        .title = label,
+        .msg = pane.status_state.note(),
+    }) catch |err| {
+        core.logging.logError("terminal", "OSC 7501 reportProgramStatus failed", err);
+    };
+}
+
 /// Emit `pane_status_changed` to Lua handlers and control-socket subscribers.
 pub fn emitStatusChanged(state: *State, pane: *Pane) void {
+    reportHostProgramStatus(state, pane);
     const rt = state.config._lua_runtime orelse return;
     const is_float = state.paneIsFloating(pane);
     const focused = paneIsCurrentlyFocused(state, pane);
