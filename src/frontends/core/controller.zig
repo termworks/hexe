@@ -9,13 +9,14 @@ const pane_runtime = @import("pane_runtime.zig");
 const ses_events = @import("ses_events.zig");
 const view_model = @import("view_model.zig");
 const vt_events = @import("vt_events.zig");
+const vt_write_queue = @import("vt_write_queue.zig");
 
 const PaneRuntime = pane_runtime.PaneRuntime;
 const SessionView = view_model.SessionView;
 const wire = core.wire;
 const pod_protocol = core.pod_protocol;
 
-const INPUT_SEQ_PREFIX_LEN: usize = 16;
+const MAX_PENDING_VT_BYTES: usize = 8 * 1024 * 1024;
 
 /// Outbound VT frame sink. Defaults to writing directly to `runtime.currentVtFd()`
 /// with the pod's 16-byte `(epoch, seq)` prefix on `.input` frames; GUI hosts or
@@ -119,10 +120,9 @@ pub const SessionController = struct {
 
     tab_wrap: bool = true,
     zoomed_pane_uuid: ?[32]u8 = null,
-    input_epoch: u64 = 1,
-    input_seq: u64 = 0,
 
     vt_reader: vt_events.MuxVtReader = .{},
+    vt_write_queue: vt_write_queue.Queue = .{},
     vt_buf: ?[]u8 = null,
     transport_sink: TransportSink = .{},
 
@@ -137,7 +137,7 @@ pub const SessionController = struct {
             .panes = std.AutoHashMap([32]u8, *PaneRuntime).init(allocator),
             .pane_ids = std.AutoHashMap(u16, [32]u8).init(allocator),
             .popups = pop.PopupManager.init(allocator),
-            .input_epoch = if (epoch == 0) 1 else epoch,
+            .vt_write_queue = .{ .epoch = if (epoch == 0) 1 else epoch },
         };
     }
 
@@ -172,6 +172,7 @@ pub const SessionController = struct {
         self.panes.deinit();
         self.pane_ids.deinit();
         self.popups.deinit();
+        self.vt_write_queue.deinit(self.allocator);
         if (self.vt_buf) |buf| self.allocator.free(buf);
         self.vt_buf = null;
         if (self.view) |*view| view.deinit();
@@ -289,6 +290,121 @@ pub const SessionController = struct {
         const pr = try self.registerPane(created.uuid, created.pane_id, cols, rows);
         _ = try self.resizePane(created.uuid, cols, rows, cell_px_w, cell_px_h);
         return pr;
+    }
+
+    /// Split an existing pane on SES and register the new pane runtime.
+    pub fn splitPane(
+        self: *SessionController,
+        source_uuid: [32]u8,
+        dir: core.session_model.SessionSplitDir,
+        shell: ?[]const u8,
+        cwd: ?[]const u8,
+        cols: u16,
+        rows: u16,
+        cell_px_w: u16,
+        cell_px_h: u16,
+    ) !*PaneRuntime {
+        const view = if (self.view) |*v| v else return error.NoAttachedSnapshot;
+        const owner_tab: usize = if (view.findPane(source_uuid)) |pv|
+            (pv.parent_tab orelse view.active_tab)
+        else
+            view.active_tab;
+        if (owner_tab >= view.tabs.items.len) return error.InvalidTab;
+        const tab_uuid = view.tabs.items[owner_tab].uuid;
+
+        const created = try self.runtime.createPane(shell, cwd, null, null, null, null, source_uuid);
+        try self.runtime.sessionSplitPane(tab_uuid, source_uuid, created.uuid, owner_tab, created.uuid, dir);
+        _ = self.runtime.applyPendingSessionSnapshot();
+        _ = self.pollCtlEvents(8) catch 0;
+        _ = self.runtime.applyPendingSessionSnapshot();
+        self.refreshViewFromRuntime() catch |err| switch (err) {
+            error.NoAttachedSnapshot => {},
+            else => return err,
+        };
+        const pr = try self.registerPane(created.uuid, created.pane_id, cols, rows);
+        _ = try self.resizePane(created.uuid, cols, rows, cell_px_w, cell_px_h);
+        return pr;
+    }
+
+    /// Open a floating pane on SES and register its independent pane runtime.
+    pub fn openFloat(
+        self: *SessionController,
+        parent_tab: ?usize,
+        float_key: u8,
+        width_pct: u8,
+        height_pct: u8,
+        pos_x_pct: u8,
+        pos_y_pct: u8,
+        shell: ?[]const u8,
+        cwd: ?[]const u8,
+        cols: u16,
+        rows: u16,
+        cell_px_w: u16,
+        cell_px_h: u16,
+    ) !*PaneRuntime {
+        const active_tab: ?usize = if (self.view) |*v| v.active_tab else null;
+        const created = try self.runtime.createPane(shell, cwd, null, null, null, null, null);
+        const tab_vis: u64 = if (parent_tab) |pt|
+            (if (pt < 64) (@as(u64, 1) << @intCast(pt)) else 0)
+        else if (active_tab) |at|
+            (if (at < 64) (@as(u64, 1) << @intCast(at)) else 1)
+        else
+            1;
+        try self.runtime.sessionSyncFloat(
+            created.uuid,
+            active_tab,
+            parent_tab,
+            true,
+            tab_vis,
+            false,
+            false,
+            float_key,
+            width_pct,
+            height_pct,
+            pos_x_pct,
+            pos_y_pct,
+            1,
+            0,
+            true,
+            null,
+            0,
+        );
+        _ = self.runtime.applyPendingSessionSnapshot();
+        _ = self.pollCtlEvents(8) catch 0;
+        _ = self.runtime.applyPendingSessionSnapshot();
+        self.refreshViewFromRuntime() catch |err| switch (err) {
+            error.NoAttachedSnapshot => {},
+            else => return err,
+        };
+        const pr = try self.registerPane(created.uuid, created.pane_id, cols, rows);
+        _ = try self.resizePane(created.uuid, cols, rows, cell_px_w, cell_px_h);
+        return pr;
+    }
+
+    /// Rename a tab in the canonical SES session snapshot.
+    pub fn renameTab(self: *SessionController, tab_idx: usize, name: []const u8) !void {
+        const view = if (self.view) |*v| v else return error.NoAttachedSnapshot;
+        if (tab_idx >= view.tabs.items.len) return error.InvalidTab;
+        try self.runtime.sessionRenameTab(view.tabs.items[tab_idx].uuid, name);
+        _ = self.runtime.setTabName(tab_idx, name);
+        _ = self.runtime.applyPendingSessionSnapshot();
+        _ = self.pollCtlEvents(8) catch 0;
+        _ = self.runtime.applyPendingSessionSnapshot();
+        self.refreshViewFromRuntime() catch {};
+    }
+
+    /// Close a pane on SES and remove its local runtime.
+    pub fn closePane(self: *SessionController, uuid: [32]u8) !void {
+        if (self.view) |*v| {
+            if (v.findFloat(uuid) != null) {
+                self.runtime.sessionRemoveFloat(uuid) catch {};
+            }
+        }
+        try self.runtime.killPane(uuid);
+        self.removePane(uuid);
+        _ = self.pollCtlEvents(8) catch 0;
+        _ = self.runtime.applyPendingSessionSnapshot();
+        self.refreshViewFromRuntime() catch {};
     }
 
     /// Reattach to an existing detached session, adopt its panes, and trigger backlog replay.
@@ -732,22 +848,36 @@ pub const SessionController = struct {
         };
     }
 
+    pub fn flushVtWriteQueue(self: *SessionController) bool {
+        const fd = self.runtime.currentVtFd() orelse return false;
+        if (self.vt_write_queue.queuedBytes() == 0) return true;
+        self.vt_write_queue.flushToFd(fd) catch return false;
+        return true;
+    }
+
+    pub fn reconnectVtChannel(self: *SessionController) bool {
+        if (!self.runtime.reconnectVtOnly()) return false;
+        self.vt_reader.reset();
+        self.vt_write_queue.rebuildForReconnect(self.allocator);
+        _ = self.flushVtWriteQueue();
+        self.runtime.requestBacklogReplay() catch {};
+        return true;
+    }
+
     fn sendVtFrame(self: *SessionController, pane_id: u16, frame_type: u8, payload: []const u8) bool {
         if (self.transport_sink.send_vt_fn) |send_fn| {
             return send_fn(self.transport_sink.ctx, pane_id, frame_type, payload);
         }
         const fd = self.runtime.currentVtFd() orelse return false;
-        if (frame_type == @intFromEnum(pod_protocol.FrameType.input)) {
-            self.input_seq += 1;
-            var framed = self.allocator.alloc(u8, INPUT_SEQ_PREFIX_LEN + payload.len) catch return false;
-            defer self.allocator.free(framed);
-            std.mem.writeInt(u64, framed[0..8], self.input_epoch, .little);
-            std.mem.writeInt(u64, framed[8..16], self.input_seq, .little);
-            @memcpy(framed[INPUT_SEQ_PREFIX_LEN..], payload);
-            wire.writeMuxVt(fd, pane_id, frame_type, framed) catch return false;
-            return true;
-        }
-        wire.writeMuxVt(fd, pane_id, frame_type, payload) catch return false;
+        const ok = self.vt_write_queue.enqueueFrame(
+            self.allocator,
+            pane_id,
+            frame_type,
+            payload,
+            MAX_PENDING_VT_BYTES,
+        ) catch return false;
+        if (!ok) return false;
+        self.vt_write_queue.flushToFd(fd) catch return false;
         return true;
     }
 };

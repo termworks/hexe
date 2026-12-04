@@ -1,4 +1,5 @@
 pub const actions = @import("actions.zig");
+pub const api_server = @import("api_server.zig");
 pub const capabilities = @import("capabilities.zig");
 pub const controller = @import("controller.zig");
 pub const ctl_events = @import("ctl_events.zig");
@@ -9,9 +10,11 @@ pub const host_session = @import("host_session.zig");
 pub const pane_runtime = @import("pane_runtime.zig");
 pub const ses_events = @import("ses_events.zig");
 pub const vt_events = @import("vt_events.zig");
+pub const vt_write_queue = @import("vt_write_queue.zig");
 pub const view_model = @import("view_model.zig");
 
 pub const PaneRuntime = pane_runtime.PaneRuntime;
+pub const ControllerApiServer = api_server.ControllerApiServer;
 pub const SessionController = controller.SessionController;
 pub const TransportSink = controller.TransportSink;
 pub const ChromeSnapshot = controller.ChromeSnapshot;
@@ -99,9 +102,11 @@ pub const VtFrameReadResult = vt_events.VtFrameReadResult;
 pub const drainMuxVtFrames = vt_events.drainMuxVtFrames;
 pub const MuxVtReader = vt_events.MuxVtReader;
 pub const readMuxVtFrame = vt_events.readMuxVtFrame;
+pub const VtWriteQueue = vt_write_queue.Queue;
 
 test {
     _ = actions;
+    _ = api_server;
     _ = capabilities;
     _ = controller;
     _ = ctl_events;
@@ -112,5 +117,6 @@ test {
     _ = pane_runtime;
     _ = ses_events;
     _ = vt_events;
+    _ = vt_write_queue;
     _ = view_model;
 }

@@ -190,6 +190,12 @@ pub fn runServe(allocator: std.mem.Allocator, opts: ServeOptions) !void {
         _ = try ctrl.openPane("main", null, null, opts.cols, opts.rows, opts.cell_px_w, opts.cell_px_h);
     }
 
+    var api_srv_opt: ?frontend_core.ControllerApiServer = frontend_core.ControllerApiServer.init(
+        allocator,
+        ctrl.runtime.sessionName(),
+    ) catch null;
+    defer if (api_srv_opt) |*srv| srv.deinit();
+
     const ready_json = try GuiHost.chromeJsonAlloc(allocator, &ctrl);
     defer allocator.free(ready_json);
     try core.compat.stdoutWriteAll(ready_json);
@@ -197,7 +203,7 @@ pub fn runServe(allocator: std.mem.Allocator, opts: ServeOptions) !void {
     var line_buf: std.ArrayList(u8) = .empty;
     defer line_buf.deinit(allocator);
     while (true) {
-        const raw_line = readStdinLine(allocator, &line_buf) orelse break;
+        const raw_line = readStdinLineWhileServing(allocator, &line_buf, &ctrl, if (api_srv_opt) |*s| s else null) orelse break;
         const line = std.mem.trim(u8, raw_line, " \t\r\n");
         if (line.len == 0) continue;
 
@@ -243,6 +249,48 @@ pub fn runServe(allocator: std.mem.Allocator, opts: ServeOptions) !void {
                 &pr.uuid, pr.pane_id,
             });
             try core.compat.stdoutWriteAll(msg);
+            continue;
+        }
+        if (std.mem.eql(u8, cmd, "split")) {
+            const u_str = it.next() orelse "";
+            const uuid = parseUuid32(u_str) orelse {
+                try core.compat.stdoutWriteAll("{\"ok\":false,\"error\":\"bad_uuid\"}\n");
+                continue;
+            };
+            const dir_str = it.next() orelse "v";
+            const dir: core.session_model.SessionSplitDir = if (std.mem.eql(u8, dir_str, "h")) .horizontal else .vertical;
+            const cols = if (it.next()) |s| (std.fmt.parseInt(u16, s, 10) catch opts.cols) else opts.cols;
+            const rows = if (it.next()) |s| (std.fmt.parseInt(u16, s, 10) catch opts.rows) else opts.rows;
+            const pr = try ctrl.splitPane(uuid, dir, null, null, cols, rows, opts.cell_px_w, opts.cell_px_h);
+            var buf: [128]u8 = undefined;
+            const msg = try std.fmt.bufPrint(&buf, "{{\"ok\":true,\"uuid\":\"{s}\",\"pane_id\":{d}}}\n", .{
+                &pr.uuid, pr.pane_id,
+            });
+            try core.compat.stdoutWriteAll(msg);
+            continue;
+        }
+        if (std.mem.eql(u8, cmd, "float")) {
+            const cols = if (it.next()) |s| (std.fmt.parseInt(u16, s, 10) catch 70) else 70;
+            const rows = if (it.next()) |s| (std.fmt.parseInt(u16, s, 10) catch 20) else 20;
+            const wpct = if (it.next()) |s| (std.fmt.parseInt(u8, s, 10) catch 70) else 70;
+            const hpct = if (it.next()) |s| (std.fmt.parseInt(u8, s, 10) catch 60) else 60;
+            const pr = try ctrl.openFloat(null, 0, wpct, hpct, 50, 50, null, null, cols, rows, opts.cell_px_w, opts.cell_px_h);
+            var buf: [128]u8 = undefined;
+            const msg = try std.fmt.bufPrint(&buf, "{{\"ok\":true,\"uuid\":\"{s}\",\"pane_id\":{d}}}\n", .{
+                &pr.uuid, pr.pane_id,
+            });
+            try core.compat.stdoutWriteAll(msg);
+            continue;
+        }
+        if (std.mem.eql(u8, cmd, "rename")) {
+            const idx_str = it.next() orelse "0";
+            const idx = std.fmt.parseInt(usize, idx_str, 10) catch 0;
+            const new_name = std.mem.trimStart(u8, it.rest(), " ");
+            ctrl.renameTab(idx, new_name) catch {
+                try core.compat.stdoutWriteAll("{\"ok\":false,\"error\":\"rename_failed\"}\n");
+                continue;
+            };
+            try core.compat.stdoutWriteAll("{\"ok\":true}\n");
             continue;
         }
         if (std.mem.eql(u8, cmd, "resize")) {
@@ -320,17 +368,48 @@ pub fn runServe(allocator: std.mem.Allocator, opts: ServeOptions) !void {
     }
 }
 
-fn readStdinLine(allocator: std.mem.Allocator, buf: *std.ArrayList(u8)) ?[]const u8 {
+fn readStdinLineWhileServing(
+    allocator: std.mem.Allocator,
+    buf: *std.ArrayList(u8),
+    ctrl: *SessionController,
+    api_srv: ?*frontend_core.ControllerApiServer,
+) ?[]const u8 {
+    const posix = std.posix;
     buf.clearRetainingCapacity();
     var ch: [1]u8 = undefined;
     while (true) {
-        const n = std.posix.read(std.posix.STDIN_FILENO, &ch) catch return null;
-        if (n == 0) {
-            return if (buf.items.len > 0) buf.items else null;
+        var pfds: [16]posix.pollfd = undefined;
+        var nfds: usize = 0;
+        pfds[nfds] = .{ .fd = posix.STDIN_FILENO, .events = posix.POLL.IN, .revents = 0 };
+        nfds += 1;
+        if (ctrl.runtime.getCtlFd()) |fd| {
+            pfds[nfds] = .{ .fd = fd, .events = posix.POLL.IN, .revents = 0 };
+            nfds += 1;
         }
-        if (ch[0] == '\n') return buf.items;
-        buf.append(allocator, ch[0]) catch return null;
-        if (buf.items.len >= 64 * 1024) return buf.items;
+        if (ctrl.runtime.currentVtFd()) |fd| {
+            pfds[nfds] = .{ .fd = fd, .events = posix.POLL.IN, .revents = 0 };
+            nfds += 1;
+        }
+        if (api_srv) |srv| {
+            nfds += srv.collectPollFds(pfds[nfds..]);
+        }
+
+        _ = posix.poll(pfds[0..nfds], 100) catch 0;
+
+        _ = ctrl.pollCtlEvents(32) catch 0;
+        _ = ctrl.pollVtFrames(128) catch 0;
+        _ = ctrl.flushVtWriteQueue();
+        if (api_srv) |srv| srv.tick(ctrl);
+
+        if ((pfds[0].revents & (posix.POLL.IN | posix.POLL.HUP | posix.POLL.ERR)) != 0) {
+            const n = posix.read(posix.STDIN_FILENO, &ch) catch return null;
+            if (n == 0) {
+                return if (buf.items.len > 0) buf.items else null;
+            }
+            if (ch[0] == '\n') return buf.items;
+            buf.append(allocator, ch[0]) catch return null;
+            if (buf.items.len >= 64 * 1024) return buf.items;
+        }
     }
 }
 
