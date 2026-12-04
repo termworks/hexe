@@ -22,6 +22,7 @@ const ipc = core.ipc;
 const terminal = @import("terminal");
 const web_frontend = @import("web");
 const syslink_frontend = @import("syslink");
+const gui_frontend = @import("gui");
 const ses = @import("ses");
 const pod = @import("pod");
 const shell_hooks = @import("shp");
@@ -530,6 +531,9 @@ pub fn main(init: std.process.Init) !void {
     var syslink_cmd = app.createCommand("syslink", "Syslink remote frontend adapter");
     syslink_cmd.setProperty(.help_on_empty_args);
 
+    var gui_cmd = app.createCommand("gui", "Native GUI SessionController host (zero vaxis dependency)");
+    gui_cmd.setProperty(.help_on_empty_args);
+
     var shp_cmd = app.createCommand("shell", "Shell prompt renderer");
     shp_cmd.setProperty(.help_on_empty_args);
 
@@ -996,6 +1000,15 @@ pub fn main(init: std.process.Init) !void {
     try syslink_serve.addArg(Arg.booleanOption("no-autostart-ses", null, "Do not start SES automatically"));
     try syslink_cmd.addSubcommands(&[_]yazap.Command{ syslink_inspect, syslink_probe, syslink_serve });
 
+    var gui_serve = app.createCommand("serve", "Attach SessionController to live SES and serve JSON RenderState host loop");
+    try gui_serve.addArg(Arg.singleValueOption("name", 'n', "Session name for new GUI session"));
+    try gui_serve.addArg(Arg.singleValueOption("attach", 'a', "Existing session name or UUID prefix to reattach"));
+    try gui_serve.addArg(Arg.singleValueOption("ses-socket", null, "Path to SES socket"));
+    try gui_serve.addArg(Arg.booleanOption("no-autostart-ses", null, "Do not start SES automatically"));
+    try addProfileArgs(&gui_serve);
+    try addRemoteCliArgs(&gui_serve);
+    try gui_cmd.addSubcommands(&[_]yazap.Command{gui_serve});
+
     // Shell integration: the hooks that report shell state to the mux. The
     // prompt itself is painted by an external program, not by hexe.
     var shp_init = app.createCommand("init", "Print shell integration hooks");
@@ -1142,7 +1155,7 @@ pub fn main(init: std.process.Init) !void {
 
     try palette_cmd.addSubcommands(&[_]yazap.Command{ palette_list, palette_get, palette_set, palette_use, palette_end, palette_drop, palette_reset });
 
-    try root.addSubcommands(&[_]yazap.Command{ top_attach, top_detach, top_new, top_list, top_kill, ses_cmd, layout_cmd, pod_cmd, terminal_cmd, web_cmd, syslink_cmd, shp_cmd, pop_cmd, record_cmd, config_cmd, allow_cmd, profile_cmd, palette_cmd, api_cmd, plugin_cmd, lua_api_cmd, version_cmd });
+    try root.addSubcommands(&[_]yazap.Command{ top_attach, top_detach, top_new, top_list, top_kill, ses_cmd, layout_cmd, pod_cmd, terminal_cmd, web_cmd, syslink_cmd, gui_cmd, shp_cmd, pop_cmd, record_cmd, config_cmd, allow_cmd, profile_cmd, palette_cmd, api_cmd, plugin_cmd, lua_api_cmd, version_cmd });
     ensureArgDescriptions(root);
 
     const raw_args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -2042,6 +2055,27 @@ pub fn main(init: std.process.Init) !void {
                 m.getSingleValue("ses-socket") orelse "",
                 m.containsArg("no-autostart-ses"),
             );
+            return;
+        }
+    } else if (matches.subcommandMatches("gui")) |gui_matches| {
+        if (gui_matches.subcommandMatches("serve")) |m| {
+            const instance = profileArg(m);
+            if (instance.len > 0) setInstanceFromCli(instance);
+            const connect_opts = buildTerminalConnectOptions(
+                m.getSingleValue("ses-socket") orelse "",
+                m.containsArg("no-autostart-ses"),
+                .{
+                    .remote = m.getSingleValue("remote") orelse root_remote_args.remote,
+                    .user = m.getSingleValue("remote-user") orelse root_remote_args.user,
+                    .identity = m.getSingleValue("identity") orelse root_remote_args.identity,
+                    .trust = m.getSingleValue("trust") orelse root_remote_args.trust,
+                },
+            );
+            try gui_frontend.runServe(allocator, .{
+                .session_name = m.getSingleValue("name") orelse "gui",
+                .attach_target = m.getSingleValue("attach") orelse "",
+                .connect_options = connect_opts,
+            });
             return;
         }
     } else if (matches.subcommandMatches("shell")) |shp_matches| {

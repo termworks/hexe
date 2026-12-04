@@ -3,6 +3,7 @@ const core = @import("core");
 const pop = @import("pop");
 
 const actions = @import("actions.zig");
+const ctl_events = @import("ctl_events.zig");
 const events = @import("events.zig");
 const pane_runtime = @import("pane_runtime.zig");
 const ses_events = @import("ses_events.zig");
@@ -188,7 +189,10 @@ pub const SessionController = struct {
 
     pub fn attach(self: *SessionController) !core.FrontendRuntime.StartupAttachResult {
         const result = try self.runtime.attachFrontend();
-        try self.refreshViewFromRuntime();
+        self.refreshViewFromRuntime() catch |err| switch (err) {
+            error.NoAttachedSnapshot => {},
+            else => return err,
+        };
         return result;
     }
 
@@ -216,7 +220,7 @@ pub const SessionController = struct {
             if (self.panes.get(pv.uuid) == null) {
                 const pr = try self.allocator.create(PaneRuntime);
                 errdefer self.allocator.destroy(pr);
-                pr.* = try PaneRuntime.init(self.allocator, pv.uuid, 0, 80, 24);
+                try pr.initInPlace(self.allocator, pv.uuid, 0, 80, 24);
                 try self.panes.put(pv.uuid, pr);
             }
         }
@@ -252,11 +256,62 @@ pub const SessionController = struct {
         }
         const pr = try self.allocator.create(PaneRuntime);
         errdefer self.allocator.destroy(pr);
-        pr.* = try PaneRuntime.init(self.allocator, uuid, pane_id, cols, rows);
+        try pr.initInPlace(self.allocator, uuid, pane_id, cols, rows);
         errdefer pr.deinit();
         try self.panes.put(uuid, pr);
         if (pane_id != 0) try self.pane_ids.put(pane_id, uuid);
         return pr;
+    }
+
+    /// Create a live pod pane on SES, bind a new tab for it, and send its initial size.
+    pub fn openPane(
+        self: *SessionController,
+        tab_name: []const u8,
+        shell: ?[]const u8,
+        cwd: ?[]const u8,
+        cols: u16,
+        rows: u16,
+        cell_px_w: u16,
+        cell_px_h: u16,
+    ) !*PaneRuntime {
+        const created = try self.runtime.createPane(shell, cwd, null, null, null, null, null);
+        const tab_idx: usize = if (self.view) |*v| v.tabs.items.len else 0;
+        const tab_uuid = core.ipc.generateUuid();
+        const name = if (tab_name.len > 0) tab_name else "main";
+        try self.runtime.sessionAddTab(tab_uuid, created.uuid, tab_idx, name);
+        _ = self.runtime.applyPendingSessionSnapshot();
+        _ = self.pollCtlEvents(8) catch 0;
+        _ = self.runtime.applyPendingSessionSnapshot();
+        self.refreshViewFromRuntime() catch |err| switch (err) {
+            error.NoAttachedSnapshot => {},
+            else => return err,
+        };
+        const pr = try self.registerPane(created.uuid, created.pane_id, cols, rows);
+        _ = try self.resizePane(created.uuid, cols, rows, cell_px_w, cell_px_h);
+        return pr;
+    }
+
+    /// Reattach to an existing detached session, adopt its panes, and trigger backlog replay.
+    pub fn reattachSession(self: *SessionController, target: []const u8) !bool {
+        self.runtime.beginReattach();
+        defer self.runtime.endReattach();
+
+        var reattach = (try self.runtime.reattachSessionProjection(target)) orelse return false;
+        defer reattach.deinit();
+
+        if (try self.runtime.completeReattach()) |nc| {
+            var owned_nc = nc;
+            owned_nc.deinit(self.allocator);
+        }
+        try self.refreshViewFromRuntime();
+
+        for (reattach.pane_uuids) |uuid| {
+            const adopted = self.runtime.adoptPane(uuid) catch continue;
+            const pr = try self.registerPane(adopted.uuid, adopted.pane_id, 80, 24);
+            pr.beginBacklogReplay();
+        }
+        try self.runtime.requestBacklogReplay();
+        return true;
     }
 
     pub fn removePane(self: *SessionController, uuid: [32]u8) void {
@@ -340,9 +395,119 @@ pub const SessionController = struct {
         }
     }
 
+    /// Drain available non-blocking SES control-channel events and update local state.
+    pub fn pollCtlEvents(self: *SessionController, max_frames: usize) !usize {
+        const posix = std.posix;
+        const fd = self.runtime.getCtlFd() orelse return 0;
+        var count: usize = 0;
+        while (count < max_frames) : (count += 1) {
+            var pfd = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
+            const ready = posix.poll(&pfd, 0) catch 0;
+            if (ready == 0 or (pfd[0].revents & posix.POLL.IN) == 0) break;
+
+            const ev = switch (try ctl_events.readCtlFrameHeader(fd)) {
+                .would_block => break,
+                .frame => |f| f,
+            };
+            const payload = if (ev.payload_len > 0 and ev.payload_len <= wire.MAX_PAYLOAD_LEN) blk: {
+                const buf = try self.allocator.alloc(u8, ev.payload_len);
+                errdefer self.allocator.free(buf);
+                wire.readExact(fd, buf) catch {
+                    self.allocator.free(buf);
+                    return count;
+                };
+                break :blk buf;
+            } else &[_]u8{};
+            defer if (payload.len > 0) self.allocator.free(payload);
+
+            switch (ev.kind) {
+                .pane_exited => {
+                    if (payload.len >= @sizeOf(wire.PaneUuid)) {
+                        const pu = std.mem.bytesToValue(wire.PaneUuid, payload[0..@sizeOf(wire.PaneUuid)]);
+                        if (self.panes.get(pu.uuid)) |pr| {
+                            pr.alive = false;
+                            pr.dirty = true;
+                        }
+                    }
+                },
+                .session_stolen => self.runtime.markSessionStolen(),
+                .session_detached => self.runtime.requestExplicitDetachStop(),
+                .session_state => {
+                    if (payload.len > 0) {
+                        if (self.runtime.applySessionStateJson(payload)) {
+                            self.refreshViewFromRuntime() catch {};
+                        }
+                    }
+                },
+                .notify => {
+                    if (payload.len >= @sizeOf(wire.Notify)) {
+                        const n = std.mem.bytesToValue(wire.Notify, payload[0..@sizeOf(wire.Notify)]);
+                        const start = @sizeOf(wire.Notify);
+                        if (start + n.msg_len <= payload.len) {
+                            self.popups.notify(payload[start .. start + n.msg_len]);
+                        }
+                    }
+                },
+                .cwd_changed => {
+                    if (payload.len >= @sizeOf(wire.PaneCwd)) {
+                        const pc = std.mem.bytesToValue(wire.PaneCwd, payload[0..@sizeOf(wire.PaneCwd)]);
+                        const start = @sizeOf(wire.PaneCwd);
+                        if (start + pc.cwd_len <= payload.len) {
+                            if (self.panes.get(pc.uuid)) |pr| {
+                                const duped = self.allocator.dupe(u8, payload[start .. start + pc.cwd_len]) catch null;
+                                if (duped) |d| {
+                                    if (pr.cwd) |old| self.allocator.free(old);
+                                    pr.cwd = d;
+                                    pr.dirty = true;
+                                }
+                            }
+                        }
+                    }
+                },
+                else => {},
+            }
+        }
+        return count;
+    }
+
+    pub const IoPollResult = struct {
+        vt_frames: usize = 0,
+        ctl_frames: usize = 0,
+    };
+
+    /// Poll both CTL and VT descriptors up to `timeout_ms` and drain ready frames.
+    pub fn pollIo(self: *SessionController, timeout_ms: i32) !IoPollResult {
+        const posix = std.posix;
+        var pfds: [2]posix.pollfd = undefined;
+        var nfds: usize = 0;
+        const ctl_fd = self.runtime.getCtlFd();
+        const vt_fd = self.runtime.currentVtFd();
+        if (ctl_fd) |fd| {
+            pfds[nfds] = .{ .fd = fd, .events = posix.POLL.IN, .revents = 0 };
+            nfds += 1;
+        }
+        if (vt_fd) |fd| {
+            pfds[nfds] = .{ .fd = fd, .events = posix.POLL.IN, .revents = 0 };
+            nfds += 1;
+        }
+        if (nfds == 0) return .{};
+        _ = posix.poll(pfds[0..nfds], timeout_ms) catch 0;
+        var res: IoPollResult = .{};
+        res.ctl_frames = self.pollCtlEvents(64) catch 0;
+        res.vt_frames = self.pollVtFrames(256) catch 0;
+        return res;
+    }
+
     /// Drain available non-blocking VT frames from `runtime.currentVtFd()`.
     pub fn pollVtFrames(self: *SessionController, max_frames: usize) !usize {
+        const posix = std.posix;
         const fd = self.runtime.currentVtFd() orelse return 0;
+        if (core.compat.fcntl(fd, posix.F.GETFL, 0)) |fl| {
+            const nb: usize = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
+            if ((fl & nb) == 0) {
+                _ = core.compat.fcntl(fd, posix.F.SETFL, fl | nb) catch {};
+            }
+        } else |_| {}
         const buf = self.vt_buf orelse blk: {
             const b = try self.allocator.alloc(u8, 65536);
             self.vt_buf = b;

@@ -204,6 +204,17 @@ pub fn build(b: *std.Build) void {
     syslink_module.addImport("core", core_module);
     syslink_module.addImport("frontend_core", frontend_core_module);
 
+    const gui_module = b.createModule(.{
+        .root_source_file = b.path("src/frontends/gui/mod.zig"),
+        .target = target,
+        .optimize = cold,
+    });
+    gui_module.addImport("core", core_module);
+    gui_module.addImport("frontend_core", frontend_core_module);
+    if (ghostty_vt_mod) |vt| {
+        gui_module.addImport("ghostty-vt", vt);
+    }
+
     // Create session module for unified CLI
     const ses_module = b.createModule(.{
         .root_source_file = b.path("src/modules/session/main.zig"),
@@ -255,6 +266,7 @@ pub fn build(b: *std.Build) void {
     cli_root.addImport("terminal", terminal_module);
     cli_root.addImport("web", web_module);
     cli_root.addImport("syslink", syslink_module);
+    cli_root.addImport("gui", gui_module);
     cli_root.addImport("ses", ses_module);
     cli_root.addImport("pod", pod_module);
     cli_root.addImport("shp", shp_module);
@@ -732,6 +744,21 @@ pub fn build(b: *std.Build) void {
     });
     const run_syslink_host_tests = b.addRunArtifact(syslink_host_tests);
 
+    const gui_host_test_module = b.createModule(.{
+        .root_source_file = b.path("src/frontends/gui/mod.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    gui_host_test_module.addImport("core", core_module);
+    gui_host_test_module.addImport("frontend_core", frontend_core_module);
+    if (ghostty_vt_mod) |vt| {
+        gui_host_test_module.addImport("ghostty-vt", vt);
+    }
+    const gui_host_tests = b.addTest(.{
+        .root_module = gui_host_test_module,
+    });
+    const run_gui_host_tests = b.addRunArtifact(gui_host_tests);
+
     // Core library tests (Lua config parsing, api_bridge, session_config,
     // wire, config_v2, etc.). Reuse `core_module` — it already carries every
     // dependency import — as the test root; the refAllDeclsRecursive shim in
@@ -818,6 +845,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_pop_tests.step);
     test_step.dependOn(&run_web_host_tests.step);
     test_step.dependOn(&run_syslink_host_tests.step);
+    test_step.dependOn(&run_gui_host_tests.step);
 }
 
 fn manifestVersion(b: *std.Build) []const u8 {

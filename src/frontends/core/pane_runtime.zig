@@ -40,16 +40,17 @@ pub const PaneRuntime = struct {
     const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
     const MAX_OSC_BYTES: usize = 4096;
 
-    pub fn init(
+    pub fn initInPlace(
+        self: *PaneRuntime,
         allocator: std.mem.Allocator,
         uuid: [32]u8,
         pane_id: u16,
         cols: u16,
         rows: u16,
-    ) !PaneRuntime {
+    ) !void {
         const w = @max(cols, 1);
         const h = @max(rows, 1);
-        var self: PaneRuntime = .{
+        self.* = .{
             .allocator = allocator,
             .uuid = uuid,
             .pane_id = pane_id,
@@ -57,8 +58,7 @@ pub const PaneRuntime = struct {
             .rows = h,
         };
         try self.vt.init(allocator, w, h);
-        self.vt.enableSemanticTracking();
-        return self;
+        self.vt.enableStreamEffects();
     }
 
     pub fn deinit(self: *PaneRuntime) void {
@@ -142,7 +142,7 @@ pub const PaneRuntime = struct {
         }
         if (self.snapshot_overflowed or self.snapshot_buf.items.len == 0) return false;
         self.vt.restoreSnapshot(self.snapshot_buf.items) catch return false;
-        self.vt.enableSemanticTracking();
+        self.vt.enableStreamEffects();
         if (self.vt.width != self.cols or self.vt.height != self.rows) {
             self.vt.resize(self.cols, self.rows) catch {};
         }
@@ -304,7 +304,6 @@ pub const PaneRuntime = struct {
 
         if (std.mem.startsWith(u8, payload, "7;")) {
             self.captureOsc7Cwd(payload["7;".len..]);
-            return;
         }
 
         // Forward standard OSC sequences (including OSC 133, 0, 2, 7, 8) to Ghostty VT.
@@ -333,7 +332,8 @@ pub const PaneRuntime = struct {
 test "PaneRuntime tracks independent resize, OSC 133/1333/7, and RenderState" {
     const alloc = std.testing.allocator;
     const uuid = "11111111111111111111111111111111".*;
-    var pane = try PaneRuntime.init(alloc, uuid, 7, 40, 10);
+    var pane: PaneRuntime = undefined;
+    try pane.initInPlace(alloc, uuid, 7, 40, 10);
     defer pane.deinit();
 
     const resize_frame = try pane.resize(64, 18, 9, 18);
@@ -349,6 +349,7 @@ test "PaneRuntime tracks independent resize, OSC 133/1333/7, and RenderState" {
     try std.testing.expect(pane.takeStatusChanged());
     try std.testing.expectEqual(core.pane_status.Status.working, pane.status_state.status);
     try std.testing.expectEqualStrings("/tmp/work", pane.cwd.?);
+    try std.testing.expectEqualStrings("/tmp/work", pane.vt.getPwd().?);
     try std.testing.expectEqual(@as(?i32, 0), pane.meta().last_exit_code);
 
     const rs = try pane.updateRenderState();
