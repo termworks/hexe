@@ -39,6 +39,7 @@ const api_cmd_impl = commands.api;
 const config_validate = commands.config_validate;
 const ses_export = commands.ses_export;
 const ses_pipe = commands.ses_pipe;
+const ses_serve_http = commands.ses_serve_http;
 const ses_stats = commands.ses_stats;
 
 const App = yazap.App;
@@ -629,6 +630,14 @@ pub fn main(init: std.process.Init) !void {
     try ses_pipe_cmd.addArg(Arg.singleValueOption("ses-socket", null, "Path to SES socket"));
     try addProfileArgs(&ses_pipe_cmd);
 
+    var ses_serve_http_cmd = app.createCommand("serve-http", "Serve live HTML/SSE/JSON viewer over SES (survives detach)");
+    try ses_serve_http_cmd.addArg(Arg.singleValueOption("bind", 'b', "Bind address (default: 127.0.0.1:43983)"));
+    try ses_serve_http_cmd.addArg(Arg.singleValueOption("session", 'S', "Serve only panes belonging to this session name or UUID prefix"));
+    try ses_serve_http_cmd.addArg(Arg.booleanOption("read-only", null, "Disable input POST endpoints (returns 403)"));
+    try ses_serve_http_cmd.addArg(Arg.booleanOption("no-auth", null, "Disable bearer/query token authentication"));
+    try addProfileArgs(&ses_serve_http_cmd);
+    try addRemoteCliArgs(&ses_serve_http_cmd);
+
     try ses_cmd.addSubcommands(&[_]yazap.Command{
         ses_daemon,
         ses_status_cmd,
@@ -639,6 +648,7 @@ pub fn main(init: std.process.Init) !void {
         ses_export_cmd,
         ses_stats_cmd,
         ses_pipe_cmd,
+        ses_serve_http_cmd,
     });
 
     var layout_list = app.createCommand("list", "List saved session layouts");
@@ -1450,6 +1460,18 @@ pub fn main(init: std.process.Init) !void {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
             try ses_pipe.run(allocator, m.getSingleValue("ses-socket") orelse "");
+            return;
+        }
+        if (ses_matches.subcommandMatches("serve-http")) |m| {
+            const instance = profileArg(m);
+            if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
+            try ses_serve_http.run(allocator, .{
+                .bind = m.getSingleValue("bind") orelse "",
+                .session_filter = m.getSingleValue("session") orelse "",
+                .read_only = m.containsArg("read-only"),
+                .no_auth = m.containsArg("no-auth"),
+            });
             return;
         }
     } else if (matches.subcommandMatches("allow")) |m| {

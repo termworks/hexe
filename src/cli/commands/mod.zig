@@ -35,6 +35,7 @@ pub const ses_export = @import("ses_export.zig");
 pub const ses_freeze = @import("ses_freeze.zig");
 pub const ses_open = @import("ses_open.zig");
 pub const ses_pipe = @import("ses_pipe.zig");
+pub const ses_serve_http = @import("ses_serve_http.zig");
 pub const ses_stats = @import("ses_stats.zig");
 pub const shared = @import("shared.zig");
 pub const tty = @import("tty.zig");
