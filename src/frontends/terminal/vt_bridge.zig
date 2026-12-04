@@ -495,7 +495,7 @@ fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.Io.File, arena: s
 
     for (stale.items) |ghost_id| {
         if (vt.kitty_image_cache.get(ghost_id)) |cached| {
-            vx.freeImage(&writer.interface, cached.vaxis_id);
+            vx.freeImage(&writer.interface, cached.host_id);
         }
         _ = vt.kitty_image_cache.remove(ghost_id);
     }
@@ -509,7 +509,7 @@ fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.Io.File, arena: s
 
         if (vt.kitty_image_cache.get(ghost_id)) |cached| {
             if (cached.generation == img.generation) continue;
-            vx.freeImage(&writer.interface, cached.vaxis_id);
+            vx.freeImage(&writer.interface, cached.host_id);
             _ = vt.kitty_image_cache.remove(ghost_id);
         }
 
@@ -523,12 +523,20 @@ fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.Io.File, arena: s
             continue;
         };
         vt.kitty_image_cache.put(ghost_id, .{
-            .vaxis_id = vimg.id,
+            .host_id = vimg.id,
             .generation = img.generation,
         }) catch |err| {
             core.logging.logError("terminal", "failed to cache Kitty image metadata", err);
         };
     }
+}
+
+pub fn freeCachedKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, tty: anytype) void {
+    var it = vt.kitty_image_cache.iterator();
+    while (it.next()) |entry| {
+        vx.freeImage(tty, entry.value_ptr.host_id);
+    }
+    vt.kitty_image_cache.clearRetainingCapacity();
 }
 
 /// Draw all Kitty placements (pin, virtual, and relative) from RenderState.
@@ -601,7 +609,7 @@ fn drawKittyPlacements(
         const vis = visibleFor(win, col, row, size_cols, size_rows, occluders) orelse continue;
         const clip = clipSource(vis.full, vis.part, src_x, src_y, src_w, src_h);
         writeImageCellPreserve(win, vis.col, vis.row, .{
-            .img_id = cached.vaxis_id,
+            .img_id = cached.host_id,
             .options = .{
                 .pixel_offset = .{
                     .x = if (hidden_left == 0) @intCast(@min(placement.offset_x, std.math.maxInt(u16))) else 0,

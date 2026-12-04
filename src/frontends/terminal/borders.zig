@@ -2,6 +2,7 @@ const std = @import("std");
 const core = @import("core");
 const vaxis = @import("vaxis");
 const Renderer = @import("render_core.zig").Renderer;
+const vaxis_style = @import("vaxis_style.zig");
 const Color = core.style.Color;
 const statusbar = @import("statusbar.zig");
 const text_width = @import("text_width.zig");
@@ -65,8 +66,8 @@ fn putChar(renderer: *Renderer, x: u16, y: u16, cp: u21, fg: ?Color, bg: ?Color,
     const cp_bytes = encodeCodepointUtf8(cp, &cp_buf);
 
     var style: vaxis.Style = .{ .bold = bold };
-    if (fg) |c| style.fg = c.toVaxis();
-    if (bg) |c| style.bg = c.toVaxis();
+    if (fg) |c| style.fg = vaxis_style.colorToVaxis(c);
+    if (bg) |c| style.bg = vaxis_style.colorToVaxis(c);
 
     renderer.setVaxisCell(x, y, .{
         .char = .{ .grapheme = cp_bytes, .width = 1 },

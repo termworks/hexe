@@ -16,6 +16,7 @@
 //! "capturing" cannot be confused with a frozen screen.
 
 const std = @import("std");
+const vaxis_style = @import("vaxis_style.zig");
 const core = @import("core");
 
 const State = @import("state.zig").State;
@@ -118,7 +119,7 @@ pub fn draw(state: *State, renderer: *Renderer, pane: *const Pane) void {
         renderer.setVaxisCell(x0 + col, y, .{
             .char = .{ .grapheme = buf[0..n], .width = 1 },
             .style = .{
-                .fg = (core.style.Color{ .palette = 1 }).toVaxis(),
+                .fg = vaxis_style.colorToVaxis(.{ .palette = 1 }),
                 .bold = true,
             },
         });

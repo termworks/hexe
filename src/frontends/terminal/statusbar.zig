@@ -18,6 +18,7 @@ const State = @import("state.zig").State;
 const Renderer = @import("render_core.zig").Renderer;
 const lua_events = @import("lua_events.zig");
 const Color = core.style.Color;
+const vaxis_style = @import("vaxis_style.zig");
 const Style = core.style.Style;
 const regions = core.regions;
 const layout = @import("statusbar_layout.zig");
@@ -644,14 +645,7 @@ pub fn measureText(text: []const u8) u16 {
 }
 
 fn styleToVaxis(style: Style) vaxis.Style {
-    return .{
-        .fg = style.fg.toVaxis(),
-        .bg = style.bg.toVaxis(),
-        .bold = style.bold,
-        .italic = style.italic,
-        .dim = style.dim,
-        .ul_style = if (style.underline) .single else .off,
-    };
+    return vaxis_style.styleToVaxis(style);
 }
 
 pub fn drawStyledText(renderer: *Renderer, start_x: u16, y: u16, text: []const u8, style: Style) u16 {

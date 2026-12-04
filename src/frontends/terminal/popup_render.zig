@@ -1,5 +1,6 @@
 const std = @import("std");
 const pop = @import("pop");
+const vaxis_style = @import("vaxis_style.zig");
 const core = @import("core");
 const vaxis = @import("vaxis");
 const Renderer = @import("render_core.zig").Renderer;
@@ -27,7 +28,7 @@ fn putChar(renderer: *Renderer, x: u16, y: u16, cp: u21, fg: Color, bg: Color, b
         break :blk buf[0..n];
     };
 
-    const style: vaxis.Style = .{ .bold = bold, .dim = dim, .fg = fg.toVaxis(), .bg = bg.toVaxis() };
+    const style: vaxis.Style = .{ .bold = bold, .dim = dim, .fg = vaxis_style.colorToVaxis(fg), .bg = vaxis_style.colorToVaxis(bg) };
     renderer.setVaxisCell(x, y, .{
         .char = .{ .grapheme = grapheme, .width = 1 },
         .style = style,
@@ -38,7 +39,7 @@ fn drawText(renderer: *Renderer, start_x: u16, y: u16, max_x: u16, text: []const
     if (start_x >= max_x or text.len == 0) return start_x;
     const avail = max_x - start_x;
     const clipped = text_width.clipTextToWidth(text, avail);
-    const style: vaxis.Style = .{ .bold = bold, .dim = dim, .fg = fg.toVaxis(), .bg = bg.toVaxis() };
+    const style: vaxis.Style = .{ .bold = bold, .dim = dim, .fg = vaxis_style.colorToVaxis(fg), .bg = vaxis_style.colorToVaxis(bg) };
 
     var x = start_x;
     var it = vaxis.unicode.graphemeIterator(clipped);
@@ -102,7 +103,7 @@ fn drawPopupFrame(
         .height = h,
     });
 
-    const base_style: vaxis.Style = .{ .fg = fg.toVaxis(), .bg = bg.toVaxis() };
+    const base_style: vaxis.Style = .{ .fg = vaxis_style.colorToVaxis(fg), .bg = vaxis_style.colorToVaxis(bg) };
     root.fill(.{ .char = .{ .grapheme = " ", .width = 1 }, .style = base_style });
     _ = root.child(.{
         .width = w,

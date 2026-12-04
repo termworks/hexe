@@ -1,6 +1,5 @@
 const std = @import("std");
 const build_options = @import("build_options");
-const vaxis = @import("vaxis");
 const compat = @import("compat.zig");
 const palette_mod = @import("palette.zig");
 const blend_mod = @import("blend.zig");
@@ -112,7 +111,7 @@ pub fn setCellPixels(w: u16, h: u16) bool {
 /// Thin wrapper around ghostty Terminal
 pub const VT = struct {
     const KittyImageCache = struct {
-        vaxis_id: u32,
+        host_id: u32,
         generation: u64,
     };
 
@@ -509,14 +508,6 @@ pub const VT = struct {
         self.stream.deinit();
         self.terminal.deinit(self.allocator);
         self.* = undefined;
-    }
-
-    pub fn freeCachedKittyImages(self: *VT, vx: *vaxis.Vaxis, tty: anytype) void {
-        var it = self.kitty_image_cache.iterator();
-        while (it.next()) |entry| {
-            vx.freeImage(tty, entry.value_ptr.vaxis_id);
-        }
-        self.kitty_image_cache.clearRetainingCapacity();
     }
 
     /// Process input data through the terminal emulator.

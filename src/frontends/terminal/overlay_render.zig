@@ -1,4 +1,5 @@
 const std = @import("std");
+const vaxis_style = @import("vaxis_style.zig");
 const core = @import("core");
 const vaxis = @import("vaxis");
 const Renderer = @import("render_core.zig").Renderer;
@@ -26,7 +27,7 @@ fn putChar(renderer: *Renderer, x: u16, y: u16, cp: u21, fg: core.style.Color, b
         break :blk buf[0..n];
     };
 
-    const style: vaxis.Style = .{ .bold = bold, .fg = fg.toVaxis(), .bg = bg.toVaxis() };
+    const style: vaxis.Style = .{ .bold = bold, .fg = vaxis_style.colorToVaxis(fg), .bg = vaxis_style.colorToVaxis(bg) };
     renderer.setVaxisCell(x, y, .{
         .char = .{ .grapheme = grapheme, .width = 1 },
         .style = style,
