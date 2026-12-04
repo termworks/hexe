@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.7.0] - 2026-12-04
+
+### <!-- 0 -->⛰️  Features
+
+- Add live api and mutations
+- Add live gui host for controller
+- Add standalone session serve-http
+- Add gui-ready SessionController
+- Add auth, read-only, sse, and json api
+- Wire liblink handshakes and cli flags
+- Proxy pod read, send, wait over ses
+- Add rich read, send, wait, and run
+- Track osc 133/1332/1333 and read v2
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Add ssh transport and fix eof
+- Skip idle prompt in last command read
+- Exclude input from osc 133 prompt text
+
+### <!-- 2 -->🚜 Refactor
+
+- Lift vt_write_queue to core
+- Remove vaxis dependency from core
+
 ## [0.6.3] - 2026-12-04
 
 ### <!-- 1 -->🐛 Bug Fixes
