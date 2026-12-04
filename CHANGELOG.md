@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.1] - 2026-12-04
+
+### <!-- 2 -->🚜 Refactor
+
+- Drop ssh fallback, liblink only
+
 ## [0.7.0] - 2026-12-04
 
 ### <!-- 0 -->⛰️  Features
