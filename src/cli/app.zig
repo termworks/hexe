@@ -357,9 +357,9 @@ fn parseTrustMode(raw: []const u8) core.frontend_liblink_transport.TrustMode {
 }
 
 fn addRemoteCliArgs(command: *yazap.Command) !void {
-    try command.addArg(Arg.singleValueOption("remote", null, "Connect to remote [ssh://][user@]host[:port]"));
-    try command.addArg(Arg.singleValueOption("remote-user", null, "Remote SSH user (default: $USER)"));
-    try command.addArg(Arg.singleValueOption("identity", null, "SSH private key path (default: ~/.ssh/id_ed25519)"));
+    try command.addArg(Arg.singleValueOption("remote", null, "Connect to remote [user@]host[:port] over liblink"));
+    try command.addArg(Arg.singleValueOption("remote-user", null, "Remote liblink user (default: $USER)"));
+    try command.addArg(Arg.singleValueOption("identity", null, "Ed25519 private key path (default: ~/.ssh/id_ed25519)"));
     try command.addArg(Arg.singleValueOption("trust", null, "Host key policy: accept-new (default), strict, insecure"));
 }
 
@@ -375,7 +375,7 @@ fn applyCliRemote(m: anytype) void {
         parsed.user orelse
         core.compat.getenv("USER") orelse "";
     var identity: []const u8 = m.getSingleValue("identity") orelse root_remote_args.identity;
-    if (identity.len == 0 and !parsed.use_ssh) {
+    if (identity.len == 0) {
         if (core.compat.getenv("HOME")) |home| {
             identity = std.fmt.bufPrint(&remote_identity_buf, "{s}/.ssh/id_ed25519", .{home}) catch "";
         }
@@ -387,7 +387,6 @@ fn applyCliRemote(m: anytype) void {
         .port = parsed.port,
         .user = user_opt,
         .identity = identity,
-        .use_ssh = parsed.use_ssh,
         .trust = parseTrustMode(trust_raw),
         .remote_instance = if (inst) |v| (if (v.len > 0) v else null) else null,
     });
@@ -554,7 +553,7 @@ pub fn main(init: std.process.Init) !void {
     try top_attach.addArg(Arg.singleValueOption("ses-socket", null, "Connect to a specific SES daemon socket path"));
     try top_attach.addArg(Arg.booleanOption("no-autostart-ses", null, "Fail instead of auto-starting the SES daemon"));
     try addProfileArgs(&top_attach);
-    try top_attach.addArg(Arg.singleValueOption("remote", null, "Connect to remote [ssh://][user@]host[:port]"));
+    try top_attach.addArg(Arg.singleValueOption("remote", null, "Connect to remote [user@]host[:port] over liblink"));
     try top_attach.addArg(Arg.singleValueOption("user", 'u', "Remote SSH user (default: $USER)"));
     try top_attach.addArg(Arg.singleValueOption("identity", 'i', "SSH private key path (default: ~/.ssh/id_ed25519)"));
     try top_attach.addArg(Arg.singleValueOption("trust", null, "Host key policy: accept-new (default), strict, insecure"));
@@ -572,7 +571,7 @@ pub fn main(init: std.process.Init) !void {
     try top_new.addArg(Arg.booleanOption("no-autostart-ses", null, "Fail instead of auto-starting the SES daemon"));
     try addProfileArgs(&top_new);
     try top_new.addArg(Arg.booleanOption("test-only", 'T', "Run inside an isolated ephemeral test instance"));
-    try top_new.addArg(Arg.singleValueOption("remote", null, "Connect to remote [ssh://][user@]host[:port]"));
+    try top_new.addArg(Arg.singleValueOption("remote", null, "Connect to remote [user@]host[:port] over liblink"));
     try top_new.addArg(Arg.singleValueOption("user", 'u', "Remote SSH user (default: $USER)"));
     try top_new.addArg(Arg.singleValueOption("identity", 'i', "SSH private key path (default: ~/.ssh/id_ed25519)"));
     try top_new.addArg(Arg.singleValueOption("trust", null, "Host key policy: accept-new (default), strict, insecure"));
@@ -813,7 +812,7 @@ pub fn main(init: std.process.Init) !void {
     try mux_new.addArg(Arg.booleanOption("no-autostart-ses", null, "Fail instead of auto-starting the SES daemon"));
     try addProfileArgs(&mux_new);
     try mux_new.addArg(Arg.booleanOption("test-only", 'T', "Run inside an isolated ephemeral test instance"));
-    try mux_new.addArg(Arg.singleValueOption("remote", null, "Connect to remote [ssh://][user@]host[:port]"));
+    try mux_new.addArg(Arg.singleValueOption("remote", null, "Connect to remote [user@]host[:port] over liblink"));
     try mux_new.addArg(Arg.singleValueOption("user", 'u', "Remote SSH user (default: $USER)"));
     try mux_new.addArg(Arg.singleValueOption("identity", 'i', "SSH private key path (default: ~/.ssh/id_ed25519)"));
     try mux_new.addArg(Arg.singleValueOption("trust", null, "Host key policy: accept-new (default), strict, insecure"));
@@ -825,7 +824,7 @@ pub fn main(init: std.process.Init) !void {
     try mux_attach.addArg(Arg.singleValueOption("ses-socket", null, "Connect to a specific SES daemon socket path"));
     try mux_attach.addArg(Arg.booleanOption("no-autostart-ses", null, "Fail instead of auto-starting the SES daemon"));
     try addProfileArgs(&mux_attach);
-    try mux_attach.addArg(Arg.singleValueOption("remote", null, "Connect to remote [ssh://][user@]host[:port]"));
+    try mux_attach.addArg(Arg.singleValueOption("remote", null, "Connect to remote [user@]host[:port] over liblink"));
     try mux_attach.addArg(Arg.singleValueOption("user", 'u', "Remote SSH user (default: $USER)"));
     try mux_attach.addArg(Arg.singleValueOption("identity", 'i', "SSH private key path (default: ~/.ssh/id_ed25519)"));
     try mux_attach.addArg(Arg.singleValueOption("trust", null, "Host key policy: accept-new (default), strict, insecure"));
@@ -2355,12 +2354,11 @@ fn buildTerminalConnectOptions(socket_path: []const u8, no_autostart_ses: bool, 
         const parsed = core.frontend_liblink_transport.parseRemoteSpec(remote.remote);
         opts.remote_host = parsed.host;
         opts.remote_port = parsed.port;
-        opts.remote_use_ssh = parsed.use_ssh;
         opts.remote_trust = parseTrustMode(remote.trust);
         opts.remote_user = if (remote.user.len > 0) remote.user else (parsed.user orelse core.compat.getenv("USER"));
         if (remote.identity.len > 0) {
             opts.remote_identity = remote.identity;
-        } else if (!parsed.use_ssh) {
+        } else {
             if (core.compat.getenv("HOME")) |home| {
                 opts.remote_identity = std.fmt.bufPrint(&remote_identity_buf, "{s}/.ssh/id_ed25519", .{home}) catch null;
             }

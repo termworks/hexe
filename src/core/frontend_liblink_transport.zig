@@ -15,37 +15,26 @@ pub const TrustMode = enum {
     insecure_temporary,
 };
 
-const c_ssh = struct {
-    extern "c" fn execvp(file: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
-};
-
 pub const Config = struct {
     host: []const u8,
     user: []const u8,
     identity_path: []const u8,
     port: u16 = default_port,
     trust: TrustMode = .accept_new,
-    use_ssh: bool = false,
     remote_hexe_path: []const u8 = "hexe",
     remote_ses_socket: ?[]const u8 = null,
     remote_instance: ?[]const u8 = null,
 };
 
 pub const ParsedRemote = struct {
-    use_ssh: bool = false,
     host: []const u8 = "",
     port: u16 = 0,
     user: ?[]const u8 = null,
 };
 
-/// Parse `[ssh://][user@]host[:port]` into transport mode, host, port, and optional user.
+/// Parse `[user@]host[:port]` into host, optional port, and optional user.
 pub fn parseRemoteSpec(raw: []const u8) ParsedRemote {
     var rest = raw;
-    var use_ssh = false;
-    if (std.mem.startsWith(u8, rest, "ssh://")) {
-        use_ssh = true;
-        rest = rest["ssh://".len..];
-    }
     var user: ?[]const u8 = null;
     if (std.mem.indexOfScalar(u8, rest, '@')) |at| {
         if (at > 0) user = rest[0..at];
@@ -60,7 +49,6 @@ pub fn parseRemoteSpec(raw: []const u8) ParsedRemote {
         } else |_| {}
     }
     return .{
-        .use_ssh = use_ssh,
         .host = host,
         .port = port,
         .user = user,
@@ -83,27 +71,16 @@ pub const Bridge = struct {
     remote_instance: ?[]u8,
     port: u16,
     trust: TrustMode,
-    use_ssh: bool = false,
     ctl_bridge_fd: posix.fd_t,
     vt_bridge_fd: posix.fd_t,
     ctl_thread: ?std.Thread = null,
     vt_thread: ?std.Thread = null,
-    ctl_pid: posix.pid_t = 0,
-    vt_pid: posix.pid_t = 0,
 
     pub fn deinit(self: *Bridge) void {
         if (self.ctl_thread) |thread| thread.join();
         if (self.vt_thread) |thread| thread.join();
         if (self.ctl_bridge_fd >= 0) compat.closeFd(self.ctl_bridge_fd);
         if (self.vt_bridge_fd >= 0) compat.closeFd(self.vt_bridge_fd);
-        if (self.ctl_pid > 0) {
-            posix.kill(self.ctl_pid, posix.SIG.TERM) catch {};
-            _ = compat.waitpid(self.ctl_pid, 0);
-        }
-        if (self.vt_pid > 0) {
-            posix.kill(self.vt_pid, posix.SIG.TERM) catch {};
-            _ = compat.waitpid(self.vt_pid, 0);
-        }
         self.allocator.free(self.host);
         self.allocator.free(self.user);
         self.allocator.free(self.identity_path);
@@ -163,86 +140,8 @@ fn effectiveRemoteHexe(config: Config) []const u8 {
     return if (config.remote_hexe_path.len > 0) config.remote_hexe_path else "hexe";
 }
 
-fn spawnSshPipeChannel(allocator: std.mem.Allocator, config: Config, auto_reap: bool) !struct { fd: posix.fd_t, pid: posix.pid_t } {
-    const pair = try makeSocketPair();
-    errdefer {
-        compat.closeFd(pair[0]);
-        compat.closeFd(pair[1]);
-    }
-
-    const remote_cmd = try buildPipeCommand(
-        allocator,
-        effectiveRemoteHexe(config),
-        config.remote_ses_socket,
-        config.remote_instance,
-    );
-    defer allocator.free(remote_cmd);
-
-    var arena = std.heap.ArenaAllocator.init(allocator);
-    defer arena.deinit();
-    const aa = arena.allocator();
-
-    var argv: std.ArrayList(?[*:0]const u8) = .empty;
-    try argv.append(aa, "ssh");
-    try argv.append(aa, "-T");
-    try argv.append(aa, "-o");
-    try argv.append(aa, "BatchMode=yes");
-    try argv.append(aa, "-o");
-    try argv.append(aa, switch (config.trust) {
-        .strict => "StrictHostKeyChecking=yes",
-        .accept_new => "StrictHostKeyChecking=accept-new",
-        .insecure_temporary => "StrictHostKeyChecking=no",
-    });
-    if (config.trust == .insecure_temporary) {
-        try argv.append(aa, "-o");
-        try argv.append(aa, "UserKnownHostsFile=/dev/null");
-        try argv.append(aa, "-o");
-        try argv.append(aa, "LogLevel=ERROR");
-    }
-    if (config.port != 0) {
-        try argv.append(aa, "-p");
-        const port_str = try std.fmt.allocPrintSentinel(aa, "{d}", .{config.port}, 0);
-        try argv.append(aa, port_str);
-    }
-    if (config.identity_path.len > 0) {
-        try argv.append(aa, "-i");
-        try argv.append(aa, try aa.dupeSentinel(u8, config.identity_path, 0));
-    }
-    const target = if (config.user.len > 0)
-        try std.fmt.allocPrintSentinel(aa, "{s}@{s}", .{ config.user, config.host }, 0)
-    else
-        try aa.dupeSentinel(u8, config.host, 0);
-    try argv.append(aa, target);
-    try argv.append(aa, try aa.dupeSentinel(u8, remote_cmd, 0));
-    const argv_z = try argv.toOwnedSliceSentinel(aa, null);
-
-    const pid = try compat.forkProcess();
-    if (pid == 0) {
-        compat.closeFd(pair[0]);
-        if (auto_reap) {
-            const grand = compat.forkProcess() catch compat.exitNow(126);
-            if (grand != 0) compat.exitNow(0);
-        }
-        compat.dup2(pair[1], posix.STDIN_FILENO) catch compat.exitNow(126);
-        compat.dup2(pair[1], posix.STDOUT_FILENO) catch compat.exitNow(126);
-        if (pair[1] > 2) compat.closeFd(pair[1]);
-        _ = c_ssh.execvp("ssh", argv_z.ptr);
-        compat.exitNow(127);
-    }
-    compat.closeFd(pair[1]);
-    if (auto_reap) {
-        _ = compat.waitpid(pid, 0);
-        return .{ .fd = pair[0], .pid = 0 };
-    }
-    return .{ .fd = pair[0], .pid = pid };
-}
-
-/// Open a single remote exec channel to `hexe session pipe` backed by a local socketpair fd.
+/// Open a single liblink exec channel to `hexe session pipe` backed by a local socketpair fd.
 pub fn connectSingle(allocator: std.mem.Allocator, config: Config) !SingleConnectResult {
-    if (config.use_ssh) {
-        const res = try spawnSshPipeChannel(allocator, config, true);
-        return .{ .fd = res.fd };
-    }
     const pair = try makeSocketPair();
     errdefer {
         compat.closeFd(pair[0]);
@@ -304,9 +203,8 @@ pub fn connect(allocator: std.mem.Allocator, config: Config) !ConnectResult {
         .remote_hexe_path = try allocator.dupe(u8, effectiveRemoteHexe(config)),
         .remote_ses_socket = if (config.remote_ses_socket) |value| try allocator.dupe(u8, value) else null,
         .remote_instance = if (config.remote_instance) |value| try allocator.dupe(u8, value) else null,
-        .port = if (config.port != 0) config.port else if (config.use_ssh) 0 else default_port,
+        .port = if (config.port != 0) config.port else default_port,
         .trust = config.trust,
-        .use_ssh = config.use_ssh,
         .ctl_bridge_fd = -1,
         .vt_bridge_fd = -1,
     };
@@ -317,23 +215,6 @@ pub fn connect(allocator: std.mem.Allocator, config: Config) !ConnectResult {
         allocator.free(bridge.remote_hexe_path);
         if (bridge.remote_ses_socket) |value| allocator.free(value);
         if (bridge.remote_instance) |value| allocator.free(value);
-    }
-
-    if (config.use_ssh) {
-        const ctl_ch = try spawnSshPipeChannel(allocator, config, false);
-        errdefer {
-            compat.closeFd(ctl_ch.fd);
-            posix.kill(ctl_ch.pid, posix.SIG.TERM) catch {};
-            _ = compat.waitpid(ctl_ch.pid, 0);
-        }
-        const vt_ch = try spawnSshPipeChannel(allocator, config, false);
-        bridge.ctl_pid = ctl_ch.pid;
-        bridge.vt_pid = vt_ch.pid;
-        return .{
-            .bridge = bridge,
-            .ctl_fd = ctl_ch.fd,
-            .vt_fd = vt_ch.fd,
-        };
     }
 
     const ctl_pair = try makeSocketPair();
@@ -579,15 +460,13 @@ test "buildPipeCommand quotes arguments and forwards instance" {
     try std.testing.expectEqualStrings("'hexe' session pipe --instance 'prod'", inst_cmd);
 }
 
-test "parseRemoteSpec handles ssh://, user@, and host:port" {
-    const ssh = parseRemoteSpec("ssh://alice@127.0.0.1:2222");
-    try std.testing.expect(ssh.use_ssh);
-    try std.testing.expectEqualStrings("alice", ssh.user.?);
-    try std.testing.expectEqualStrings("127.0.0.1", ssh.host);
-    try std.testing.expectEqual(@as(u16, 2222), ssh.port);
+test "parseRemoteSpec handles user@ and host:port" {
+    const with_user = parseRemoteSpec("alice@127.0.0.1:2222");
+    try std.testing.expectEqualStrings("alice", with_user.user.?);
+    try std.testing.expectEqualStrings("127.0.0.1", with_user.host);
+    try std.testing.expectEqual(@as(u16, 2222), with_user.port);
 
     const ll = parseRemoteSpec("hive.netbird:2222");
-    try std.testing.expect(!ll.use_ssh);
     try std.testing.expect(ll.user == null);
     try std.testing.expectEqualStrings("hive.netbird", ll.host);
     try std.testing.expectEqual(@as(u16, 2222), ll.port);

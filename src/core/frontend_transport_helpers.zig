@@ -16,7 +16,6 @@ pub const ConnectOptions = struct {
     remote_identity: ?[]const u8 = null,
     remote_ses_socket: ?[]const u8 = null,
     remote_instance: ?[]const u8 = null,
-    remote_use_ssh: bool = false,
     remote_trust: @import("frontend_liblink_transport.zig").TrustMode = .accept_new,
 };
 
@@ -35,13 +34,10 @@ pub fn resolveTransport(options: ConnectOptions) frontend_client.Transport {
             .identity_path = options.remote_identity orelse "",
             .remote_ses_socket = options.remote_ses_socket,
             .remote_instance = options.remote_instance,
-            .use_ssh = options.remote_use_ssh,
             .trust = options.remote_trust,
         };
         if (options.remote_port != 0) {
             cfg.port = options.remote_port;
-        } else if (options.remote_use_ssh) {
-            cfg.port = 0;
         }
         return .{ .liblink = cfg };
     }

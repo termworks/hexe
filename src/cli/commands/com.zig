@@ -1140,7 +1140,6 @@ pub const SesRemoteConfig = struct {
     port: u16 = 0,
     user: []const u8 = "",
     identity: []const u8 = "",
-    use_ssh: bool = false,
     trust: core.frontend_liblink_transport.TrustMode = .accept_new,
     remote_instance: ?[]const u8 = null,
 };
@@ -1162,7 +1161,6 @@ pub fn connectSesChannel(allocator: std.mem.Allocator, handshake_byte: u8) ?std.
             .port = rcfg.port,
             .user = rcfg.user,
             .identity_path = rcfg.identity,
-            .use_ssh = rcfg.use_ssh,
             .trust = rcfg.trust,
             .remote_instance = rcfg.remote_instance,
         }) catch |err| {
