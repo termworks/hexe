@@ -557,10 +557,15 @@ const CommandSelection = union(enum) {
 fn lastCommandsSelection(vt: *vt_mod.VT, n: usize) CommandSelection {
     const screen = vt.terminal.screens.active;
     const bottom = screen.pages.getBottomRight(.screen) orelse return .none;
+    const active_prompt_unfinished = vt.prompt_seq > vt.command_end_seq;
     if (n <= 1) {
         var it = bottom.promptIterator(.left_up, null);
+        var first_pin = true;
         while (it.next()) |prompt_pin| {
+            const is_first = first_pin;
+            first_pin = false;
             if (promptOutputSelection(screen, prompt_pin)) |sel| return .{ .selection = sel };
+            if (is_first and active_prompt_unfinished) continue;
             if (promptHasInput(screen, prompt_pin)) return .empty;
         }
         return .none;
@@ -571,10 +576,13 @@ fn lastCommandsSelection(vt: *vt_mod.VT, n: usize) CommandSelection {
     var newest_sel: ?ghostty.Selection = null;
     var oldest_sel: ?ghostty.Selection = null;
     var blocks: usize = 0;
+    var first_pin = true;
 
     while (it.next()) |prompt_pin| {
+        const is_first = first_pin;
+        first_pin = false;
         const out_sel = promptOutputSelection(screen, prompt_pin);
-        if (out_sel == null and !promptHasInput(screen, prompt_pin)) continue;
+        if (out_sel == null and ((is_first and active_prompt_unfinished) or !promptHasInput(screen, prompt_pin))) continue;
         if (out_sel) |s| {
             if (newest_sel == null) newest_sel = s;
             oldest_sel = s;
