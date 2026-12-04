@@ -2,12 +2,6 @@ const std = @import("std");
 const posix = std.posix;
 const core = @import("core");
 
-const CopyDirection = struct {
-    src_fd: posix.fd_t,
-    dst_fd: posix.fd_t,
-    shutdown_send_on_eof: bool,
-};
-
 pub fn run(allocator: std.mem.Allocator, socket_path: []const u8) !void {
     var owned_socket_path: ?[]const u8 = null;
     defer if (owned_socket_path) |path| allocator.free(path);
@@ -29,43 +23,42 @@ pub fn run(allocator: std.mem.Allocator, socket_path: []const u8) !void {
     const stdout_fd: posix.fd_t = posix.STDOUT_FILENO;
     const ses_fd = client.fd;
 
-    const upstream = try std.Thread.spawn(.{}, copyThreadMain, .{CopyDirection{
-        .src_fd = stdin_fd,
-        .dst_fd = ses_fd,
-        .shutdown_send_on_eof = true,
-    }});
+    var stdin_open = true;
+    var buf: [16384]u8 = undefined;
 
-    copyThreadMain(.{
-        .src_fd = ses_fd,
-        .dst_fd = stdout_fd,
-        .shutdown_send_on_eof = false,
-    });
-
-    upstream.join();
-}
-
-fn copyThreadMain(direction: CopyDirection) void {
-    copyFd(direction) catch |err| {
-        core.logging.logError("ses_pipe", "copy thread failed", err);
-    };
-}
-
-fn copyFd(direction: CopyDirection) !void {
-    var buf: [8192]u8 = undefined;
     while (true) {
-        const len = posix.read(direction.src_fd, &buf) catch |err| switch (err) {
-            error.WouldBlock => continue,
-            else => return err,
+        var pfds: [2]posix.pollfd = .{
+            .{ .fd = ses_fd, .events = posix.POLL.IN, .revents = 0 },
+            .{ .fd = if (stdin_open) stdin_fd else -1, .events = posix.POLL.IN, .revents = 0 },
         };
-        if (len == 0) {
-            if (direction.shutdown_send_on_eof) {
-                core.compat.shutdownFd(direction.dst_fd, .send) catch |err| {
-                    if (err != error.NotConnected and err != error.BrokenPipe) return err;
-                };
-            }
-            return;
+        const ready = posix.poll(&pfds, -1) catch |err| return err;
+        if (ready == 0) continue;
+
+        if ((pfds[0].revents & (posix.POLL.IN | posix.POLL.HUP | posix.POLL.ERR)) != 0) {
+            const n = posix.read(ses_fd, &buf) catch |err| switch (err) {
+                error.WouldBlock => continue,
+                else => return,
+            };
+            if (n == 0) return;
+            writeAll(stdout_fd, buf[0..n]) catch return;
         }
-        try writeAll(direction.dst_fd, buf[0..len]);
+
+        if (stdin_open and (pfds[1].revents & (posix.POLL.IN | posix.POLL.HUP | posix.POLL.ERR)) != 0) {
+            const n = posix.read(stdin_fd, &buf) catch |err| switch (err) {
+                error.WouldBlock => continue,
+                else => {
+                    stdin_open = false;
+                    core.compat.shutdownFd(ses_fd, .send) catch {};
+                    continue;
+                },
+            };
+            if (n == 0) {
+                stdin_open = false;
+                core.compat.shutdownFd(ses_fd, .send) catch {};
+            } else {
+                writeAll(ses_fd, buf[0..n]) catch return;
+            }
+        }
     }
 }
 
@@ -74,7 +67,7 @@ fn writeAll(fd: posix.fd_t, data: []const u8) !void {
     while (offset < data.len) {
         const wrote = core.compat.writeFd(fd, data[offset..]) catch |err| switch (err) {
             error.WouldBlock => continue,
-            error.BrokenPipe, error.ConnectionResetByPeer => return,
+            error.BrokenPipe, error.ConnectionResetByPeer => return error.BrokenPipe,
             else => return err,
         };
         offset += wrote;

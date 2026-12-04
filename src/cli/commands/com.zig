@@ -1137,9 +1137,12 @@ pub fn exitUnresolved(err: shared.ResolveError, target: shared.PaneTarget) noret
 /// Connect to SES with CLI handshake byte. Returns fd on success.
 pub const SesRemoteConfig = struct {
     host: []const u8 = "",
-    port: u16 = core.frontend_liblink_transport.default_port,
+    port: u16 = 0,
     user: []const u8 = "",
     identity: []const u8 = "",
+    use_ssh: bool = false,
+    trust: core.frontend_liblink_transport.TrustMode = .accept_new,
+    remote_instance: ?[]const u8 = null,
 };
 
 var cli_remote_cfg: ?SesRemoteConfig = null;
@@ -1159,6 +1162,9 @@ pub fn connectSesChannel(allocator: std.mem.Allocator, handshake_byte: u8) ?std.
             .port = rcfg.port,
             .user = rcfg.user,
             .identity_path = rcfg.identity,
+            .use_ssh = rcfg.use_ssh,
+            .trust = rcfg.trust,
+            .remote_instance = rcfg.remote_instance,
         }) catch |err| {
             cli_ui.printErr("cannot connect to remote {s}:{d}: {s}", .{ rcfg.host, rcfg.port, @errorName(err) });
             return null;
