@@ -130,7 +130,6 @@ pub fn build(b: *std.Build) void {
     if (libvoid_mod) |vb| {
         core_module.addImport("libvoid", vb);
     }
-    core_module.addImport("vaxis", vaxis_mod);
     core_module.addImport("xev", xev_mod);
     if (liblink_mod) |ll| {
         core_module.addImport("liblink", ll);
@@ -377,7 +376,7 @@ pub fn build(b: *std.Build) void {
 
     // Frontend mux-VT write queue: reconnect must not drop complete keystrokes.
     const vtwq_test_module = b.createModule(.{
-        .root_source_file = b.path("src/frontends/terminal/vt_write_queue.zig"),
+        .root_source_file = b.path("src/frontends/core/vt_write_queue.zig"),
         .target = target,
         .optimize = optimize,
     });
@@ -636,7 +635,6 @@ pub fn build(b: *std.Build) void {
     });
     prompt_navigation_tests.root_module.addImport("core", core_module);
     prompt_navigation_tests.root_module.addOptions("build_options", build_options);
-    prompt_navigation_tests.root_module.addImport("vaxis", vaxis_mod);
     if (ghostty_vt_mod) |vt| {
         prompt_navigation_tests.root_module.addImport("ghostty-vt", vt);
     }
@@ -651,6 +649,7 @@ pub fn build(b: *std.Build) void {
     });
     pane_output_test_module.addIncludePath(b.path("src/frontends/terminal"));
     pane_output_test_module.addImport("core", core_module);
+    pane_output_test_module.addImport("frontend_core", frontend_core_module);
     pane_output_test_module.addImport("pop", pop_module);
     if (ghostty_vt_mod) |vt| {
         pane_output_test_module.addImport("ghostty-vt", vt);
@@ -670,6 +669,7 @@ pub fn build(b: *std.Build) void {
     });
     pane_search_test_module.addIncludePath(b.path("src/frontends/terminal"));
     pane_search_test_module.addImport("core", core_module);
+    pane_search_test_module.addImport("frontend_core", frontend_core_module);
     pane_search_test_module.addImport("pop", pop_module);
     if (ghostty_vt_mod) |vt| {
         pane_search_test_module.addImport("ghostty-vt", vt);
