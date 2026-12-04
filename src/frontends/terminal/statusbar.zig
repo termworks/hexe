@@ -71,16 +71,20 @@ pub fn deinitThreadlocals() void {
     zones_all_silent_logged = false;
 }
 
-fn tabTitleForDisplay(state: *State, tab_idx: usize, tab: anytype, use_basename: bool) []const u8 {
-    if (use_basename) {
-        if (tab.layout.getFocusedPane()) |pane| {
-            if (state.paneRealCwd(pane)) |p| {
-                const base = std.fs.path.basename(p);
-                return if (base.len == 0) "/" else base;
+fn tabTitleForDisplay(state: *State, tab_idx: usize, tab: anytype, use_basename: bool, buf: []u8) []const u8 {
+    const raw: []const u8 = blk: {
+        if (use_basename) {
+            if (tab.layout.getFocusedPane()) |pane| {
+                if (state.paneRealCwd(pane)) |p| {
+                    const base = std.fs.path.basename(p);
+                    break :blk if (base.len == 0) "/" else base;
+                }
             }
         }
-    }
-    return state.runtime.tabName(tab_idx) orelse "tab";
+        break :blk state.runtime.tabName(tab_idx) orelse "tab";
+    };
+    const sanitized = sanitizeLabelUtf8(raw, buf);
+    return if (sanitized.len > 0) sanitized else "tab";
 }
 
 /// The painter request for a named view at a given size.
@@ -117,6 +121,7 @@ pub fn buildContext(
     active_tab: usize,
     session_name: []const u8,
     tab_names: *[16][]const u8,
+    tab_name_bufs: *[16][96]u8,
 ) regions.RequestContext {
     var ctx = regions.RequestContext{
         .now_ms = @intCast(core.compat.milliTimestamp()),
@@ -148,6 +153,7 @@ pub fn buildContext(
     if (state.activeFloatingIndex()) |idx| {
         if (idx < state.view.float_views.items.len) {
             const fp = state.view.float_views.items[idx];
+            if (ctx.cwd == null) ctx.cwd = state.paneRealCwd(fp);
             ctx.alt_screen = fp.vt.inAltScreen();
             ctx.title = state.paneFloatTitle(fp) orelse state.paneName(fp.uuid);
             ctx.adhoc_float = state.paneFloatKey(fp) == 0;
@@ -156,6 +162,7 @@ pub fn buildContext(
             applyProgress(&ctx, fp);
         }
     } else if (state.currentLayout().getFocusedPane()) |pane| {
+        if (ctx.cwd == null) ctx.cwd = state.paneRealCwd(pane);
         ctx.alt_screen = pane.vt.inAltScreen();
         ctx.title = state.paneName(pane.uuid);
         ctx.pane_status = pane.status_state.status.toString();
@@ -166,13 +173,12 @@ pub fn buildContext(
     var count: usize = 0;
     var active_display: ?usize = null;
     for (tabs.items, 0..) |*tab, ti| {
-        const name = tabTitleForDisplay(state, ti, tab, true);
         if (count < tab_names.len) {
-            tab_names[count] = name;
+            tab_names[count] = tabTitleForDisplay(state, ti, tab, true, &tab_name_bufs[count]);
             if (ti == active_tab) active_display = count;
             count += 1;
         } else if (ti == active_tab) {
-            tab_names[tab_names.len - 1] = name;
+            tab_names[tab_names.len - 1] = tabTitleForDisplay(state, ti, tab, true, &tab_name_bufs[tab_names.len - 1]);
             active_display = tab_names.len - 1;
         }
     }
@@ -235,7 +241,8 @@ pub fn draw(
     }
 
     var tab_names: [16][]const u8 = undefined;
-    const ctx = buildContext(state, tabs, active_tab, session_name, &tab_names);
+    var tab_name_bufs: [16][96]u8 = undefined;
+    const ctx = buildContext(state, tabs, active_tab, session_name, &tab_names, &tab_name_bufs);
     emitStatusbarRedrawEventIfDue(state, &ctx, term_width, term_height, active_tab);
 
     const registry = regions.active orelse return;
@@ -370,7 +377,8 @@ fn currentHits(state: *State, config: *const core.Config, term_width: u16, tabs:
     const registry = regions.active orelse return .{};
     const cfg = &config.tabs.status;
     var tab_names: [16][]const u8 = undefined;
-    const ctx = buildContext(state, tabs, active_tab, session_name, &tab_names);
+    var tab_name_bufs: [16][96]u8 = undefined;
+    const ctx = buildContext(state, tabs, active_tab, session_name, &tab_names, &tab_name_bufs);
 
     var iter: HitIter = .{};
     if (!cfg.zonesEnabled()) {
@@ -433,23 +441,24 @@ fn hitTestTabByRuns(
     const registry = regions.active orelse return null;
     const cfg = &config.tabs.status;
     var tab_names: [16][]const u8 = undefined;
+    var tab_name_bufs: [16][96]u8 = undefined;
     var tab_indices: [16]usize = undefined;
     var count: usize = 0;
     for (tabs.items, 0..) |*tab, ti| {
-        const name = tabTitleForDisplay(state, ti, tab, true);
         if (count < tab_names.len) {
-            tab_names[count] = name;
+            tab_names[count] = tabTitleForDisplay(state, ti, tab, true, &tab_name_bufs[count]);
             tab_indices[count] = ti;
             count += 1;
         } else if (ti == active_tab) {
-            tab_names[tab_names.len - 1] = name;
+            tab_names[tab_names.len - 1] = tabTitleForDisplay(state, ti, tab, true, &tab_name_bufs[tab_names.len - 1]);
             tab_indices[tab_indices.len - 1] = ti;
         }
     }
     if (count == 0) return null;
 
     var ctx_tabs: [16][]const u8 = undefined;
-    const ctx = buildContext(state, tabs, active_tab, session_name, &ctx_tabs);
+    var ctx_tab_bufs: [16][96]u8 = undefined;
+    const ctx = buildContext(state, tabs, active_tab, session_name, &ctx_tabs, &ctx_tab_bufs);
 
     var spans: [16]TabSpan = undefined;
     if (!cfg.zonesEnabled()) {

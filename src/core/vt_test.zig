@@ -483,3 +483,24 @@ test "VT imports a real chafa sixel" {
     }
     try std.testing.expect(found);
 }
+
+test "VT.getPwd strips NUL sentinel and file://host prefix from OSC 7" {
+    var vt: core.VT = undefined;
+    try vt.init(std.testing.allocator, 40, 10);
+    defer vt.deinit();
+
+    try std.testing.expect(vt.getPwd() == null);
+
+    try vt.feed("\x1b]7;file://tron/home/user/atlasis\x07");
+    const p1 = vt.getPwd() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("/home/user/atlasis", p1);
+    try std.testing.expect(std.mem.indexOfScalar(u8, p1, 0) == null);
+
+    try vt.feed("\x1b]7;file://tron/tmp/work\x1b\\");
+    const p2 = vt.getPwd() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("/tmp/work", p2);
+    try std.testing.expect(std.mem.indexOfScalar(u8, p2, 0) == null);
+
+    try vt.feed("\x1b]7;file://localhost/\x07");
+    try std.testing.expectEqualStrings("/", vt.getPwd().?);
+}

@@ -330,6 +330,9 @@ fn finishOsc(self: *Pane) void {
         consumeOsc(self, self.osc_buf.items);
         return;
     }
+    if (code == 7) {
+        feedVtOutput(self, self.osc_buf.items);
+    }
     if (!shouldPassthroughOsc(self.osc_buf.items)) {
         feedVtOutput(self, self.osc_buf.items);
         return;

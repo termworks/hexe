@@ -706,10 +706,17 @@ pub const VT = struct {
         return self.terminal.compress(.incremental) == .pending;
     }
 
-    /// Get current working directory (from OSC 7)
+    /// Return the current working directory from OSC 7 without NUL sentinel or `file://host` prefix.
     pub fn getPwd(self: *VT) ?[]const u8 {
-        if (self.terminal.pwd.items.len == 0) return null;
-        return self.terminal.pwd.items;
+        const raw = self.terminal.getPwd() orelse return null;
+        const clean = std.mem.trimEnd(u8, raw, "\x00");
+        if (clean.len == 0) return null;
+        if (std.mem.startsWith(u8, clean, "file://")) {
+            const after = clean["file://".len..];
+            const slash = std.mem.indexOfScalar(u8, after, '/') orelse return null;
+            return after[slash..];
+        }
+        return clean;
     }
 
     /// Update and return a stable snapshot of the currently visible viewport.
