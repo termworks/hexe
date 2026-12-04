@@ -130,19 +130,30 @@ pub fn build(b: *std.Build) void {
     if (libvoid_mod) |vb| {
         core_module.addImport("libvoid", vb);
     }
-    core_module.addImport("vaxis", vaxis_mod);
     core_module.addImport("xev", xev_mod);
     if (liblink_mod) |ll| {
         core_module.addImport("liblink", ll);
     }
 
-    // Create frontend-core module (host-neutral frontend event/action boundary)
+    // Create popup module (popup/overlay system, vaxis-free)
+    const pop_module = b.createModule(.{
+        .root_source_file = b.path("src/modules/popup/mod.zig"),
+        .target = target,
+        .optimize = cold,
+    });
+    pop_module.addImport("core", core_module);
+
+    // Create frontend-core module (host-neutral frontend controller/view/pane boundary, vaxis-free)
     const frontend_core_module = b.createModule(.{
         .root_source_file = b.path("src/frontends/core/mod.zig"),
         .target = target,
         .optimize = optimize,
     });
     frontend_core_module.addImport("core", core_module);
+    frontend_core_module.addImport("pop", pop_module);
+    if (ghostty_vt_mod) |vt| {
+        frontend_core_module.addImport("ghostty-vt", vt);
+    }
 
     // Create shell module (shell prompt/status bar segments)
     const shp_module = b.createModule(.{
@@ -151,14 +162,6 @@ pub fn build(b: *std.Build) void {
         .optimize = cold,
     });
     shp_module.addImport("core", core_module);
-
-    // Create popup module (popup/overlay system)
-    const pop_module = b.createModule(.{
-        .root_source_file = b.path("src/modules/popup/mod.zig"),
-        .target = target,
-        .optimize = cold,
-    });
-    pop_module.addImport("core", core_module);
 
     // Create terminal frontend module for unified CLI
     const terminal_module = b.createModule(.{
@@ -199,6 +202,17 @@ pub fn build(b: *std.Build) void {
     });
     syslink_module.addImport("core", core_module);
     syslink_module.addImport("frontend_core", frontend_core_module);
+
+    const gui_module = b.createModule(.{
+        .root_source_file = b.path("src/frontends/gui/mod.zig"),
+        .target = target,
+        .optimize = cold,
+    });
+    gui_module.addImport("core", core_module);
+    gui_module.addImport("frontend_core", frontend_core_module);
+    if (ghostty_vt_mod) |vt| {
+        gui_module.addImport("ghostty-vt", vt);
+    }
 
     // Create session module for unified CLI
     const ses_module = b.createModule(.{
@@ -251,6 +265,7 @@ pub fn build(b: *std.Build) void {
     cli_root.addImport("terminal", terminal_module);
     cli_root.addImport("web", web_module);
     cli_root.addImport("syslink", syslink_module);
+    cli_root.addImport("gui", gui_module);
     cli_root.addImport("ses", ses_module);
     cli_root.addImport("pod", pod_module);
     cli_root.addImport("shp", shp_module);
@@ -361,7 +376,7 @@ pub fn build(b: *std.Build) void {
 
     // Frontend mux-VT write queue: reconnect must not drop complete keystrokes.
     const vtwq_test_module = b.createModule(.{
-        .root_source_file = b.path("src/frontends/terminal/vt_write_queue.zig"),
+        .root_source_file = b.path("src/frontends/core/vt_write_queue.zig"),
         .target = target,
         .optimize = optimize,
     });
@@ -506,6 +521,9 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     html_server_test_module.addImport("core", core_module);
+    if (ghostty_vt_mod) |vt| {
+        html_server_test_module.addImport("ghostty-vt", vt);
+    }
     const html_server_tests = b.addTest(.{ .root_module = html_server_test_module });
     const run_html_server_tests = b.addRunArtifact(html_server_tests);
 
@@ -617,7 +635,6 @@ pub fn build(b: *std.Build) void {
     });
     prompt_navigation_tests.root_module.addImport("core", core_module);
     prompt_navigation_tests.root_module.addOptions("build_options", build_options);
-    prompt_navigation_tests.root_module.addImport("vaxis", vaxis_mod);
     if (ghostty_vt_mod) |vt| {
         prompt_navigation_tests.root_module.addImport("ghostty-vt", vt);
     }
@@ -632,6 +649,7 @@ pub fn build(b: *std.Build) void {
     });
     pane_output_test_module.addIncludePath(b.path("src/frontends/terminal"));
     pane_output_test_module.addImport("core", core_module);
+    pane_output_test_module.addImport("frontend_core", frontend_core_module);
     pane_output_test_module.addImport("pop", pop_module);
     if (ghostty_vt_mod) |vt| {
         pane_output_test_module.addImport("ghostty-vt", vt);
@@ -651,6 +669,7 @@ pub fn build(b: *std.Build) void {
     });
     pane_search_test_module.addIncludePath(b.path("src/frontends/terminal"));
     pane_search_test_module.addImport("core", core_module);
+    pane_search_test_module.addImport("frontend_core", frontend_core_module);
     pane_search_test_module.addImport("pop", pop_module);
     if (ghostty_vt_mod) |vt| {
         pane_search_test_module.addImport("ghostty-vt", vt);
@@ -687,6 +706,10 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     frontend_core_test_module.addImport("core", core_module);
+    frontend_core_test_module.addImport("pop", pop_module);
+    if (ghostty_vt_mod) |vt| {
+        frontend_core_test_module.addImport("ghostty-vt", vt);
+    }
 
     const frontend_core_tests = b.addTest(.{
         .root_module = frontend_core_test_module,
@@ -720,6 +743,21 @@ pub fn build(b: *std.Build) void {
         .root_module = syslink_host_test_module,
     });
     const run_syslink_host_tests = b.addRunArtifact(syslink_host_tests);
+
+    const gui_host_test_module = b.createModule(.{
+        .root_source_file = b.path("src/frontends/gui/mod.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    gui_host_test_module.addImport("core", core_module);
+    gui_host_test_module.addImport("frontend_core", frontend_core_module);
+    if (ghostty_vt_mod) |vt| {
+        gui_host_test_module.addImport("ghostty-vt", vt);
+    }
+    const gui_host_tests = b.addTest(.{
+        .root_module = gui_host_test_module,
+    });
+    const run_gui_host_tests = b.addRunArtifact(gui_host_tests);
 
     // Core library tests (Lua config parsing, api_bridge, session_config,
     // wire, config_v2, etc.). Reuse `core_module` — it already carries every
@@ -807,6 +845,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_pop_tests.step);
     test_step.dependOn(&run_web_host_tests.step);
     test_step.dependOn(&run_syslink_host_tests.step);
+    test_step.dependOn(&run_gui_host_tests.step);
 }
 
 fn manifestVersion(b: *std.Build) []const u8 {

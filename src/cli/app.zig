@@ -22,6 +22,7 @@ const ipc = core.ipc;
 const terminal = @import("terminal");
 const web_frontend = @import("web");
 const syslink_frontend = @import("syslink");
+const gui_frontend = @import("gui");
 const ses = @import("ses");
 const pod = @import("pod");
 const shell_hooks = @import("shp");
@@ -39,6 +40,7 @@ const api_cmd_impl = commands.api;
 const config_validate = commands.config_validate;
 const ses_export = commands.ses_export;
 const ses_pipe = commands.ses_pipe;
+const ses_serve_http = commands.ses_serve_http;
 const ses_stats = commands.ses_stats;
 
 const App = yazap.App;
@@ -222,7 +224,7 @@ fn runFrontendServe(
 
     print("{s} frontend serve ready\n", .{kind});
     printFrontendProbeSummary(kind, caps, session.runtime);
-    if (session.view) |*view| printFrontendViewSummary(kind, view);
+    if (session.currentView()) |view| printFrontendViewSummary(kind, view);
     print("{s} host protocol: tick | render | resize <cols> <rows> | close | disconnect | exit\n", .{kind});
 
     var in_buf: [4096]u8 = undefined;
@@ -246,7 +248,7 @@ fn runFrontendServe(
             },
             .render => {
                 try session.refreshViewFromRuntime();
-                if (session.view) |*view| printFrontendViewSummary(kind, view);
+                if (session.currentView()) |view| printFrontendViewSummary(kind, view);
             },
             .exit => break,
         }
@@ -271,9 +273,8 @@ fn runWebProbe(allocator: std.mem.Allocator, socket_path: []const u8, no_autosta
 
     var startup_attach = try session.attach();
     defer startup_attach.deinit(allocator);
-    if (session.view) |*view| {
+    if (session.currentView()) |_| {
         host.current_view = try frontend_core.SessionView.fromRuntime(allocator, session.runtime);
-        _ = view;
     }
     printFrontendProbeSummary("web", web_frontend.WebHost.capabilities(), session.runtime);
     if (host.current_view) |*view| printFrontendViewSummary("web", view);
@@ -322,9 +323,8 @@ fn runSyslinkProbe(allocator: std.mem.Allocator, socket_path: []const u8, no_aut
 
     var startup_attach = try session.attach();
     defer startup_attach.deinit(allocator);
-    if (session.view) |*view| {
+    if (session.currentView()) |_| {
         host.current_view = try frontend_core.SessionView.fromRuntime(allocator, session.runtime);
-        _ = view;
     }
     printFrontendProbeSummary("syslink", syslink_frontend.SyslinkHost.capabilities(), session.runtime);
     if (host.current_view) |*view| printFrontendViewSummary("syslink", view);
@@ -348,6 +348,49 @@ fn runSyslinkServe(allocator: std.mem.Allocator, socket_path: []const u8, no_aut
 fn addProfileArgs(command: *yazap.Command) !void {
     try command.addArg(Arg.singleValueOption("instance", 'I', "Profile to act on (alias of --profile)"));
     try command.addArg(Arg.singleValueOption("profile", 'P', "Profile to act on: a separate daemon and sessions"));
+}
+
+fn parseTrustMode(raw: []const u8) core.frontend_liblink_transport.TrustMode {
+    if (std.mem.eql(u8, raw, "strict") or std.mem.eql(u8, raw, "yes")) return .strict;
+    if (std.mem.eql(u8, raw, "insecure") or std.mem.eql(u8, raw, "no")) return .insecure_temporary;
+    return .accept_new;
+}
+
+fn addRemoteCliArgs(command: *yazap.Command) !void {
+    try command.addArg(Arg.singleValueOption("remote", null, "Connect to remote [ssh://][user@]host[:port]"));
+    try command.addArg(Arg.singleValueOption("remote-user", null, "Remote SSH user (default: $USER)"));
+    try command.addArg(Arg.singleValueOption("identity", null, "SSH private key path (default: ~/.ssh/id_ed25519)"));
+    try command.addArg(Arg.singleValueOption("trust", null, "Host key policy: accept-new (default), strict, insecure"));
+}
+
+fn applyCliRemote(m: anytype) void {
+    const raw = m.getSingleValue("remote") orelse root_remote_args.remote;
+    if (raw.len == 0) {
+        cli_cmds.setCliRemote(null);
+        return;
+    }
+    const parsed = core.frontend_liblink_transport.parseRemoteSpec(raw);
+    const user_opt = m.getSingleValue("remote-user") orelse
+        (if (root_remote_args.user.len > 0) root_remote_args.user else null) orelse
+        parsed.user orelse
+        core.compat.getenv("USER") orelse "";
+    var identity: []const u8 = m.getSingleValue("identity") orelse root_remote_args.identity;
+    if (identity.len == 0 and !parsed.use_ssh) {
+        if (core.compat.getenv("HOME")) |home| {
+            identity = std.fmt.bufPrint(&remote_identity_buf, "{s}/.ssh/id_ed25519", .{home}) catch "";
+        }
+    }
+    const trust_raw = m.getSingleValue("trust") orelse root_remote_args.trust;
+    const inst = core.compat.getenv("HEXE_INSTANCE");
+    cli_cmds.setCliRemote(.{
+        .host = parsed.host,
+        .port = parsed.port,
+        .user = user_opt,
+        .identity = identity,
+        .use_ssh = parsed.use_ssh,
+        .trust = parseTrustMode(trust_raw),
+        .remote_instance = if (inst) |v| (if (v.len > 0) v else null) else null,
+    });
 }
 
 /// How a command names the pane it acts on: session → pane, or a uuid.
@@ -488,6 +531,9 @@ pub fn main(init: std.process.Init) !void {
     var syslink_cmd = app.createCommand("syslink", "Syslink remote frontend adapter");
     syslink_cmd.setProperty(.help_on_empty_args);
 
+    var gui_cmd = app.createCommand("gui", "Native GUI SessionController host (zero vaxis dependency)");
+    gui_cmd.setProperty(.help_on_empty_args);
+
     var shp_cmd = app.createCommand("shell", "Shell prompt renderer");
     shp_cmd.setProperty(.help_on_empty_args);
 
@@ -508,13 +554,15 @@ pub fn main(init: std.process.Init) !void {
     try top_attach.addArg(Arg.singleValueOption("ses-socket", null, "Connect to a specific SES daemon socket path"));
     try top_attach.addArg(Arg.booleanOption("no-autostart-ses", null, "Fail instead of auto-starting the SES daemon"));
     try addProfileArgs(&top_attach);
-    try top_attach.addArg(Arg.singleValueOption("remote", null, "Connect to remote host[:port] over liblink"));
+    try top_attach.addArg(Arg.singleValueOption("remote", null, "Connect to remote [ssh://][user@]host[:port]"));
     try top_attach.addArg(Arg.singleValueOption("user", 'u', "Remote SSH user (default: $USER)"));
     try top_attach.addArg(Arg.singleValueOption("identity", 'i', "SSH private key path (default: ~/.ssh/id_ed25519)"));
+    try top_attach.addArg(Arg.singleValueOption("trust", null, "Host key policy: accept-new (default), strict, insecure"));
 
     var top_detach = app.createCommand("detach", "Detach an attached session (alias: d; defaults to current or picker)");
     try top_detach.addArg(Arg.positional("target", "Session name or UUID prefix (omit for current/picker)", null));
     try addProfileArgs(&top_detach);
+    try addRemoteCliArgs(&top_detach);
 
     var top_new = app.createCommand("new", "Create a new terminal session");
     try top_new.addArg(Arg.singleValueOption("name", 'n', "Custom session name (default: random name)"));
@@ -524,19 +572,22 @@ pub fn main(init: std.process.Init) !void {
     try top_new.addArg(Arg.booleanOption("no-autostart-ses", null, "Fail instead of auto-starting the SES daemon"));
     try addProfileArgs(&top_new);
     try top_new.addArg(Arg.booleanOption("test-only", 'T', "Run inside an isolated ephemeral test instance"));
-    try top_new.addArg(Arg.singleValueOption("remote", null, "Connect to remote host[:port] over liblink"));
+    try top_new.addArg(Arg.singleValueOption("remote", null, "Connect to remote [ssh://][user@]host[:port]"));
     try top_new.addArg(Arg.singleValueOption("user", 'u', "Remote SSH user (default: $USER)"));
     try top_new.addArg(Arg.singleValueOption("identity", 'i', "SSH private key path (default: ~/.ssh/id_ed25519)"));
+    try top_new.addArg(Arg.singleValueOption("trust", null, "Host key policy: accept-new (default), strict, insecure"));
 
     var top_list = app.createCommand("list", "List sessions and panes (alias: ls)");
     try top_list.addArg(Arg.positional("dir", "Filter to sessions rooted at this directory (e.g. '.')", null));
     try top_list.addArg(Arg.booleanOption("details", 'd', "Show tab, split, and float tree details"));
     try addProfileArgs(&top_list);
+    try addRemoteCliArgs(&top_list);
     try top_list.addArg(Arg.booleanOption("json", 'j', "Emit machine-readable JSON"));
 
     var top_kill = app.createCommand("kill", "Kill a session (attached or detached) or a single pane/float");
     try top_kill.addArg(Arg.positional("id", "Session name, pane name, or UUID prefix", null));
     try addProfileArgs(&top_kill);
+    try addRemoteCliArgs(&top_kill);
 
     // SES subcommands
     var ses_daemon = app.createCommand("daemon", "Start the session daemon");
@@ -553,15 +604,18 @@ pub fn main(init: std.process.Init) !void {
     try ses_list.addArg(Arg.positional("dir", "Filter to sessions rooted at this directory (e.g. '.')", null));
     try ses_list.addArg(Arg.booleanOption("details", 'd', "Show tab, split, and float tree details"));
     try addProfileArgs(&ses_list);
+    try addRemoteCliArgs(&ses_list);
     try ses_list.addArg(Arg.booleanOption("json", 'j', "Emit machine-readable JSON"));
 
     var ses_detach = app.createCommand("detach", "Detach an attached session");
     try ses_detach.addArg(Arg.positional("target", "Session name or UUID prefix (omit for current/picker)", null));
     try addProfileArgs(&ses_detach);
+    try addRemoteCliArgs(&ses_detach);
 
     var ses_kill = app.createCommand("kill", "Kill a detached session");
     try ses_kill.addArg(Arg.positional("target", "Session name or UUID prefix", null));
     try addProfileArgs(&ses_kill);
+    try addRemoteCliArgs(&ses_kill);
 
     var ses_clear = app.createCommand("clear", "Kill all detached sessions (--orphans: orphaned/sticky panes instead)");
     try addProfileArgs(&ses_clear);
@@ -578,6 +632,15 @@ pub fn main(init: std.process.Init) !void {
 
     var ses_pipe_cmd = app.createCommand("pipe", "Internal SES byte-stream bridge");
     try ses_pipe_cmd.addArg(Arg.singleValueOption("ses-socket", null, "Path to SES socket"));
+    try addProfileArgs(&ses_pipe_cmd);
+
+    var ses_serve_http_cmd = app.createCommand("serve-http", "Serve live HTML/SSE/JSON viewer over SES (survives detach)");
+    try ses_serve_http_cmd.addArg(Arg.singleValueOption("bind", 'b', "Bind address (default: 127.0.0.1:43983)"));
+    try ses_serve_http_cmd.addArg(Arg.singleValueOption("session", 'S', "Serve only panes belonging to this session name or UUID prefix"));
+    try ses_serve_http_cmd.addArg(Arg.booleanOption("read-only", null, "Disable input POST endpoints (returns 403)"));
+    try ses_serve_http_cmd.addArg(Arg.booleanOption("no-auth", null, "Disable bearer/query token authentication"));
+    try addProfileArgs(&ses_serve_http_cmd);
+    try addRemoteCliArgs(&ses_serve_http_cmd);
 
     try ses_cmd.addSubcommands(&[_]yazap.Command{
         ses_daemon,
@@ -589,6 +652,7 @@ pub fn main(init: std.process.Init) !void {
         ses_export_cmd,
         ses_stats_cmd,
         ses_pipe_cmd,
+        ses_serve_http_cmd,
     });
 
     var layout_list = app.createCommand("list", "List saved session layouts");
@@ -649,9 +713,51 @@ pub fn main(init: std.process.Init) !void {
     try pod_send.addArg(Arg.singleValueOption("uuid", 'u', "Target pod 32-char hex UUID"));
     try pod_send.addArg(Arg.singleValueOption("name", 'n', "Target pod name"));
     try pod_send.addArg(Arg.singleValueOption("socket", 's', "Target pod socket path"));
-    try pod_send.addArg(Arg.booleanOption("enter", 'e', "Append newline after input"));
+    try pod_send.addArg(Arg.booleanOption("enter", 'e', "Append Enter (CR) after input"));
     try pod_send.addArg(Arg.singleValueOption("ctrl", 'C', "Send Ctrl+<letter> control byte"));
+    try pod_send.addArg(Arg.singleValueOption("key", 'k', "Send named key (Enter, Esc, Tab, Up, Ctrl+C, ...)"));
+    try pod_send.addArg(Arg.booleanOption("paste", null, "Wrap text in bracketed paste markers"));
+    try pod_send.addArg(Arg.booleanOption("stdin", null, "Read payload bytes from stdin"));
     try pod_send.addArg(Arg.positional("text", "Text bytes to write to the pod", null));
+
+    var pod_read = app.createCommand("read", "Read rows, viewport, or OSC 133 prompts from a pod");
+    try pod_read.addArg(Arg.singleValueOption("uuid", 'u', "Target pod 32-char hex UUID"));
+    try pod_read.addArg(Arg.singleValueOption("name", 'n', "Target pod name"));
+    try pod_read.addArg(Arg.singleValueOption("socket", 's', "Target pod socket path"));
+    try pod_read.addArg(Arg.singleValueOption("lines", 'l', "Last N non-blank rows"));
+    try pod_read.addArg(Arg.singleValueOption("offset", null, "Skip N rows from bottom (with --lines)"));
+    try pod_read.addArg(Arg.singleValueOption("commands", 'c', "Output of the last N commands (OSC 133)"));
+    try pod_read.addArg(Arg.singleValueOption("rows", null, "Row slice START:END (negative counts from end)"));
+    try pod_read.addArg(Arg.booleanOption("viewport", null, "Read visible viewport rows only"));
+    try pod_read.addArg(Arg.booleanOption("all", null, "Read entire retained scrollback and screen"));
+    try pod_read.addArg(Arg.booleanOption("prompt", null, "Read current active OSC 133 prompt and input"));
+    try pod_read.addArg(Arg.singleValueOption("prompts", null, "Read last N structured OSC 133 command blocks"));
+    try pod_read.addArg(Arg.singleValueOption("format", 'f', "Output format: plain (default), vt, or html"));
+    try pod_read.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON with metadata"));
+
+    var pod_wait = app.createCommand("wait", "Wait for a pod to exit, go idle, match text, or finish a command");
+    try pod_wait.addArg(Arg.singleValueOption("uuid", 'u', "Target pod 32-char hex UUID"));
+    try pod_wait.addArg(Arg.singleValueOption("name", 'n', "Target pod name"));
+    try pod_wait.addArg(Arg.singleValueOption("socket", 's', "Target pod socket path"));
+    try pod_wait.addArg(Arg.singleValueOption("until", null, "Condition: exit, idle, prompt, command-end, done, blocked, status:<state>, pattern:<text>"));
+    try pod_wait.addArg(Arg.singleValueOption("pattern", null, "Wait until substring appears in recent pod output"));
+    try pod_wait.addArg(Arg.singleValueOption("lines", 'l', "Trailing lines to scan for --pattern or --print (default: 40)"));
+    try pod_wait.addArg(Arg.singleValueOption("idle-ms", null, "Quiet window in ms for --until idle (default: 1500)"));
+    try pod_wait.addArg(Arg.singleValueOption("timeout", 't', "Maximum wait duration in ms (0 = unlimited; exits 124 on timeout)"));
+    try pod_wait.addArg(Arg.singleValueOption("interval", null, "Minimum check interval in ms for pattern mode (default: 100)"));
+    try pod_wait.addArg(Arg.booleanOption("mirror-exit", null, "Exit with the command's own exit code on --until command-end"));
+    try pod_wait.addArg(Arg.booleanOption("print", null, "Print recent pod text once condition is met"));
+    try pod_wait.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON result"));
+
+    var pod_run = app.createCommand("run", "Send a command to a pod, wait for completion, and print its output");
+    try pod_run.addArg(Arg.singleValueOption("uuid", 'u', "Target pod 32-char hex UUID"));
+    try pod_run.addArg(Arg.singleValueOption("name", 'n', "Target pod name"));
+    try pod_run.addArg(Arg.singleValueOption("socket", 's', "Target pod socket path"));
+    try pod_run.addArg(Arg.singleValueOption("timeout", 't', "Maximum wait duration in ms (0 = unlimited; exits 124 on timeout)"));
+    try pod_run.addArg(Arg.singleValueOption("idle-ms", null, "Fallback silence window in ms when shell has no OSC 133 marks"));
+    try pod_run.addArg(Arg.singleValueOption("lines", 'l', "Trailing lines to return in --idle-ms fallback mode (default: 80)"));
+    try pod_run.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON with command, output, and exit_code"));
+    try pod_run.addArg(Arg.positional("command", "Command line to execute in the pod", null));
 
     var pod_attach = app.createCommand("attach", "Attach to a pod (raw tty; omit target for interactive picker)");
     try pod_attach.addArg(Arg.singleValueOption("uuid", 'u', "Target pod 32-char hex UUID"));
@@ -696,7 +802,7 @@ pub fn main(init: std.process.Init) !void {
     var pod_gc = app.createCommand("gc", "Garbage-collect stale pod metadata");
     try pod_gc.addArg(Arg.booleanOption("dry-run", 'n', "Show stale files without deleting them"));
 
-    try pod_cmd.addSubcommands(&[_]yazap.Command{ pod_daemon, pod_list, pod_new, pod_send, pod_attach, pod_record, pod_kill, pod_share, pod_gc });
+    try pod_cmd.addSubcommands(&[_]yazap.Command{ pod_daemon, pod_list, pod_new, pod_send, pod_read, pod_wait, pod_run, pod_attach, pod_record, pod_kill, pod_share, pod_gc });
 
     // MUX subcommands
     var mux_new = app.createCommand("new", "Create new terminal session");
@@ -707,9 +813,10 @@ pub fn main(init: std.process.Init) !void {
     try mux_new.addArg(Arg.booleanOption("no-autostart-ses", null, "Fail instead of auto-starting the SES daemon"));
     try addProfileArgs(&mux_new);
     try mux_new.addArg(Arg.booleanOption("test-only", 'T', "Run inside an isolated ephemeral test instance"));
-    try mux_new.addArg(Arg.singleValueOption("remote", null, "Connect to remote host[:port] over liblink"));
+    try mux_new.addArg(Arg.singleValueOption("remote", null, "Connect to remote [ssh://][user@]host[:port]"));
     try mux_new.addArg(Arg.singleValueOption("user", 'u', "Remote SSH user (default: $USER)"));
     try mux_new.addArg(Arg.singleValueOption("identity", 'i', "SSH private key path (default: ~/.ssh/id_ed25519)"));
+    try mux_new.addArg(Arg.singleValueOption("trust", null, "Host key policy: accept-new (default), strict, insecure"));
 
     var mux_attach = app.createCommand("attach", "Attach to existing session (omit name for interactive picker)");
     try mux_attach.addArg(Arg.positional("name", "Session name, UUID prefix, or '.' for this directory (omit for picker)", null));
@@ -718,27 +825,32 @@ pub fn main(init: std.process.Init) !void {
     try mux_attach.addArg(Arg.singleValueOption("ses-socket", null, "Connect to a specific SES daemon socket path"));
     try mux_attach.addArg(Arg.booleanOption("no-autostart-ses", null, "Fail instead of auto-starting the SES daemon"));
     try addProfileArgs(&mux_attach);
-    try mux_attach.addArg(Arg.singleValueOption("remote", null, "Connect to remote host[:port] over liblink"));
+    try mux_attach.addArg(Arg.singleValueOption("remote", null, "Connect to remote [ssh://][user@]host[:port]"));
     try mux_attach.addArg(Arg.singleValueOption("user", 'u', "Remote SSH user (default: $USER)"));
     try mux_attach.addArg(Arg.singleValueOption("identity", 'i', "SSH private key path (default: ~/.ssh/id_ed25519)"));
+    try mux_attach.addArg(Arg.singleValueOption("trust", null, "Host key policy: accept-new (default), strict, insecure"));
 
     var mux_detach = app.createCommand("detach", "Detach an attached session (defaults to current or picker)");
     try mux_detach.addArg(Arg.positional("target", "Session name or UUID prefix (omit for current/picker)", null));
     try addProfileArgs(&mux_detach);
+    try addRemoteCliArgs(&mux_detach);
 
     var mux_list = app.createCommand("list", "List sessions and panes (alias of session list)");
     try mux_list.addArg(Arg.positional("dir", "Filter to sessions rooted at this directory (e.g. '.')", null));
     try mux_list.addArg(Arg.booleanOption("details", 'd', "Show tab, split, and float tree details"));
     try addProfileArgs(&mux_list);
+    try addRemoteCliArgs(&mux_list);
     try mux_list.addArg(Arg.booleanOption("json", 'j', "Emit machine-readable JSON"));
 
     var mux_kill = app.createCommand("kill", "Kill a session (attached or detached) or a single pane/float by name or uuid prefix");
     try mux_kill.addArg(Arg.positional("id", "Session name, pane name, or UUID prefix", null));
     try addProfileArgs(&mux_kill);
+    try addRemoteCliArgs(&mux_kill);
 
     var mux_close = app.createCommand("close", "Alias of kill");
     try mux_close.addArg(Arg.positional("id", "Session name, pane name, or UUID prefix", null));
     try addProfileArgs(&mux_close);
+    try addRemoteCliArgs(&mux_close);
 
     var mux_record = app.createCommand("record", "Attach to a session and record it as asciicast");
     try mux_record.addArg(Arg.positional("session", "Session name or UUID prefix", null));
@@ -775,18 +887,43 @@ pub fn main(init: std.process.Init) !void {
     try mux_send.addArg(Arg.booleanOption("creator", 'c', "Target the pane that created this one"));
     try mux_send.addArg(Arg.booleanOption("last", 'l', "Target the previously focused pane"));
     try mux_send.addArg(Arg.booleanOption("broadcast", 'b', "Broadcast to all panes in the session"));
-    try mux_send.addArg(Arg.booleanOption("enter", 'e', "Append Enter/newline after text"));
+    try mux_send.addArg(Arg.booleanOption("enter", 'e', "Append Enter (CR) after text"));
     try mux_send.addArg(Arg.singleValueOption("ctrl", 'C', "Send Ctrl+<letter> control byte"));
+    try mux_send.addArg(Arg.singleValueOption("key", 'k', "Send named key (Enter, Esc, Tab, Up, Ctrl+C, ...)"));
+    try mux_send.addArg(Arg.booleanOption("paste", null, "Wrap text in bracketed paste markers"));
+    try mux_send.addArg(Arg.booleanOption("stdin", null, "Read payload bytes from stdin"));
     try mux_send.addArg(Arg.positional("text", "Text to type into the target pane", null));
     try addProfileArgs(&mux_send);
+    try addRemoteCliArgs(&mux_send);
 
-    var mux_read = app.createCommand("read", "Print a pane's text: last command, -n lines, or -c commands");
+    var mux_read = app.createCommand("read", "Print a pane's rows, viewport, scrollback, or OSC 133 prompts");
     try mux_read.addArg(Arg.singleValueOption("uuid", 'u', "Target pane UUID or unique prefix"));
     try addPaneTargetArgs(&mux_read);
     try mux_read.addArg(Arg.singleValueOption("lines", 'n', "The last N rows that have anything on them"));
+    try mux_read.addArg(Arg.singleValueOption("offset", null, "Skip N rows from bottom (with -n)"));
     try mux_read.addArg(Arg.singleValueOption("commands", 'c', "The output of the last N commands (needs OSC 133)"));
+    try mux_read.addArg(Arg.singleValueOption("rows", null, "Row slice START:END (negative counts from end)"));
+    try mux_read.addArg(Arg.booleanOption("viewport", null, "Read visible viewport rows only"));
+    try mux_read.addArg(Arg.booleanOption("all", null, "Read entire retained scrollback and screen"));
+    try mux_read.addArg(Arg.booleanOption("prompt", null, "Read current active OSC 133 prompt and input"));
+    try mux_read.addArg(Arg.singleValueOption("prompts", null, "Read last N structured OSC 133 command blocks"));
     try mux_read.addArg(Arg.singleValueOption("format", 'f', "Output format: plain (default), vt, or html"));
+    try mux_read.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON with metadata"));
     try addProfileArgs(&mux_read);
+    try addRemoteCliArgs(&mux_read);
+
+    var mux_run = app.createCommand("run", "Send a command to a pane, wait for completion, and print its output");
+    try mux_run.addArg(Arg.singleValueOption("uuid", 'u', "Target pane UUID or unique prefix"));
+    try addPaneTargetArgs(&mux_run);
+    try mux_run.addArg(Arg.booleanOption("creator", 'c', "Target the pane that created this one"));
+    try mux_run.addArg(Arg.booleanOption("last", 'l', "Target the previously focused pane"));
+    try mux_run.addArg(Arg.singleValueOption("timeout", 't', "Maximum wait duration in ms (0 = unlimited; exits 124 on timeout)"));
+    try mux_run.addArg(Arg.singleValueOption("idle-ms", null, "Fallback silence window in ms when shell has no OSC 133 marks"));
+    try mux_run.addArg(Arg.singleValueOption("lines", 'n', "Trailing lines to return in --idle-ms fallback mode (default: 80)"));
+    try mux_run.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON with command, output, and exit_code"));
+    try mux_run.addArg(Arg.positional("command", "Command line to execute in the target pane", null));
+    try addProfileArgs(&mux_run);
+    try addRemoteCliArgs(&mux_run);
 
     var mux_info = app.createCommand("info", "Show information about a pane");
     try mux_info.addArg(Arg.singleValueOption("uuid", 'u', "Target pane UUID or unique prefix"));
@@ -794,6 +931,7 @@ pub fn main(init: std.process.Init) !void {
     try mux_info.addArg(Arg.booleanOption("creator", 'c', "Target the pane that created this one"));
     try mux_info.addArg(Arg.booleanOption("last", 'l', "Target the previously focused pane"));
     try addProfileArgs(&mux_info);
+    try addRemoteCliArgs(&mux_info);
 
     var mux_status = app.createCommand("status", "Read or set pane lifecycle status (idle|working|blocked|done)");
     try mux_status.addArg(Arg.singleValueOption("uuid", 'u', "Target pane UUID or unique prefix"));
@@ -812,15 +950,17 @@ pub fn main(init: std.process.Init) !void {
     try addPaneTargetArgs(&mux_wait);
     try mux_wait.addArg(Arg.booleanOption("creator", 'c', "Target the pane that created this one"));
     try mux_wait.addArg(Arg.booleanOption("last", 'l', "Target the previously focused pane"));
-    try mux_wait.addArg(Arg.singleValueOption("until", null, "Condition: exit, idle, done, blocked, attention, status:<state>, pattern:<text>"));
+    try mux_wait.addArg(Arg.singleValueOption("until", null, "Condition: exit, idle, prompt, command-end, done, blocked, attention, status:<state>, pattern:<text>"));
     try mux_wait.addArg(Arg.singleValueOption("pattern", null, "Wait until substring appears in recent pane output"));
     try mux_wait.addArg(Arg.singleValueOption("lines", 'n', "Trailing lines to scan for --pattern or --print (default: 40)"));
     try mux_wait.addArg(Arg.singleValueOption("idle-ms", null, "Quiet window in ms for --until idle (default: 1500)"));
     try mux_wait.addArg(Arg.singleValueOption("timeout", 't', "Maximum wait duration in ms (0 = unlimited; exits 124 on timeout)"));
     try mux_wait.addArg(Arg.singleValueOption("interval", null, "Minimum check interval in ms for pattern mode (default: 100)"));
+    try mux_wait.addArg(Arg.booleanOption("mirror-exit", null, "Exit with the command's own exit code on --until command-end"));
     try mux_wait.addArg(Arg.booleanOption("print", null, "Print recent pane text (or status note) once condition is met"));
     try mux_wait.addArg(Arg.booleanOption("json", 'j', "Emit structured JSON result"));
     try addProfileArgs(&mux_wait);
+    try addRemoteCliArgs(&mux_wait);
 
     var mux_layout = app.createCommand("layout", "Save and restore layouts");
     mux_layout.setProperty(.help_on_empty_args);
@@ -838,7 +978,7 @@ pub fn main(init: std.process.Init) !void {
     var mux_focus = app.createCommand("focus", "Move focus to adjacent pane");
     try mux_focus.addArg(Arg.positional("dir", "Direction: left, right, up, or down", null));
 
-    try terminal_cmd.addSubcommands(&[_]yazap.Command{ mux_new, mux_attach, mux_detach, mux_list, mux_kill, mux_close, mux_record, mux_float, mux_notify, mux_send, mux_read, mux_info, mux_status, mux_wait, mux_layout, mux_focus });
+    try terminal_cmd.addSubcommands(&[_]yazap.Command{ mux_new, mux_attach, mux_detach, mux_list, mux_kill, mux_close, mux_record, mux_float, mux_notify, mux_send, mux_read, mux_run, mux_info, mux_status, mux_wait, mux_layout, mux_focus });
 
     var web_inspect = app.createCommand("inspect-snapshot", "Load a session snapshot through the web adapter");
     try web_inspect.addArg(Arg.positional("snapshot", "Path to snapshot JSON file", null));
@@ -859,6 +999,15 @@ pub fn main(init: std.process.Init) !void {
     try syslink_serve.addArg(Arg.singleValueOption("ses-socket", null, "Path to SES socket"));
     try syslink_serve.addArg(Arg.booleanOption("no-autostart-ses", null, "Do not start SES automatically"));
     try syslink_cmd.addSubcommands(&[_]yazap.Command{ syslink_inspect, syslink_probe, syslink_serve });
+
+    var gui_serve = app.createCommand("serve", "Attach SessionController to live SES and serve JSON RenderState host loop");
+    try gui_serve.addArg(Arg.singleValueOption("name", 'n', "Session name for new GUI session"));
+    try gui_serve.addArg(Arg.singleValueOption("attach", 'a', "Existing session name or UUID prefix to reattach"));
+    try gui_serve.addArg(Arg.singleValueOption("ses-socket", null, "Path to SES socket"));
+    try gui_serve.addArg(Arg.booleanOption("no-autostart-ses", null, "Do not start SES automatically"));
+    try addProfileArgs(&gui_serve);
+    try addRemoteCliArgs(&gui_serve);
+    try gui_cmd.addSubcommands(&[_]yazap.Command{gui_serve});
 
     // Shell integration: the hooks that report shell state to the mux. The
     // prompt itself is painted by an external program, not by hexe.
@@ -940,6 +1089,7 @@ pub fn main(init: std.process.Init) !void {
     // so the command a user actually types -- bare `hexe` -- could not pick one.
     try root.addArg(Arg.singleValueOption("profile", 'P', "Use a named profile (separate daemon and sessions)"));
     try root.addArg(Arg.singleValueOption("instance", 'I', "Alias for --profile"));
+    try addRemoteCliArgs(root);
     // The first question when something misbehaves is "is it me or a plugin?",
     // and there has to be a way to answer it.
     try root.addArg(Arg.booleanOption("noplugin", null, "Start without running any plugin"));
@@ -1005,7 +1155,7 @@ pub fn main(init: std.process.Init) !void {
 
     try palette_cmd.addSubcommands(&[_]yazap.Command{ palette_list, palette_get, palette_set, palette_use, palette_end, palette_drop, palette_reset });
 
-    try root.addSubcommands(&[_]yazap.Command{ top_attach, top_detach, top_new, top_list, top_kill, ses_cmd, layout_cmd, pod_cmd, terminal_cmd, web_cmd, syslink_cmd, shp_cmd, pop_cmd, record_cmd, config_cmd, allow_cmd, profile_cmd, palette_cmd, api_cmd, plugin_cmd, lua_api_cmd, version_cmd });
+    try root.addSubcommands(&[_]yazap.Command{ top_attach, top_detach, top_new, top_list, top_kill, ses_cmd, layout_cmd, pod_cmd, terminal_cmd, web_cmd, syslink_cmd, gui_cmd, shp_cmd, pop_cmd, record_cmd, config_cmd, allow_cmd, profile_cmd, palette_cmd, api_cmd, plugin_cmd, lua_api_cmd, version_cmd });
     ensureArgDescriptions(root);
 
     const raw_args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -1028,7 +1178,9 @@ pub fn main(init: std.process.Init) !void {
         const is_flag = arg.len > 0 and arg[0] == '-';
         const takes_value = is_flag and !std.mem.containsAtLeast(u8, arg, 1, "=") and
             (std.mem.eql(u8, arg, "--profile") or std.mem.eql(u8, arg, "-P") or
-                std.mem.eql(u8, arg, "--instance") or std.mem.eql(u8, arg, "-I"));
+                std.mem.eql(u8, arg, "--instance") or std.mem.eql(u8, arg, "-I") or
+                std.mem.eql(u8, arg, "--remote") or std.mem.eql(u8, arg, "--remote-user") or
+                std.mem.eql(u8, arg, "--identity") or std.mem.eql(u8, arg, "--trust"));
         const consume_as_value = skip_flag_value;
         skip_flag_value = takes_value;
 
@@ -1069,6 +1221,13 @@ pub fn main(init: std.process.Init) !void {
     }
     if (matches.getSingleValue("profile")) |name| setInstanceFromCli(name);
     if (matches.getSingleValue("instance")) |name| setInstanceFromCli(name);
+    root_remote_args = .{
+        .remote = matches.getSingleValue("remote") orelse "",
+        .user = matches.getSingleValue("remote-user") orelse "",
+        .identity = matches.getSingleValue("identity") orelse "",
+        .trust = matches.getSingleValue("trust") orelse "",
+    };
+    if (root_remote_args.remote.len > 0) applyCliRemote(matches);
     // Set before anything reads a config: a plugin runs during the config load,
     // so deciding afterwards would be deciding too late.
     if (matches.containsArg("noplugin")) core.lua_runtime.setPluginsEnabled(false);
@@ -1187,9 +1346,10 @@ pub fn main(init: std.process.Init) !void {
             m.getSingleValue("ses-socket") orelse "",
             m.containsArg("no-autostart-ses"),
             .{
-                .remote = m.getSingleValue("remote") orelse "",
-                .user = m.getSingleValue("user") orelse "",
-                .identity = m.getSingleValue("identity") orelse "",
+                .remote = m.getSingleValue("remote") orelse root_remote_args.remote,
+                .user = m.getSingleValue("user") orelse root_remote_args.user,
+                .identity = m.getSingleValue("identity") orelse root_remote_args.identity,
+                .trust = m.getSingleValue("trust") orelse root_remote_args.trust,
             },
         );
         return;
@@ -1198,6 +1358,7 @@ pub fn main(init: std.process.Init) !void {
     if (matches.subcommandMatches("detach")) |m| {
         const instance = profileArg(m);
         if (instance.len > 0) setInstanceFromCli(instance);
+        applyCliRemote(m);
         try cli_cmds.runDetach(allocator, m.getSingleValue("target") orelse "");
         return;
     }
@@ -1218,9 +1379,10 @@ pub fn main(init: std.process.Init) !void {
             m.getSingleValue("ses-socket") orelse "",
             m.containsArg("no-autostart-ses"),
             .{
-                .remote = m.getSingleValue("remote") orelse "",
-                .user = m.getSingleValue("user") orelse "",
-                .identity = m.getSingleValue("identity") orelse "",
+                .remote = m.getSingleValue("remote") orelse root_remote_args.remote,
+                .user = m.getSingleValue("user") orelse root_remote_args.user,
+                .identity = m.getSingleValue("identity") orelse root_remote_args.identity,
+                .trust = m.getSingleValue("trust") orelse root_remote_args.trust,
             },
             false,
         );
@@ -1230,6 +1392,7 @@ pub fn main(init: std.process.Init) !void {
     if (matches.subcommandMatches("list")) |m| {
         const instance = profileArg(m);
         if (instance.len > 0) setInstanceFromCli(instance);
+        applyCliRemote(m);
         try cli_cmds.runList(allocator, m.containsArg("details"), m.containsArg("json"), m.getSingleValue("dir") orelse "");
         return;
     }
@@ -1237,6 +1400,7 @@ pub fn main(init: std.process.Init) !void {
     if (matches.subcommandMatches("kill")) |m| {
         const instance = profileArg(m);
         if (instance.len > 0) setInstanceFromCli(instance);
+        applyCliRemote(m);
         try cli_cmds.runTerminalKill(allocator, m.getSingleValue("id") orelse "");
         return;
     }
@@ -1265,18 +1429,21 @@ pub fn main(init: std.process.Init) !void {
         if (ses_matches.subcommandMatches("list")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runList(allocator, m.containsArg("details"), m.containsArg("json"), m.getSingleValue("dir") orelse "");
             return;
         }
         if (ses_matches.subcommandMatches("detach")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runDetach(allocator, m.getSingleValue("target") orelse "");
             return;
         }
         if (ses_matches.subcommandMatches("kill")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runSesKill(allocator, m.getSingleValue("target") orelse "");
             return;
         }
@@ -1303,7 +1470,21 @@ pub fn main(init: std.process.Init) !void {
             return;
         }
         if (ses_matches.subcommandMatches("pipe")) |m| {
+            const instance = profileArg(m);
+            if (instance.len > 0) setInstanceFromCli(instance);
             try ses_pipe.run(allocator, m.getSingleValue("ses-socket") orelse "");
+            return;
+        }
+        if (ses_matches.subcommandMatches("serve-http")) |m| {
+            const instance = profileArg(m);
+            if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
+            try ses_serve_http.run(allocator, .{
+                .bind = m.getSingleValue("bind") orelse "",
+                .session_filter = m.getSingleValue("session") orelse "",
+                .read_only = m.containsArg("read-only"),
+                .no_auth = m.containsArg("no-auth"),
+            });
             return;
         }
     } else if (matches.subcommandMatches("allow")) |m| {
@@ -1405,9 +1586,108 @@ pub fn main(init: std.process.Init) !void {
                 m.getSingleValue("uuid") orelse "",
                 m.getSingleValue("name") orelse "",
                 m.getSingleValue("socket") orelse "",
-                m.containsArg("enter"),
-                m.getSingleValue("ctrl") orelse "",
-                m.getSingleValue("text") orelse "",
+                .{
+                    .enter = m.containsArg("enter"),
+                    .ctrl = m.getSingleValue("ctrl") orelse "",
+                    .key = m.getSingleValue("key") orelse "",
+                    .paste = m.containsArg("paste"),
+                    .stdin = m.containsArg("stdin"),
+                    .text = m.getSingleValue("text") orelse "",
+                },
+            );
+            return;
+        }
+        if (pod_matches.subcommandMatches("read")) |m| {
+            try commands.pod_send.runPodRead(
+                allocator,
+                m.getSingleValue("uuid") orelse "",
+                m.getSingleValue("name") orelse "",
+                m.getSingleValue("socket") orelse "",
+                .{
+                    .lines = try parseCountArg(m.getSingleValue("lines"), "lines"),
+                    .offset = try parseCountArg(m.getSingleValue("offset"), "offset"),
+                    .commands = try parseCountArg(m.getSingleValue("commands"), "commands"),
+                    .rows = m.getSingleValue("rows") orelse "",
+                    .viewport = m.containsArg("viewport"),
+                    .all = m.containsArg("all"),
+                    .prompt = m.containsArg("prompt"),
+                    .prompts = try parseCountArg(m.getSingleValue("prompts"), "prompts"),
+                    .format = m.getSingleValue("format") orelse "plain",
+                    .json = m.containsArg("json"),
+                },
+            );
+            return;
+        }
+        if (pod_matches.subcommandMatches("wait")) |m| {
+            const lines_val = try parseCountArg(m.getSingleValue("lines"), "lines");
+            const idle_ms: u64 = if (m.getSingleValue("idle-ms")) |raw|
+                std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--idle-ms wants a non-negative integer, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }
+            else
+                1500;
+            const timeout_ms: u64 = if (m.getSingleValue("timeout")) |raw|
+                std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--timeout wants a non-negative integer in ms, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }
+            else
+                0;
+            const interval_ms: u64 = if (m.getSingleValue("interval")) |raw|
+                @max(std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--interval wants a positive integer in ms, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }, 10)
+            else
+                100;
+            try commands.mux_wait.runPodWait(
+                allocator,
+                m.getSingleValue("uuid") orelse "",
+                m.getSingleValue("name") orelse "",
+                m.getSingleValue("socket") orelse "",
+                .{
+                    .until = m.getSingleValue("until") orelse "",
+                    .pattern = m.getSingleValue("pattern") orelse "",
+                    .lines = if (lines_val > 0) lines_val else 40,
+                    .idle_ms = idle_ms,
+                    .timeout_ms = timeout_ms,
+                    .interval_ms = interval_ms,
+                    .mirror_exit = m.containsArg("mirror-exit"),
+                    .print_output = m.containsArg("print"),
+                    .json = m.containsArg("json"),
+                },
+            );
+            return;
+        }
+        if (pod_matches.subcommandMatches("run")) |m| {
+            const lines_val = try parseCountArg(m.getSingleValue("lines"), "lines");
+            const timeout_ms: u64 = if (m.getSingleValue("timeout")) |raw|
+                std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--timeout wants a non-negative integer in ms, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }
+            else
+                0;
+            const idle_ms: u64 = if (m.getSingleValue("idle-ms")) |raw|
+                std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--idle-ms wants a non-negative integer, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }
+            else
+                0;
+            try commands.mux_run.runPodRun(
+                allocator,
+                m.getSingleValue("uuid") orelse "",
+                m.getSingleValue("name") orelse "",
+                m.getSingleValue("socket") orelse "",
+                .{
+                    .cmd = m.getSingleValue("command") orelse "",
+                    .timeout_ms = timeout_ms,
+                    .idle_ms = idle_ms,
+                    .lines = if (lines_val > 0) lines_val else 80,
+                    .json = m.containsArg("json"),
+                },
             );
             return;
         }
@@ -1482,9 +1762,10 @@ pub fn main(init: std.process.Init) !void {
                 m.getSingleValue("ses-socket") orelse "",
                 m.containsArg("no-autostart-ses"),
                 .{
-                    .remote = m.getSingleValue("remote") orelse "",
-                    .user = m.getSingleValue("user") orelse "",
-                    .identity = m.getSingleValue("identity") orelse "",
+                    .remote = m.getSingleValue("remote") orelse root_remote_args.remote,
+                    .user = m.getSingleValue("user") orelse root_remote_args.user,
+                    .identity = m.getSingleValue("identity") orelse root_remote_args.identity,
+                    .trust = m.getSingleValue("trust") orelse root_remote_args.trust,
                 },
                 // `hexe mux new` is always an explicit "give me a new one".
                 false,
@@ -1494,12 +1775,14 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("kill")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runTerminalKill(allocator, m.getSingleValue("id") orelse "");
             return;
         }
         if (mux_matches.subcommandMatches("close")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runTerminalKill(allocator, m.getSingleValue("id") orelse "");
             return;
         }
@@ -1514,9 +1797,10 @@ pub fn main(init: std.process.Init) !void {
                 m.getSingleValue("ses-socket") orelse "",
                 m.containsArg("no-autostart-ses"),
                 .{
-                    .remote = m.getSingleValue("remote") orelse "",
-                    .user = m.getSingleValue("user") orelse "",
-                    .identity = m.getSingleValue("identity") orelse "",
+                    .remote = m.getSingleValue("remote") orelse root_remote_args.remote,
+                    .user = m.getSingleValue("user") orelse root_remote_args.user,
+                    .identity = m.getSingleValue("identity") orelse root_remote_args.identity,
+                    .trust = m.getSingleValue("trust") orelse root_remote_args.trust,
                 },
             );
             return;
@@ -1524,12 +1808,14 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("detach")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runDetach(allocator, m.getSingleValue("target") orelse "");
             return;
         }
         if (mux_matches.subcommandMatches("list")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runList(allocator, m.containsArg("details"), m.containsArg("json"), m.getSingleValue("dir") orelse "");
             return;
         }
@@ -1584,13 +1870,19 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("send")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runSend(
                 allocator,
                 try paneTargetOf(m),
-                m.containsArg("broadcast"),
-                m.containsArg("enter"),
-                m.getSingleValue("ctrl") orelse "",
-                m.getSingleValue("text") orelse "",
+                .{
+                    .broadcast = m.containsArg("broadcast"),
+                    .enter = m.containsArg("enter"),
+                    .ctrl = m.getSingleValue("ctrl") orelse "",
+                    .key = m.getSingleValue("key") orelse "",
+                    .paste = m.containsArg("paste"),
+                    .stdin = m.containsArg("stdin"),
+                    .text = m.getSingleValue("text") orelse "",
+                },
             );
             return;
         }
@@ -1615,18 +1907,58 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("read")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runRead(
                 allocator,
                 try paneTargetOf(m),
-                try parseCountArg(m.getSingleValue("lines"), "lines"),
-                try parseCountArg(m.getSingleValue("commands"), "commands"),
-                m.getSingleValue("format") orelse "plain",
+                .{
+                    .lines = try parseCountArg(m.getSingleValue("lines"), "lines"),
+                    .offset = try parseCountArg(m.getSingleValue("offset"), "offset"),
+                    .commands = try parseCountArg(m.getSingleValue("commands"), "commands"),
+                    .rows = m.getSingleValue("rows") orelse "",
+                    .viewport = m.containsArg("viewport"),
+                    .all = m.containsArg("all"),
+                    .prompt = m.containsArg("prompt"),
+                    .prompts = try parseCountArg(m.getSingleValue("prompts"), "prompts"),
+                    .format = m.getSingleValue("format") orelse "plain",
+                    .json = m.containsArg("json"),
+                },
             );
+            return;
+        }
+        if (mux_matches.subcommandMatches("run")) |m| {
+            const instance = profileArg(m);
+            if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
+            const lines_val = try parseCountArg(m.getSingleValue("lines"), "lines");
+            const timeout_ms: u64 = if (m.getSingleValue("timeout")) |raw|
+                std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--timeout wants a non-negative integer in ms, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }
+            else
+                0;
+            const idle_ms: u64 = if (m.getSingleValue("idle-ms")) |raw|
+                std.fmt.parseInt(u64, raw, 10) catch {
+                    cli_ui.printErr("--idle-ms wants a non-negative integer, not '{s}'", .{raw});
+                    return error.InvalidArgument;
+                }
+            else
+                0;
+            try commands.mux_run.runTerminalRun(allocator, .{
+                .target = try paneTargetOf(m),
+                .cmd = m.getSingleValue("command") orelse "",
+                .timeout_ms = timeout_ms,
+                .idle_ms = idle_ms,
+                .lines = if (lines_val > 0) lines_val else 80,
+                .json = m.containsArg("json"),
+            });
             return;
         }
         if (mux_matches.subcommandMatches("info")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             try cli_cmds.runInfo(allocator, try paneTargetOf(m));
             return;
         }
@@ -1646,6 +1978,7 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("wait")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
+            applyCliRemote(m);
             const lines_val = try parseCountArg(m.getSingleValue("lines"), "lines");
             const idle_ms: u64 = if (m.getSingleValue("idle-ms")) |raw|
                 std.fmt.parseInt(u64, raw, 10) catch {
@@ -1676,6 +2009,7 @@ pub fn main(init: std.process.Init) !void {
                 .idle_ms = idle_ms,
                 .timeout_ms = timeout_ms,
                 .interval_ms = interval_ms,
+                .mirror_exit = m.containsArg("mirror-exit"),
                 .print_output = m.containsArg("print"),
                 .json = m.containsArg("json"),
             });
@@ -1721,6 +2055,27 @@ pub fn main(init: std.process.Init) !void {
                 m.getSingleValue("ses-socket") orelse "",
                 m.containsArg("no-autostart-ses"),
             );
+            return;
+        }
+    } else if (matches.subcommandMatches("gui")) |gui_matches| {
+        if (gui_matches.subcommandMatches("serve")) |m| {
+            const instance = profileArg(m);
+            if (instance.len > 0) setInstanceFromCli(instance);
+            const connect_opts = buildTerminalConnectOptions(
+                m.getSingleValue("ses-socket") orelse "",
+                m.containsArg("no-autostart-ses"),
+                .{
+                    .remote = m.getSingleValue("remote") orelse root_remote_args.remote,
+                    .user = m.getSingleValue("remote-user") orelse root_remote_args.user,
+                    .identity = m.getSingleValue("identity") orelse root_remote_args.identity,
+                    .trust = m.getSingleValue("trust") orelse root_remote_args.trust,
+                },
+            );
+            try gui_frontend.runServe(allocator, .{
+                .session_name = m.getSingleValue("name") orelse "gui",
+                .attach_target = m.getSingleValue("attach") orelse "",
+                .connect_options = connect_opts,
+            });
             return;
         }
     } else if (matches.subcommandMatches("shell")) |shp_matches| {
@@ -1950,7 +2305,10 @@ const RemoteConnectArgs = struct {
     remote: []const u8 = "",
     user: []const u8 = "",
     identity: []const u8 = "",
+    trust: []const u8 = "",
 };
+
+var root_remote_args: RemoteConnectArgs = .{};
 
 // Stable storage for the defaulted identity path (process-lifetime; the CLI
 // runs a single session).
@@ -1994,20 +2352,21 @@ fn buildTerminalConnectOptions(socket_path: []const u8, no_autostart_ses: bool, 
         .autostart_ses = !no_autostart_ses,
     };
     if (remote.remote.len > 0) {
-        // Parse host[:port].
-        if (std.mem.lastIndexOfScalar(u8, remote.remote, ':')) |ci| {
-            opts.remote_host = remote.remote[0..ci];
-            opts.remote_port = std.fmt.parseInt(u16, remote.remote[ci + 1 ..], 10) catch 0;
-        } else {
-            opts.remote_host = remote.remote;
-        }
-        // user: flag, else $USER (env slices persist for the process).
-        opts.remote_user = if (remote.user.len > 0) remote.user else core.compat.getenv("USER");
-        // identity: flag, else ~/.ssh/id_ed25519 built into stable storage.
+        const parsed = core.frontend_liblink_transport.parseRemoteSpec(remote.remote);
+        opts.remote_host = parsed.host;
+        opts.remote_port = parsed.port;
+        opts.remote_use_ssh = parsed.use_ssh;
+        opts.remote_trust = parseTrustMode(remote.trust);
+        opts.remote_user = if (remote.user.len > 0) remote.user else (parsed.user orelse core.compat.getenv("USER"));
         if (remote.identity.len > 0) {
             opts.remote_identity = remote.identity;
-        } else if (core.compat.getenv("HOME")) |home| {
-            opts.remote_identity = std.fmt.bufPrint(&remote_identity_buf, "{s}/.ssh/id_ed25519", .{home}) catch null;
+        } else if (!parsed.use_ssh) {
+            if (core.compat.getenv("HOME")) |home| {
+                opts.remote_identity = std.fmt.bufPrint(&remote_identity_buf, "{s}/.ssh/id_ed25519", .{home}) catch null;
+            }
+        }
+        if (core.compat.getenv("HEXE_INSTANCE")) |inst| {
+            if (inst.len > 0) opts.remote_instance = inst;
         }
     }
     return opts;

@@ -26,6 +26,8 @@ pub const FrameType = enum(u8) {
     refused = 6,
     /// Chunked ghostty.snapshot binary payload sent before `backlog_end`.
     snapshot = 7,
+    /// JSON observer event (prompt_start, command_end, status_changed).
+    event = 8,
 };
 
 /// Why the pod refused an observer. The distinction a client actually needs is

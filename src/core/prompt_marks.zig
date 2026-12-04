@@ -118,7 +118,57 @@ pub fn formatScreenHtmlAlloc(
     return raw;
 }
 
-fn lastLinesSelection(vt: *vt_mod.VT, n: usize) ?ghostty.Selection {
+pub const ScreenMeta = struct {
+    cols: u16,
+    rows: u16,
+    total_rows: u32,
+    cursor_x: u16,
+    cursor_y: u16,
+    alt_screen: bool,
+    command_running: bool,
+    last_exit_code: ?i32,
+    prompt_seq: u32,
+    command_end_seq: u32,
+    has_marks: bool,
+};
+
+pub fn collectMeta(vt: *vt_mod.VT) ScreenMeta {
+    const screen = vt.terminal.screens.active;
+    const cursor = vt.getCursor();
+    return .{
+        .cols = vt.terminal.cols,
+        .rows = vt.terminal.rows,
+        .total_rows = @intCast(screen.pages.total_rows),
+        .cursor_x = @intCast(cursor.x),
+        .cursor_y = @intCast(cursor.y),
+        .alt_screen = vt.inAltScreen(),
+        .command_running = vt.command_running,
+        .last_exit_code = vt.last_exit_code,
+        .prompt_seq = vt.prompt_seq,
+        .command_end_seq = vt.command_end_seq,
+        .has_marks = hasMarks(vt),
+    };
+}
+
+fn selectionFormattedAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    sel: ghostty.Selection,
+    emit: ghostty.formatter.Format,
+) ![]u8 {
+    if (emit == .plain) {
+        const z = try vt.terminal.screens.active.selectionString(allocator, .{ .sel = sel, .trim = true });
+        defer allocator.free(z);
+        const plain = std.mem.sliceTo(z, 0);
+        if (vt.stretch.count > 0) {
+            return stretch_mod.expandText(allocator, plain, &vt.stretch, vt.terminal.cols);
+        }
+        return try allocator.dupe(u8, plain);
+    }
+    return try formatSelectionAlloc(allocator, vt, sel, emit);
+}
+
+fn lastLinesOffsetSelection(vt: *vt_mod.VT, n: usize, offset: usize) ?ghostty.Selection {
     const screen = vt.terminal.screens.active;
     const screen_bottom = screen.pages.getBottomRight(.screen) orelse return null;
 
@@ -129,6 +179,21 @@ fn lastLinesSelection(vt: *vt_mod.VT, n: usize) ?ghostty.Selection {
             bottom = pin;
             break;
         }
+    }
+
+    if (offset > 0) {
+        var skip_it = bottom.rowIterator(.left_up, null);
+        var skipped: usize = 0;
+        var moved = false;
+        while (skip_it.next()) |pin| {
+            if (skipped == offset) {
+                bottom = pin;
+                moved = true;
+                break;
+            }
+            skipped += 1;
+        }
+        if (!moved) return null;
     }
 
     var top = bottom;
@@ -145,6 +210,10 @@ fn lastLinesSelection(vt: *vt_mod.VT, n: usize) ?ghostty.Selection {
     return ghostty.Selection.init(top, end, false);
 }
 
+fn lastLinesSelection(vt: *vt_mod.VT, n: usize) ?ghostty.Selection {
+    return lastLinesOffsetSelection(vt, n, 0);
+}
+
 /// The last `n` rows that have something on them, as plain text.
 pub fn lastLinesAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?[:0]const u8 {
     if (n == 0) return try allocator.dupeSentinel(u8, "", 0);
@@ -159,14 +228,308 @@ pub fn lastLinesFormattedAlloc(
     n: usize,
     emit: ghostty.formatter.Format,
 ) !?[]u8 {
+    return lastLinesOffsetFormattedAlloc(allocator, vt, n, 0, emit);
+}
+
+/// The last `n` rows, skipping `offset` rows from the bottom, formatted as `.plain`, `.vt`, or `.html`.
+pub fn lastLinesOffsetFormattedAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    n: usize,
+    offset: usize,
+    emit: ghostty.formatter.Format,
+) !?[]u8 {
     if (n == 0) return try allocator.alloc(u8, 0);
-    const sel = lastLinesSelection(vt, n) orelse return null;
-    if (emit == .plain) {
-        const z = try vt.terminal.screens.active.selectionString(allocator, .{ .sel = sel, .trim = true });
-        defer allocator.free(z);
-        return try allocator.dupe(u8, std.mem.sliceTo(z, 0));
+    const sel = lastLinesOffsetSelection(vt, n, offset) orelse return try allocator.alloc(u8, 0);
+    return try selectionFormattedAlloc(allocator, vt, sel, emit);
+}
+
+/// Visible viewport rows formatted as `.plain`, `.vt`, or `.html`.
+pub fn viewportFormattedAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    emit: ghostty.formatter.Format,
+) ![]u8 {
+    const screen = vt.terminal.screens.active;
+    const top = screen.pages.getTopLeft(.viewport);
+    const bottom = screen.pages.getBottomRight(.viewport) orelse top;
+    return try selectionFormattedAlloc(allocator, vt, ghostty.Selection.init(top, bottom, false), emit);
+}
+
+/// Entire retained scrollback and active screen formatted as `.plain`, `.vt`, or `.html`.
+pub fn allFormattedAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    emit: ghostty.formatter.Format,
+) ![]u8 {
+    const screen = vt.terminal.screens.active;
+    const top = screen.pages.getTopLeft(.screen);
+    const bottom = screen.pages.getBottomRight(.screen) orelse top;
+    return try selectionFormattedAlloc(allocator, vt, ghostty.Selection.init(top, bottom, false), emit);
+}
+
+/// Inclusive screen-row slice `[range_start, range_end]`. Negative indices count from the end (`-1` = last row).
+pub fn rowRangeFormattedAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    range_start: i32,
+    range_end: i32,
+    emit: ghostty.formatter.Format,
+) ![]u8 {
+    const screen = vt.terminal.screens.active;
+    const total: i64 = @intCast(screen.pages.total_rows);
+    if (total <= 0) return try allocator.alloc(u8, 0);
+
+    var s: i64 = if (range_start < 0) total + range_start else range_start;
+    var e: i64 = if (range_end < 0) total + range_end else range_end;
+    if (s < 0) s = 0;
+    if (e >= total) e = total - 1;
+    if (s > e or s >= total) return try allocator.alloc(u8, 0);
+
+    const start_pin = screen.pages.pin(.{ .screen = .{ .x = 0, .y = @intCast(s) } }) orelse return try allocator.alloc(u8, 0);
+    const last_x: u16 = if (vt.terminal.cols > 0) vt.terminal.cols - 1 else 0;
+    const end_pin = screen.pages.pin(.{ .screen = .{ .x = last_x, .y = @intCast(e) } }) orelse start_pin;
+    return try selectionFormattedAlloc(allocator, vt, ghostty.Selection.init(start_pin, end_pin, false), emit);
+}
+
+pub const CommandBlock = struct {
+    prompt: []u8,
+    command: []u8,
+    output: []u8,
+    exit_code: ?i32,
+    row_start: u32,
+    row_end: u32,
+
+    pub fn deinit(self: *CommandBlock, allocator: std.mem.Allocator) void {
+        allocator.free(self.prompt);
+        allocator.free(self.command);
+        allocator.free(self.output);
     }
-    return try formatSelectionAlloc(allocator, vt, sel, emit);
+};
+
+pub fn freeCommandBlocks(allocator: std.mem.Allocator, blocks: []CommandBlock) void {
+    for (blocks) |*b| b.deinit(allocator);
+    allocator.free(blocks);
+}
+
+fn extractHighlightPlainAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    sel: ghostty.Selection,
+) ![]u8 {
+    const z = try vt.terminal.screens.active.selectionString(allocator, .{ .sel = sel, .trim = true });
+    defer allocator.free(z);
+    const plain = std.mem.sliceTo(z, 0);
+    if (vt.stretch.count > 0) {
+        return stretch_mod.expandText(allocator, plain, &vt.stretch, vt.terminal.cols);
+    }
+    return try allocator.dupe(u8, plain);
+}
+
+fn extractPromptOnlyPlainAlloc(
+    allocator: std.mem.Allocator,
+    vt: *vt_mod.VT,
+    prm_hl: ?ghostty.highlight.Untracked,
+    inp_hl: ?ghostty.highlight.Untracked,
+) ![]u8 {
+    const prm = prm_hl orelse return try allocator.alloc(u8, 0);
+    if (inp_hl) |inp| {
+        const screen = vt.terminal.screens.active;
+        const ps = screen.pages.pointFromPin(.screen, prm.start) orelse return try allocator.alloc(u8, 0);
+        const is = screen.pages.pointFromPin(.screen, inp.start) orelse return try allocator.alloc(u8, 0);
+        if (is.screen.y < ps.screen.y or (is.screen.y == ps.screen.y and is.screen.x <= ps.screen.x)) {
+            return try allocator.alloc(u8, 0);
+        }
+        var end = inp.start;
+        if (end.x > 0) {
+            end.x -= 1;
+        } else if (end.up(1)) |prev_row| {
+            end = prev_row;
+            if (vt.terminal.cols > 0) end.x = @intCast(vt.terminal.cols - 1);
+        } else {
+            return try allocator.alloc(u8, 0);
+        }
+        return extractHighlightPlainAlloc(allocator, vt, ghostty.Selection.init(prm.start, end, false));
+    }
+    return extractHighlightPlainAlloc(allocator, vt, ghostty.Selection.init(prm.start, prm.end, false));
+}
+pub fn lastCommandBlocksAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT, n: usize) !?[]CommandBlock {
+    if (!hasMarks(vt)) return null;
+    if (n == 0) return try allocator.alloc(CommandBlock, 0);
+
+    const screen = vt.terminal.screens.active;
+    const bottom = screen.pages.getBottomRight(.screen) orelse return null;
+
+    var rev: std.ArrayList(CommandBlock) = .empty;
+    errdefer {
+        for (rev.items) |*b| b.deinit(allocator);
+        rev.deinit(allocator);
+    }
+
+    var it = bottom.promptIterator(.left_up, null);
+    var finished_idx: usize = 0;
+    var first_pin = true;
+    const active_prompt_unfinished = vt.prompt_seq > vt.command_end_seq;
+    while (it.next()) |prompt_pin| {
+        const is_first = first_pin;
+        first_pin = false;
+        const out_sel = promptOutputSelection(screen, prompt_pin);
+        const inp_hl = screen.pages.highlightSemanticContent(prompt_pin, .input);
+        const prm_hl = screen.pages.highlightSemanticContent(prompt_pin, .prompt);
+
+        if (is_first and out_sel == null and (active_prompt_unfinished or inp_hl == null)) continue;
+
+        const prompt_txt = try extractPromptOnlyPlainAlloc(allocator, vt, prm_hl, inp_hl);
+        errdefer allocator.free(prompt_txt);
+
+        const cmd_txt = if (inp_hl) |hl|
+            try extractHighlightPlainAlloc(allocator, vt, ghostty.Selection.init(hl.start, hl.end, false))
+        else
+            try allocator.alloc(u8, 0);
+        errdefer allocator.free(cmd_txt);
+
+        const out_txt = if (out_sel) |sel|
+            try extractHighlightPlainAlloc(allocator, vt, sel)
+        else
+            try allocator.alloc(u8, 0);
+        errdefer allocator.free(out_txt);
+
+        const row_start: u32 = if (screen.pages.pointFromPin(.screen, prompt_pin)) |pt| pt.screen.y else 0;
+        const end_pin = if (out_sel) |sel|
+            sel.end()
+        else if (inp_hl) |hl|
+            hl.end
+        else if (prm_hl) |hl|
+            hl.end
+        else
+            prompt_pin;
+        const row_end: u32 = if (screen.pages.pointFromPin(.screen, end_pin)) |pt| pt.screen.y else row_start;
+
+        const exit_code: ?i32 = if (is_first and vt.command_running)
+            null
+        else blk: {
+            const c = vt.recentExitCode(finished_idx);
+            finished_idx += 1;
+            break :blk c;
+        };
+
+        try rev.append(allocator, .{
+            .prompt = prompt_txt,
+            .command = cmd_txt,
+            .output = out_txt,
+            .exit_code = exit_code,
+            .row_start = row_start,
+            .row_end = row_end,
+        });
+        if (rev.items.len >= n) break;
+    }
+
+    std.mem.reverse(CommandBlock, rev.items);
+    return try rev.toOwnedSlice(allocator);
+}
+
+pub const CurrentPrompt = struct {
+    prompt: []u8,
+    input: []u8,
+    row: u32,
+    command_running: bool,
+
+    pub fn deinit(self: *CurrentPrompt, allocator: std.mem.Allocator) void {
+        allocator.free(self.prompt);
+        allocator.free(self.input);
+    }
+};
+
+/// Extract the newest OSC 133 prompt and currently typed input line.
+pub fn currentPromptAlloc(allocator: std.mem.Allocator, vt: *vt_mod.VT) !?CurrentPrompt {
+    if (!hasMarks(vt)) return null;
+    const screen = vt.terminal.screens.active;
+    const bottom = screen.pages.getBottomRight(.screen) orelse return null;
+    var it = bottom.promptIterator(.left_up, null);
+    const prompt_pin = it.next() orelse return null;
+
+    const prm_hl = screen.pages.highlightSemanticContent(prompt_pin, .prompt);
+    const inp_hl = screen.pages.highlightSemanticContent(prompt_pin, .input);
+
+    const prompt_txt = try extractPromptOnlyPlainAlloc(allocator, vt, prm_hl, inp_hl);
+    errdefer allocator.free(prompt_txt);
+
+    const input_txt = if (inp_hl) |hl|
+        try extractHighlightPlainAlloc(allocator, vt, ghostty.Selection.init(hl.start, hl.end, false))
+    else
+        try allocator.alloc(u8, 0);
+    errdefer allocator.free(input_txt);
+
+    const row: u32 = if (screen.pages.pointFromPin(.screen, prompt_pin)) |pt| pt.screen.y else 0;
+    return .{
+        .prompt = prompt_txt,
+        .input = input_txt,
+        .row = row,
+        .command_running = vt.command_running,
+    };
+}
+
+pub fn appendJsonString(allocator: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
+    try out.append(allocator, '"');
+    for (text) |b| {
+        switch (b) {
+            '"' => try out.appendSlice(allocator, "\\\""),
+            '\\' => try out.appendSlice(allocator, "\\\\"),
+            '\n' => try out.appendSlice(allocator, "\\n"),
+            '\r' => try out.appendSlice(allocator, "\\r"),
+            '\t' => try out.appendSlice(allocator, "\\t"),
+            0x00...0x08, 0x0b, 0x0c, 0x0e...0x1f => {
+                var buf: [6]u8 = undefined;
+                const esc = std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{b}) catch continue;
+                try out.appendSlice(allocator, esc);
+            },
+            else => try out.append(allocator, b),
+        }
+    }
+    try out.append(allocator, '"');
+}
+
+pub fn formatCommandBlocksJsonAlloc(allocator: std.mem.Allocator, blocks: []const CommandBlock) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.append(allocator, '[');
+    for (blocks, 0..) |b, i| {
+        if (i > 0) try out.append(allocator, ',');
+        try out.appendSlice(allocator, "{\"prompt\":");
+        try appendJsonString(allocator, &out, b.prompt);
+        try out.appendSlice(allocator, ",\"command\":");
+        try appendJsonString(allocator, &out, b.command);
+        try out.appendSlice(allocator, ",\"output\":");
+        try appendJsonString(allocator, &out, b.output);
+        if (b.exit_code) |code| {
+            var num_buf: [24]u8 = undefined;
+            const s = std.fmt.bufPrint(&num_buf, ",\"exit_code\":{d}", .{code}) catch ",\"exit_code\":null";
+            try out.appendSlice(allocator, s);
+        } else {
+            try out.appendSlice(allocator, ",\"exit_code\":null");
+        }
+        var row_buf: [64]u8 = undefined;
+        const rows = std.fmt.bufPrint(&row_buf, ",\"row_start\":{d},\"row_end\":{d}}}", .{ b.row_start, b.row_end }) catch "}";
+        try out.appendSlice(allocator, rows);
+    }
+    try out.append(allocator, ']');
+    return out.toOwnedSlice(allocator);
+}
+
+pub fn formatCurrentPromptJsonAlloc(allocator: std.mem.Allocator, cur: CurrentPrompt) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.appendSlice(allocator, "{\"prompt\":");
+    try appendJsonString(allocator, &out, cur.prompt);
+    try out.appendSlice(allocator, ",\"input\":");
+    try appendJsonString(allocator, &out, cur.input);
+    var tail_buf: [64]u8 = undefined;
+    const tail = std.fmt.bufPrint(&tail_buf, ",\"row\":{d},\"command_running\":{s}}}", .{
+        cur.row,
+        if (cur.command_running) "true" else "false",
+    }) catch "}";
+    try out.appendSlice(allocator, tail);
+    return out.toOwnedSlice(allocator);
 }
 
 /// The output of the last `n` commands, oldest first.
@@ -194,10 +557,15 @@ const CommandSelection = union(enum) {
 fn lastCommandsSelection(vt: *vt_mod.VT, n: usize) CommandSelection {
     const screen = vt.terminal.screens.active;
     const bottom = screen.pages.getBottomRight(.screen) orelse return .none;
+    const active_prompt_unfinished = vt.prompt_seq > vt.command_end_seq;
     if (n <= 1) {
         var it = bottom.promptIterator(.left_up, null);
+        var first_pin = true;
         while (it.next()) |prompt_pin| {
+            const is_first = first_pin;
+            first_pin = false;
             if (promptOutputSelection(screen, prompt_pin)) |sel| return .{ .selection = sel };
+            if (is_first and active_prompt_unfinished) continue;
             if (promptHasInput(screen, prompt_pin)) return .empty;
         }
         return .none;
@@ -208,10 +576,13 @@ fn lastCommandsSelection(vt: *vt_mod.VT, n: usize) CommandSelection {
     var newest_sel: ?ghostty.Selection = null;
     var oldest_sel: ?ghostty.Selection = null;
     var blocks: usize = 0;
+    var first_pin = true;
 
     while (it.next()) |prompt_pin| {
+        const is_first = first_pin;
+        first_pin = false;
         const out_sel = promptOutputSelection(screen, prompt_pin);
-        if (out_sel == null and !promptHasInput(screen, prompt_pin)) continue;
+        if (out_sel == null and ((is_first and active_prompt_unfinished) or !promptHasInput(screen, prompt_pin))) continue;
         if (out_sel) |s| {
             if (newest_sel == null) newest_sel = s;
             oldest_sel = s;
@@ -474,4 +845,49 @@ test "lastLinesFormattedAlloc emits plain, styled VT, and self-contained HTML" {
     defer std.testing.allocator.free(html);
     try std.testing.expect(std.mem.indexOf(u8, html, "<style>:root{") != null);
     try std.testing.expect(std.mem.indexOf(u8, html, "RED_BOLD") != null);
+}
+
+test "structured OSC 133 command blocks, current prompt, row range, and meta" {
+    const alloc = std.testing.allocator;
+    var vt: vt_mod.VT = .{};
+    try vt.init(alloc, 30, 6);
+    defer vt.deinit();
+    vt.enableSemanticTracking();
+
+    try vt.feed("\x1b]133;A\x07$ \x1b]133;B\x07echo ok\r\n\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07");
+    try vt.feed("\x1b]133;A\x07$ \x1b]133;B\x07false\r\n\x1b]133;C\x07err\r\n\x1b]133;D;7\x07");
+    try vt.feed("\x1b]133;A\x07$ \x1b]133;B\x07typing now");
+
+    const meta = collectMeta(&vt);
+    try std.testing.expectEqual(@as(u16, 30), meta.cols);
+    try std.testing.expectEqual(@as(u16, 6), meta.rows);
+    try std.testing.expect(!meta.command_running);
+    try std.testing.expectEqual(@as(?i32, 7), meta.last_exit_code);
+    try std.testing.expectEqual(@as(u32, 3), meta.prompt_seq);
+    try std.testing.expectEqual(@as(u32, 2), meta.command_end_seq);
+    try std.testing.expect(meta.has_marks);
+
+    const blocks = (try lastCommandBlocksAlloc(alloc, &vt, 2)).?;
+    defer freeCommandBlocks(alloc, blocks);
+    try std.testing.expectEqual(@as(usize, 2), blocks.len);
+    try std.testing.expectEqualStrings("echo ok", blocks[0].command);
+    try std.testing.expectEqualStrings("ok", blocks[0].output);
+    try std.testing.expectEqual(@as(?i32, 0), blocks[0].exit_code);
+    try std.testing.expectEqualStrings("false", blocks[1].command);
+    try std.testing.expectEqualStrings("err", blocks[1].output);
+    try std.testing.expectEqual(@as(?i32, 7), blocks[1].exit_code);
+
+    var cur = (try currentPromptAlloc(alloc, &vt)).?;
+    defer cur.deinit(alloc);
+    try std.testing.expectEqualStrings("$", std.mem.trim(u8, cur.prompt, " "));
+    try std.testing.expectEqualStrings("typing now", cur.input);
+
+    const range = try rowRangeFormattedAlloc(alloc, &vt, 0, 1, .plain);
+    defer alloc.free(range);
+    try std.testing.expect(std.mem.indexOf(u8, range, "echo ok") != null);
+    try std.testing.expect(std.mem.indexOf(u8, range, "ok") != null);
+
+    const vp = try viewportFormattedAlloc(alloc, &vt, .plain);
+    defer alloc.free(vp);
+    try std.testing.expect(std.mem.indexOf(u8, vp, "typing now") != null);
 }

@@ -1,13 +1,27 @@
 pub const actions = @import("actions.zig");
+pub const api_server = @import("api_server.zig");
 pub const capabilities = @import("capabilities.zig");
+pub const controller = @import("controller.zig");
 pub const ctl_events = @import("ctl_events.zig");
 pub const ctl_payloads = @import("ctl_payloads.zig");
 pub const events = @import("events.zig");
 pub const host_protocol = @import("host_protocol.zig");
 pub const host_session = @import("host_session.zig");
+pub const pane_runtime = @import("pane_runtime.zig");
 pub const ses_events = @import("ses_events.zig");
 pub const vt_events = @import("vt_events.zig");
+pub const vt_write_queue = @import("vt_write_queue.zig");
 pub const view_model = @import("view_model.zig");
+
+pub const PaneRuntime = pane_runtime.PaneRuntime;
+pub const ControllerApiServer = api_server.ControllerApiServer;
+pub const SessionController = controller.SessionController;
+pub const TransportSink = controller.TransportSink;
+pub const ChromeSnapshot = controller.ChromeSnapshot;
+pub const TabSummary = controller.TabSummary;
+pub const FloatWindowSummary = controller.FloatWindowSummary;
+pub const PopupSnapshot = controller.PopupSnapshot;
+pub const TickResult = controller.TickResult;
 
 pub const ActionRequest = actions.ActionRequest;
 pub const ActionApplyResult = actions.ActionApplyResult;
@@ -88,16 +102,21 @@ pub const VtFrameReadResult = vt_events.VtFrameReadResult;
 pub const drainMuxVtFrames = vt_events.drainMuxVtFrames;
 pub const MuxVtReader = vt_events.MuxVtReader;
 pub const readMuxVtFrame = vt_events.readMuxVtFrame;
+pub const VtWriteQueue = vt_write_queue.Queue;
 
 test {
     _ = actions;
+    _ = api_server;
     _ = capabilities;
+    _ = controller;
     _ = ctl_events;
     _ = ctl_payloads;
     _ = events;
     _ = host_protocol;
     _ = host_session;
+    _ = pane_runtime;
     _ = ses_events;
     _ = vt_events;
+    _ = vt_write_queue;
     _ = view_model;
 }

@@ -33,7 +33,7 @@ const PendingRequestKind = enum { shp, aux_input };
 
 /// Largest request body the pod will buffer for a one-shot connection. Matches
 /// the stack buffers the inline handlers used before they were deferred.
-const POD_REQUEST_BUF_LEN: usize = 8192;
+const POD_REQUEST_BUF_LEN: usize = 64 * 1024;
 
 /// Payload length of a wire.ControlHeader, for the SHP request reader.
 fn shpPayloadLen(hdr: []const u8) u32 {
@@ -478,6 +478,7 @@ fn applyPasswordMode(vt: *core.VT, has_vt_output: *bool, scrollback_truncated: *
             .continuation_max_bytes = core.vt.SNAPSHOT_MAX_CONTINUATION_BYTES,
             .enable_kitty_responses = false,
         }) catch {};
+        vt.enableSemanticTracking();
         has_vt_output.* = false;
         scrollback_truncated.* = false;
     }
@@ -528,7 +529,13 @@ const Pod = struct {
     // OSC 7 CWD tracking
     osc7_scanner: Osc7Scanner = .{},
     osc7_cwd: ?[]u8 = null,
+    status_state: core.pane_status.State = .{},
+    osc_state: PodOscState = .idle,
+    osc_buf: [512]u8 = undefined,
+    osc_len: usize = 0,
     vt_client_ever_attached: bool = false,
+
+    const PodOscState = enum { idle, saw_esc, in_osc, in_osc_esc };
 
     const RunOptions = struct {
         write_meta: bool,
@@ -583,6 +590,7 @@ const Pod = struct {
             .enable_kitty_responses = false,
         });
         errdefer vt.deinit();
+        vt.enableSemanticTracking();
 
         var reader = try pod_protocol.Reader.init(allocator, pod_protocol.MAX_FRAME_LEN);
         errdefer reader.deinit(allocator);
@@ -1476,6 +1484,9 @@ const Pod = struct {
         } else if (handshake[0] == wire.POD_HANDSHAKE_AUX_READ) {
             debugLog("accept: read control fd={d}", .{conn.fd});
             self.acceptReadControl(conn);
+        } else if (handshake[0] == wire.POD_HANDSHAKE_AUX_READ_V2) {
+            debugLog("accept: read control v2 fd={d}", .{conn.fd});
+            self.acceptReadControlV2(conn);
         } else {
             debugLog("accept: unknown handshake 0x{x:0>2} fd={d}", .{ handshake[0], conn.fd });
             var tmp_conn = conn;
@@ -1591,6 +1602,157 @@ const Pod = struct {
         }
     }
 
+    fn buildReadMetaReply(self: *Pod, outcome: wire.PodReadOutcome, text_len: usize) wire.PodReadReplyV2 {
+        const meta = core.prompt_marks.collectMeta(self.vt);
+        var flags: u8 = 0;
+        if (self.scrollback_truncated) flags |= wire.PodReadFlag.truncated;
+        if (meta.alt_screen) flags |= wire.PodReadFlag.alt_screen;
+        if (meta.command_running) flags |= wire.PodReadFlag.command_running;
+        if (meta.has_marks) flags |= wire.PodReadFlag.has_marks;
+        if (meta.last_exit_code != null) flags |= wire.PodReadFlag.has_exit_code;
+        if (self.password_mode) flags |= wire.PodReadFlag.password_mode;
+        return .{
+            .outcome = @intFromEnum(outcome),
+            .flags = flags,
+            .status = @intFromEnum(self.status_state.status),
+            .cols = meta.cols,
+            .rows = meta.rows,
+            .cursor_x = meta.cursor_x,
+            .cursor_y = meta.cursor_y,
+            .total_rows = meta.total_rows,
+            .prompt_seq = meta.prompt_seq,
+            .command_end_seq = meta.command_end_seq,
+            .last_exit_code = meta.last_exit_code orelse 0,
+            .text_len = @intCast(text_len),
+        };
+    }
+
+    fn writeReadReplyV2(self: *Pod, fd: posix.fd_t, outcome: wire.PodReadOutcome, text: []const u8) void {
+        const reply = self.buildReadMetaReply(outcome, text.len);
+        wire.writeAllTimeout(fd, std.mem.asBytes(&reply), SHARE_CTL_TIMEOUT_MS) catch |err| {
+            debugLog("read control v2: reply header failed: {s}", .{@errorName(err)});
+            return;
+        };
+        if (text.len == 0) return;
+        wire.writeAllTimeout(fd, text, SHARE_CTL_TIMEOUT_MS) catch |err| {
+            debugLog("read control v2: reply body failed: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// Answer a structured v2 read request (rows, viewport, all, prompts, current_prompt, or meta).
+    fn acceptReadControlV2(self: *Pod, conn: core.IpcConnection) void {
+        var ctl = conn;
+        defer ctl.close();
+
+        var req: wire.PodReadRequestV2 = undefined;
+        wire.readExactTimeout(ctl.fd, std.mem.asBytes(&req), SHARE_CTL_TIMEOUT_MS) catch |err| {
+            debugLog("read control v2: no request on fd={d}: {s}", .{ ctl.fd, @errorName(err) });
+            return;
+        };
+
+        const mode = req.readMode() orelse {
+            self.writeReadReplyV2(ctl.fd, .unreadable, "");
+            return;
+        };
+        const fmt: core.vt.ghostty.formatter.Format = switch (req.readFormat() orelse .plain) {
+            .plain => .plain,
+            .vt => .vt,
+            .html => .html,
+        };
+
+        if (mode == .meta) {
+            self.writeReadReplyV2(ctl.fd, .ok, "");
+            return;
+        }
+
+        if (self.password_mode or !self.has_vt_output) {
+            switch (mode) {
+                .commands, .prompts, .current_prompt => self.writeReadReplyV2(ctl.fd, .no_marks, ""),
+                else => self.writeReadReplyV2(ctl.fd, .ok, ""),
+            }
+            return;
+        }
+
+        switch (mode) {
+            .lines => {
+                const text = core.prompt_marks.lastLinesOffsetFormattedAlloc(self.allocator, self.vt, req.count, req.offset, fmt) catch {
+                    self.writeReadReplyV2(ctl.fd, .unreadable, "");
+                    return;
+                };
+                defer if (text) |t| self.allocator.free(t);
+                self.writeReadReplyV2(ctl.fd, .ok, text orelse "");
+            },
+            .commands => {
+                const text = core.prompt_marks.lastCommandsFormattedAlloc(self.allocator, self.vt, req.count, fmt) catch {
+                    self.writeReadReplyV2(ctl.fd, .unreadable, "");
+                    return;
+                };
+                defer if (text) |t| self.allocator.free(t);
+                if (text) |t| self.writeReadReplyV2(ctl.fd, .ok, t) else self.writeReadReplyV2(ctl.fd, .no_marks, "");
+            },
+            .viewport => {
+                const text = core.prompt_marks.viewportFormattedAlloc(self.allocator, self.vt, fmt) catch {
+                    self.writeReadReplyV2(ctl.fd, .unreadable, "");
+                    return;
+                };
+                defer self.allocator.free(text);
+                self.writeReadReplyV2(ctl.fd, .ok, text);
+            },
+            .all => {
+                const text = core.prompt_marks.allFormattedAlloc(self.allocator, self.vt, fmt) catch {
+                    self.writeReadReplyV2(ctl.fd, .unreadable, "");
+                    return;
+                };
+                defer self.allocator.free(text);
+                self.writeReadReplyV2(ctl.fd, .ok, text);
+            },
+            .range => {
+                const text = core.prompt_marks.rowRangeFormattedAlloc(self.allocator, self.vt, req.range_start, req.range_end, fmt) catch {
+                    self.writeReadReplyV2(ctl.fd, .unreadable, "");
+                    return;
+                };
+                defer self.allocator.free(text);
+                self.writeReadReplyV2(ctl.fd, .ok, text);
+            },
+            .prompts => {
+                const blocks = core.prompt_marks.lastCommandBlocksAlloc(self.allocator, self.vt, req.count) catch {
+                    self.writeReadReplyV2(ctl.fd, .unreadable, "");
+                    return;
+                };
+                if (blocks) |b| {
+                    defer core.prompt_marks.freeCommandBlocks(self.allocator, b);
+                    const json = core.prompt_marks.formatCommandBlocksJsonAlloc(self.allocator, b) catch {
+                        self.writeReadReplyV2(ctl.fd, .unreadable, "");
+                        return;
+                    };
+                    defer self.allocator.free(json);
+                    self.writeReadReplyV2(ctl.fd, .ok, json);
+                } else {
+                    self.writeReadReplyV2(ctl.fd, .no_marks, "");
+                }
+            },
+            .current_prompt => {
+                const cur_opt = core.prompt_marks.currentPromptAlloc(self.allocator, self.vt) catch {
+                    self.writeReadReplyV2(ctl.fd, .unreadable, "");
+                    return;
+                };
+                if (cur_opt) |cur_val| {
+                    var cur = cur_val;
+                    defer cur.deinit(self.allocator);
+                    const json = core.prompt_marks.formatCurrentPromptJsonAlloc(self.allocator, cur) catch {
+                        self.writeReadReplyV2(ctl.fd, .unreadable, "");
+                        return;
+                    };
+                    defer self.allocator.free(json);
+                    self.writeReadReplyV2(ctl.fd, .ok, json);
+                } else {
+                    self.writeReadReplyV2(ctl.fd, .no_marks, "");
+                }
+            },
+            .meta => unreachable,
+        }
+    }
+
     fn replyRead(
         self: *Pod,
         fd: posix.fd_t,
@@ -1692,17 +1854,167 @@ const Pod = struct {
         if (dropped) self.publishObservers();
     }
 
+    fn applyPodOsc(self: *Pod, seq: []const u8) bool {
+        const semi = std.mem.indexOfScalar(u8, seq, ';') orelse return false;
+        const code = std.fmt.parseInt(u32, seq[0..semi], 10) catch return false;
+        const params = seq[semi + 1 ..];
+
+        if (code == core.stretch.OSC) {
+            switch (self.vt.stretch.apply(params)) {
+                .ignore, .have => {},
+                .begin => self.vt.stretchBegin(),
+                .end => self.vt.stretchEnd(),
+                .fill => |id| self.vt.printStretchFill(id),
+            }
+            return true;
+        }
+        if (code == core.pane_status.OSC) {
+            const now_ms = core.compat.milliTimestamp();
+            switch (self.status_state.applyOsc(params, false, now_ms)) {
+                .ignore, .have => {},
+                .changed => |ch| {
+                    var ev_buf: [320]u8 = undefined;
+                    var out: std.ArrayList(u8) = .empty;
+                    defer out.deinit(self.allocator);
+                    out.appendSlice(self.allocator, "{\"kind\":\"status_changed\",\"status\":\"") catch return true;
+                    out.appendSlice(self.allocator, ch.status.toString()) catch return true;
+                    out.appendSlice(self.allocator, "\",\"note\":") catch return true;
+                    core.prompt_marks.appendJsonString(self.allocator, &out, self.status_state.note() orelse "") catch return true;
+                    out.append(self.allocator, '}') catch return true;
+                    _ = &ev_buf;
+                    self.broadcastToObservers(.event, out.items);
+                },
+            }
+            return true;
+        }
+        return false;
+    }
+
+    fn feedPodVt(self: *Pod, data: []const u8) void {
+        if (self.osc_state == .idle and std.mem.indexOfAny(u8, data, "\x1b\x9d") == null) {
+            self.vt.feed(data) catch {};
+            return;
+        }
+
+        var plain_start: usize = 0;
+        var i: usize = 0;
+        while (i < data.len) : (i += 1) {
+            const b = data[i];
+            switch (self.osc_state) {
+                .idle => {
+                    if (b == 0x1b) {
+                        if (i > plain_start) self.vt.feed(data[plain_start..i]) catch {};
+                        self.osc_state = .saw_esc;
+                        plain_start = i + 1;
+                    } else if (b == 0x9d) {
+                        if (i > plain_start) self.vt.feed(data[plain_start..i]) catch {};
+                        self.osc_len = 0;
+                        self.osc_state = .in_osc;
+                        plain_start = i + 1;
+                    }
+                },
+                .saw_esc => {
+                    if (b == ']') {
+                        self.osc_len = 0;
+                        self.osc_state = .in_osc;
+                        plain_start = i + 1;
+                    } else if (b == 0x1b) {
+                        const esc = [_]u8{0x1b};
+                        self.vt.feed(&esc) catch {};
+                        plain_start = i + 1;
+                    } else {
+                        const esc_pair = [_]u8{ 0x1b, b };
+                        self.vt.feed(&esc_pair) catch {};
+                        self.osc_state = .idle;
+                        plain_start = i + 1;
+                    }
+                },
+                .in_osc => {
+                    if (b == 0x07 or b == 0x9c) {
+                        const seq = self.osc_buf[0..self.osc_len];
+                        if (!self.applyPodOsc(seq)) {
+                            self.vt.feed("\x1b]") catch {};
+                            self.vt.feed(seq) catch {};
+                            const term = [_]u8{b};
+                            self.vt.feed(&term) catch {};
+                        }
+                        self.osc_len = 0;
+                        self.osc_state = .idle;
+                        plain_start = i + 1;
+                    } else if (b == 0x1b) {
+                        self.osc_state = .in_osc_esc;
+                        plain_start = i + 1;
+                    } else if (self.osc_len < self.osc_buf.len) {
+                        self.osc_buf[self.osc_len] = b;
+                        self.osc_len += 1;
+                        plain_start = i + 1;
+                    } else {
+                        self.vt.feed("\x1b]") catch {};
+                        self.vt.feed(self.osc_buf[0..self.osc_len]) catch {};
+                        const cur = [_]u8{b};
+                        self.vt.feed(&cur) catch {};
+                        self.osc_len = 0;
+                        self.osc_state = .idle;
+                        plain_start = i + 1;
+                    }
+                },
+                .in_osc_esc => {
+                    if (b == '\\') {
+                        const seq = self.osc_buf[0..self.osc_len];
+                        if (!self.applyPodOsc(seq)) {
+                            self.vt.feed("\x1b]") catch {};
+                            self.vt.feed(seq) catch {};
+                            self.vt.feed("\x1b\\") catch {};
+                        }
+                        self.osc_len = 0;
+                        self.osc_state = .idle;
+                        plain_start = i + 1;
+                    } else {
+                        self.vt.feed("\x1b]") catch {};
+                        self.vt.feed(self.osc_buf[0..self.osc_len]) catch {};
+                        const esc_pair = [_]u8{ 0x1b, b };
+                        self.vt.feed(&esc_pair) catch {};
+                        self.osc_len = 0;
+                        self.osc_state = .idle;
+                        plain_start = i + 1;
+                    }
+                },
+            }
+        }
+        if (self.osc_state == .idle and plain_start < data.len) {
+            self.vt.feed(data[plain_start..]) catch {};
+        }
+    }
+
+    fn broadcastPodVtEvents(self: *Pod) void {
+        var ev_buf: [32]core.vt.VtEvent = undefined;
+        const events = self.vt.takeVtEvents(&ev_buf);
+        for (events) |ev| {
+            var json_buf: [128]u8 = undefined;
+            const payload: ?[]const u8 = switch (ev) {
+                .prompt_start => std.fmt.bufPrint(&json_buf, "{{\"kind\":\"prompt_start\",\"seq\":{d}}}", .{self.vt.prompt_seq}) catch null,
+                .command_end => |ce| if (ce.exit_code) |code|
+                    std.fmt.bufPrint(&json_buf, "{{\"kind\":\"command_end\",\"seq\":{d},\"exit_code\":{d}}}", .{ self.vt.command_end_seq, code }) catch null
+                else
+                    std.fmt.bufPrint(&json_buf, "{{\"kind\":\"command_end\",\"seq\":{d},\"exit_code\":null}}", .{self.vt.command_end_seq}) catch null,
+                else => null,
+            };
+            if (payload) |p| self.broadcastToObservers(.event, p);
+        }
+    }
+
     fn processPtyOutput(self: *Pod, data: []const u8) void {
         self.scanOutputMetadata(data);
         if (!self.password_mode and data.len > 0) {
             const pri_before = if (self.vt.terminal.screens.get(.primary)) |s| s.pages.pages.first else null;
-            self.vt.feed(data) catch {};
+            self.feedPodVt(data);
             self.has_vt_output = true;
             if (self.vt.terminal.screens.get(.primary)) |s| {
                 if (pri_before != null and s.pages.pages.first != pri_before and s.pages.total_rows > s.pages.rows) {
                     self.scrollback_truncated = true;
                 }
             }
+            self.broadcastPodVtEvents();
         }
         if (self.client) |*client| {
             pod_protocol.writeFrameBounded(client, .output, data, CLIENT_WRITE_TIMEOUT_MS) catch {
@@ -1881,26 +2193,32 @@ const Pod = struct {
     /// connection was served or dropped and its entry must go.
     fn advancePodRequest(self: *Pod, pr: *PendingPodRequest) PodHandshakeProgress {
         var scratch: [POD_REQUEST_BUF_LEN]u8 = undefined;
-        switch (pr.reader.next(pr.fd, &scratch, self.allocator)) {
-            .none => return .pending,
-            .closed, .failed => {
-                debugLog("pod request: stream ended early fd={d}", .{pr.fd});
-                self.finishPodRequest(pr);
-                return .done;
-            },
-            .oversize => |len| {
-                debugLog("pod request: frame too large len={d} fd={d}", .{ len, pr.fd });
-                self.finishPodRequest(pr);
-                return .done;
-            },
-            .frame => |frame| {
-                switch (pr.kind) {
-                    .shp => self.handleShpRequest(frame.hdr, frame.payload),
-                    .aux_input => self.handleAuxInputRequest(frame.hdr, frame.payload),
-                }
-                self.finishPodRequest(pr);
-                return .done;
-            },
+        while (true) {
+            switch (pr.reader.next(pr.fd, &scratch, self.allocator)) {
+                .none => return .pending,
+                .closed, .failed => {
+                    self.finishPodRequest(pr);
+                    return .done;
+                },
+                .oversize => |len| {
+                    debugLog("pod request: frame too large len={d} fd={d}", .{ len, pr.fd });
+                    self.finishPodRequest(pr);
+                    return .done;
+                },
+                .frame => |frame| {
+                    switch (pr.kind) {
+                        .shp => {
+                            self.handleShpRequest(frame.hdr, frame.payload);
+                            self.finishPodRequest(pr);
+                            return .done;
+                        },
+                        .aux_input => {
+                            self.handleAuxInputRequest(frame.hdr, frame.payload);
+                            continue;
+                        },
+                    }
+                },
+            }
         }
     }
 

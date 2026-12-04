@@ -60,6 +60,8 @@ pub const SES_HANDSHAKE_POD_CTL: u8 = 0x03;
 
 /// Sent by CLI tool to SES for one-shot requests (focus_move, exit_intent, float).
 pub const SES_HANDSHAKE_CLI: u8 = 0x04;
+/// Sent by CLI tool to SES to stream raw pod_protocol observer frames for a pane UUID.
+pub const SES_HANDSHAKE_CLI_OBSERVE: u8 = 0x05;
 
 /// Sent by SES to POD to open the VT data channel (③).
 pub const POD_HANDSHAKE_SES_VT: u8 = 0x01;
@@ -91,12 +93,71 @@ pub const POD_HANDSHAKE_AUX_CONTROL: u8 = 0x05;
 /// the cost off the output path entirely -- the pod must never be slowed down
 /// draining the pty.
 pub const POD_HANDSHAKE_AUX_READ: u8 = 0x06;
+pub const POD_HANDSHAKE_AUX_READ_V2: u8 = 0x07;
 
 pub const PodReadMode = enum(u8) {
     /// The last `count` rows that have anything on them.
     lines = 1,
     /// The output of the last `count` commands. Needs OSC 133 marks.
     commands = 2,
+};
+
+pub const PodReadModeV2 = enum(u8) {
+    lines = 1,
+    commands = 2,
+    viewport = 3,
+    all = 4,
+    range = 5,
+    prompts = 6,
+    current_prompt = 7,
+    meta = 8,
+};
+
+pub const PodReadFlag = struct {
+    pub const truncated: u8 = 1 << 0;
+    pub const alt_screen: u8 = 1 << 1;
+    pub const command_running: u8 = 1 << 2;
+    pub const has_marks: u8 = 1 << 3;
+    pub const has_exit_code: u8 = 1 << 4;
+    pub const password_mode: u8 = 1 << 5;
+};
+
+pub const PodReadRequestV2 = extern struct {
+    mode: u8 align(1),
+    format: u8 align(1) = 0,
+    _pad: u16 align(1) = 0,
+    count: u32 align(1) = 0,
+    offset: u32 align(1) = 0,
+    range_start: i32 align(1) = 0,
+    range_end: i32 align(1) = 0,
+
+    pub fn readMode(self: PodReadRequestV2) ?PodReadModeV2 {
+        return std.enums.fromInt(PodReadModeV2, self.mode);
+    }
+
+    pub fn readFormat(self: PodReadRequestV2) ?PodReadFormat {
+        return std.enums.fromInt(PodReadFormat, @as(u4, @truncate(self.format)));
+    }
+};
+
+pub const PodReadReplyV2 = extern struct {
+    outcome: u8 align(1) = 0,
+    flags: u8 align(1) = 0,
+    status: u8 align(1) = 0,
+    _pad: u8 align(1) = 0,
+    cols: u16 align(1) = 0,
+    rows: u16 align(1) = 0,
+    cursor_x: u16 align(1) = 0,
+    cursor_y: u16 align(1) = 0,
+    total_rows: u32 align(1) = 0,
+    prompt_seq: u32 align(1) = 0,
+    command_end_seq: u32 align(1) = 0,
+    last_exit_code: i32 align(1) = 0,
+    text_len: u32 align(1) = 0,
+
+    pub fn hasFlag(self: PodReadReplyV2, bit: u8) bool {
+        return (self.flags & bit) != 0;
+    }
 };
 
 pub const PodReadFormat = enum(u4) {
@@ -239,6 +300,8 @@ pub const MsgType = enum(u16) {
     set_name_pool = 0x0145, // MUX → SES: the vocabulary panes are named from
     resolve_pane_target = 0x0146, // CLI → SES: (session?, pane name | uuid prefix) → one pane uuid
     detach_session = 0x0147, // CLI → SES: detach an attached session by name/uuid prefix (or sole/env session)
+    pane_read = 0x0148, // CLI → SES → POD: proxy POD_HANDSHAKE_AUX_READ_V2
+    pane_send = 0x0149, // CLI → SES → POD: proxy POD_HANDSHAKE_AUX_INPUT
 
     // Channel ④ — POD → SES control
     cwd_changed = 0x0400,
@@ -528,6 +591,16 @@ pub const TargetedNotify = extern struct {
 /// SendKeys: input to send to a pane.
 /// uuid all-zeros = broadcast to all panes.
 /// Followed by: key data bytes (data_len).
+pub const PaneReadProxy = extern struct {
+    uuid: [32]u8 align(1),
+    req: PodReadRequestV2 align(1),
+};
+
+pub const PaneSendProxy = extern struct {
+    uuid: [32]u8 align(1),
+    data_len: u32 align(1),
+};
+
 pub const SendKeys = extern struct {
     uuid: [32]u8 align(1),
     data_len: u16 align(1),
@@ -1454,6 +1527,20 @@ pub fn readAndValidateServerHello(fd: posix.fd_t) !void {
     var epoch: [RUNTIME_EPOCH.len]u8 = undefined;
     try readExact(fd, &epoch);
     if (!std.mem.eql(u8, epoch[0..], RUNTIME_EPOCH)) return error.RuntimeEpochMismatch;
+}
+
+/// Validate server hello magic without enforcing identical local source-tree RUNTIME_EPOCH (for remote links).
+pub fn readAndValidateServerHelloAllowEpochDiff(fd: posix.fd_t) !void {
+    var magic: [SERVER_HELLO_MAGIC.len]u8 = undefined;
+    try readExact(fd, &magic);
+    if (!std.mem.eql(u8, magic[0..], SERVER_HELLO_MAGIC)) {
+        if (!std.mem.eql(u8, magic[0..4], SERVER_HELLO_MAGIC[0..4])) {
+            return error.ServerRefusedConnection;
+        }
+        return error.RuntimeEpochMismatch;
+    }
+    var epoch: [RUNTIME_EPOCH.len]u8 = undefined;
+    try readExact(fd, &epoch);
 }
 
 test "a refused connection is not reported as a wrong build" {

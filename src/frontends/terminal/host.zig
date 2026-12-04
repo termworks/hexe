@@ -8,6 +8,7 @@ const State = @import("state.zig").State;
 const loop_core = @import("loop_core.zig");
 const loop_watchers = @import("loop_watchers.zig");
 const loop_input = @import("loop_input.zig");
+const vt_bridge = @import("vt_bridge.zig");
 const loop_mouse = @import("loop_mouse.zig");
 const loop_render = @import("loop_render.zig");
 const float_util = @import("float_util.zig");
@@ -410,11 +411,11 @@ pub const TerminalHost = struct {
         if (self.state.view.tab_views.items.len > 0) {
             var split_it = self.state.currentLayout().splitIterator();
             while (split_it.next()) |pane| {
-                pane.*.vt.freeCachedKittyImages(&self.state.renderer.vx, &tty_restore.interface);
+                vt_bridge.freeCachedKittyImages(&pane.*.vt, &self.state.renderer.vx, &tty_restore.interface);
             }
         }
         for (self.state.view.float_views.items) |pane| {
-            pane.vt.freeCachedKittyImages(&self.state.renderer.vx, &tty_restore.interface);
+            vt_bridge.freeCachedKittyImages(&pane.vt, &self.state.renderer.vx, &tty_restore.interface);
         }
         // Ensure in-band resize mode is reset even if vaxis internal state
         // tracking missed setting it during capability query setup.

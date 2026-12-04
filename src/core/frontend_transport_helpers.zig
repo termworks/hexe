@@ -11,10 +11,13 @@ pub const ConnectOptions = struct {
     // must outlive the connection (they do — CLI arg values / env slices live
     // for the whole session).
     remote_host: ?[]const u8 = null,
-    remote_port: u16 = 0, // 0 = liblink default
+    remote_port: u16 = 0, // 0 = transport default
     remote_user: ?[]const u8 = null,
     remote_identity: ?[]const u8 = null,
     remote_ses_socket: ?[]const u8 = null,
+    remote_instance: ?[]const u8 = null,
+    remote_use_ssh: bool = false,
+    remote_trust: @import("frontend_liblink_transport.zig").TrustMode = .accept_new,
 };
 
 pub fn localIpcTransport(socket_path: ?[]const u8, autostart_ses: bool) frontend_client.Transport {
@@ -31,8 +34,15 @@ pub fn resolveTransport(options: ConnectOptions) frontend_client.Transport {
             .user = options.remote_user orelse "",
             .identity_path = options.remote_identity orelse "",
             .remote_ses_socket = options.remote_ses_socket,
+            .remote_instance = options.remote_instance,
+            .use_ssh = options.remote_use_ssh,
+            .trust = options.remote_trust,
         };
-        if (options.remote_port != 0) cfg.port = options.remote_port;
+        if (options.remote_port != 0) {
+            cfg.port = options.remote_port;
+        } else if (options.remote_use_ssh) {
+            cfg.port = 0;
+        }
         return .{ .liblink = cfg };
     }
     return localIpcTransport(options.socket_path, options.autostart_ses);

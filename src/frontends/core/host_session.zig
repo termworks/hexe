@@ -1,25 +1,22 @@
 const std = @import("std");
 const core = @import("core");
 
+const controller_mod = @import("controller.zig");
 const events = @import("events.zig");
-const view_model = @import("view_model.zig");
 const ses_events = @import("ses_events.zig");
+const view_model = @import("view_model.zig");
 
-/// Frontend-neutral runtime/session owner used by non-terminal hosts.
+/// Frontend-neutral host session backed by `SessionController`.
 ///
-/// Terminal still keeps a legacy `State` while the migration is incremental,
-/// but web/syslink should not grow their own copies of attach/view/stop logic.
-/// This wrapper owns the shared `SessionView` projection next to a
-/// `FrontendRuntime` and maps generic host events into runtime/core state.
+/// Wraps `SessionController` with the `HostEvent` adapter used by web,
+/// syslink, and headless protocol loops.
 pub const FrontendHostSession = struct {
-    allocator: std.mem.Allocator,
+    controller: controller_mod.SessionController,
     runtime: *core.FrontendRuntime,
-    view: ?view_model.SessionView = null,
-    owns_runtime: bool = false,
 
     pub fn initExisting(allocator: std.mem.Allocator, runtime: *core.FrontendRuntime) FrontendHostSession {
         return .{
-            .allocator = allocator,
+            .controller = controller_mod.SessionController.initExisting(allocator, runtime),
             .runtime = runtime,
         };
     }
@@ -31,62 +28,64 @@ pub const FrontendHostSession = struct {
         frontend_kind: core.FrontendKind,
         transport: core.FrontendTransport,
     ) !FrontendHostSession {
-        const runtime = try core.FrontendRuntime.create(
+        const ctrl = try controller_mod.SessionController.create(
             allocator,
             session_id,
             session_name,
-            false,
-            null,
-            null,
             frontend_kind,
             transport,
         );
         return .{
-            .allocator = allocator,
-            .runtime = runtime,
-            .owns_runtime = true,
+            .controller = ctrl,
+            .runtime = ctrl.runtime,
         };
     }
 
     pub fn deinit(self: *FrontendHostSession) void {
-        if (self.view) |*view| view.deinit();
-        self.view = null;
-        if (self.owns_runtime) {
-            self.runtime.destroy();
-            self.owns_runtime = false;
-        }
+        self.controller.deinit();
         self.* = undefined;
     }
 
     pub fn attach(self: *FrontendHostSession) !core.FrontendRuntime.StartupAttachResult {
-        const result = try self.runtime.attachFrontend();
-        try self.refreshViewFromRuntime();
-        return result;
+        return self.controller.attach();
     }
 
     pub fn refreshViewFromRuntime(self: *FrontendHostSession) !void {
-        var next = try view_model.SessionView.fromRuntime(self.allocator, self.runtime);
-        errdefer next.deinit();
-        if (self.view) |*old| old.deinit();
-        self.view = next;
+        try self.controller.refreshViewFromRuntime();
+    }
+
+    pub fn currentView(self: *FrontendHostSession) ?*view_model.SessionView {
+        if (self.controller.view) |*v| return v;
+        return null;
     }
 
     pub fn applyPendingRuntimeEvents(self: *FrontendHostSession) view_model.RuntimeEventApplyResult {
-        if (self.view) |*view| {
+        if (self.controller.view) |*view| {
             return ses_events.applyPendingRuntimeEvents(view, self.runtime);
         }
         return .{};
     }
 
-    /// Apply a host event that has frontend-neutral behavior.
-    ///
-    /// Host-specific rendering/input translation remains in concrete adapters.
-    /// This function intentionally ignores surface events until a shared input
-    /// action pipeline can safely consume them.
     pub fn applyHostEvent(self: *FrontendHostSession, event: events.HostEvent) !void {
         switch (event) {
             .tick => {
-                _ = self.applyPendingRuntimeEvents();
+                _ = try self.controller.tick();
+                _ = self.controller.pollVtFrames(64) catch 0;
+            },
+            .resize => |sz| {
+                if (self.controller.focusedPane()) |pane| {
+                    _ = try self.controller.resizePane(pane.uuid, sz.cols, sz.rows, 0, 0);
+                }
+            },
+            .input_bytes => |bytes| {
+                if (self.controller.focusedPane()) |pane| {
+                    _ = self.controller.writePaneInput(pane.uuid, bytes);
+                }
+            },
+            .paste => |bytes| {
+                if (self.controller.focusedPane()) |pane| {
+                    _ = self.controller.writePaneInput(pane.uuid, bytes);
+                }
             },
             .close_requested => {
                 self.runtime.requestExplicitDetachStop();
@@ -94,13 +93,12 @@ pub const FrontendHostSession = struct {
             .connection_lost => {
                 self.runtime.requestFrontendDisconnectStop();
             },
-            .resize, .input_bytes, .key, .mouse, .paste => {},
+            .key, .mouse => {},
         }
     }
 
     pub fn takeStopRequest(self: *FrontendHostSession) ?events.StopRequest {
-        const reason = self.runtime.takeStopReason() orelse return null;
-        return events.stopRequestFromRuntime(reason);
+        return self.controller.takeStopRequest();
     }
 };
 
@@ -124,11 +122,7 @@ test "FrontendHostSession maps generic host close/loss to stop requests" {
     try std.testing.expectEqual(events.StopKind.frontend_disconnect, lost.kind);
 }
 
-test "FrontendHostSession refreshes shared view from runtime projection" {
-    // TODO(tests): needs an attached-snapshot runtime fixture; the shared
-    // SessionView is not yet consumed by any renderer. Re-enable with the
-    // frontend_view direction decision. See PLAN.md 2.2.
-    try dormantSkip();
+test "FrontendHostSession routes resize and input host events to focused pane" {
     const allocator = std.testing.allocator;
     var session = try FrontendHostSession.create(
         allocator,
@@ -139,15 +133,15 @@ test "FrontendHostSession refreshes shared view from runtime projection" {
     );
     defer session.deinit();
 
-    try session.refreshViewFromRuntime();
-    try std.testing.expect(session.view != null);
-    try std.testing.expectEqualStrings("view", session.view.?.session_name);
-}
-
-/// Runtime-opaque skip for dormant tests that bit-rotted while the test
-/// targets were mis-wired (they never compiled). Returning through a call
-/// the compiler can't fold keeps the test body reachable (no unreachable-
-/// code error) while still skipping at runtime. Remove per test as repaired.
-fn dormantSkip() error{SkipZigTest}!void {
-    return error.SkipZigTest;
+    const p1 = "11111111111111111111111111111111".*;
+    try session.controller.loadSessionViewJson(
+        \\{"uuid":"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv","session_name":"view","active_tab":0,"focused_pane_uuid":"11111111111111111111111111111111","tabs":[{"uuid":"tttttttttttttttttttttttttttttttt","name":"main","focused_pane_uuid":"11111111111111111111111111111111","layout":{"type":"pane","uuid":"11111111111111111111111111111111"}}],"panes":[{"uuid":"11111111111111111111111111111111","kind":"split","parent_tab":0}],"floats":[]}
+    );
+    _ = try session.controller.registerPane(p1, 5, 80, 24);
+    try session.applyHostEvent(.{ .resize = .{ .cols = 100, .rows = 30 } });
+    const pane = session.controller.findPane(p1).?;
+    try std.testing.expectEqual(@as(u16, 100), pane.cols);
+    try std.testing.expectEqual(@as(u16, 30), pane.rows);
+    try std.testing.expect(session.currentView() != null);
+    try std.testing.expectEqualStrings("view", session.currentView().?.session_name);
 }

@@ -1,6 +1,5 @@
 const std = @import("std");
 const build_options = @import("build_options");
-const vaxis = @import("vaxis");
 const compat = @import("compat.zig");
 const palette_mod = @import("palette.zig");
 const blend_mod = @import("blend.zig");
@@ -112,7 +111,7 @@ pub fn setCellPixels(w: u16, h: u16) bool {
 /// Thin wrapper around ghostty Terminal
 pub const VT = struct {
     const KittyImageCache = struct {
-        vaxis_id: u32,
+        host_id: u32,
         generation: u64,
     };
 
@@ -158,6 +157,10 @@ pub const VT = struct {
     /// Command lifecycle tracked via Ghostty's semantic_prompt effect (OSC 133).
     command_running: bool = false,
     last_exit_code: ?i32 = null,
+    prompt_seq: u32 = 0,
+    command_end_seq: u32 = 0,
+    recent_exit_codes: [64]?i32 = @splat(null),
+    recent_exit_count: usize = 0,
     vt_events: [32]VtEvent = undefined,
     vt_event_len: u8 = 0,
     /// When true, unsolicited OSC 52/5522 clipboard reads are served from cache.
@@ -389,6 +392,7 @@ pub const VT = struct {
         switch (sp.kind) {
             .prompt_start => {
                 self.command_running = false;
+                self.prompt_seq +%= 1;
                 self.pushVtEvent(.prompt_start);
             },
             .input_start => {
@@ -404,11 +408,26 @@ pub const VT = struct {
             },
             .command_end => {
                 self.command_running = false;
+                self.command_end_seq +%= 1;
                 if (sp.exit_code) |code| self.last_exit_code = code;
+                self.recent_exit_codes[self.recent_exit_count % self.recent_exit_codes.len] = sp.exit_code;
+                self.recent_exit_count += 1;
                 self.pushVtEvent(.{ .command_end = .{ .exit_code = sp.exit_code } });
             },
             .invalid => {},
         }
+    }
+
+    pub fn recentExitCode(self: *const VT, idx_from_newest: usize) ?i32 {
+        if (idx_from_newest >= self.recent_exit_count or idx_from_newest >= self.recent_exit_codes.len) return null;
+        const pos = (self.recent_exit_count - 1 - idx_from_newest) % self.recent_exit_codes.len;
+        return self.recent_exit_codes[pos];
+    }
+
+    /// Enable passive OSC 133 semantic-prompt and reset tracking without PTY replies.
+    pub fn enableSemanticTracking(self: *VT) void {
+        self.stream.handler.effects.reset = &onReset;
+        self.stream.handler.effects.semantic_prompt = &onSemanticPrompt;
     }
 
     /// Drain queued semantic-prompt, bell, and reset events into `out`.
@@ -489,14 +508,6 @@ pub const VT = struct {
         self.stream.deinit();
         self.terminal.deinit(self.allocator);
         self.* = undefined;
-    }
-
-    pub fn freeCachedKittyImages(self: *VT, vx: *vaxis.Vaxis, tty: anytype) void {
-        var it = self.kitty_image_cache.iterator();
-        while (it.next()) |entry| {
-            vx.freeImage(tty, entry.value_ptr.vaxis_id);
-        }
-        self.kitty_image_cache.clearRetainingCapacity();
     }
 
     /// Process input data through the terminal emulator.

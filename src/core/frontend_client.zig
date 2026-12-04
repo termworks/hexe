@@ -538,6 +538,16 @@ pub const SesClient = struct {
         const result = try liblink_transport.connect(self.allocator, transport);
         errdefer result.bridge.deinit();
 
+        const timeout = posix.timeval{ .sec = 10, .usec = 0 };
+        posix.setsockopt(result.ctl_fd, posix.SOL.SOCKET, posix.SO.RCVTIMEO, std.mem.asBytes(&timeout)) catch {};
+        posix.setsockopt(result.ctl_fd, posix.SOL.SOCKET, posix.SO.SNDTIMEO, std.mem.asBytes(&timeout)) catch {};
+
+        try wire.sendHandshake(result.ctl_fd, wire.SES_HANDSHAKE_FRONTEND_CTL);
+        try wire.readAndValidateServerHelloAllowEpochDiff(result.ctl_fd);
+
+        try wire.sendHandshake(result.vt_fd, wire.SES_HANDSHAKE_FRONTEND_VT);
+        try wire.writeAll(result.vt_fd, &self.session_id);
+
         try self.connectPreconnected(.{
             .ctl_fd = result.ctl_fd,
             .vt_fd = result.vt_fd,

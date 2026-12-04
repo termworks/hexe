@@ -198,6 +198,33 @@ pub fn handleBinaryShellEvent(self: *Server, fd: posix.fd_t, payload_len: u32, b
         .cwd_len = ev.cwd_len,
     };
 
+    // Persist shell metadata in SES so detached `hexe terminal info` stays fresh.
+    if (self.ses_state.store.panes.getPtr(uuid)) |pane| {
+        const cmd_end = @min(@as(usize, ev.cmd_len), trail_len);
+        const cmd_slice = buf[0..cmd_end];
+        const cwd_end = @min(cmd_end + @as(usize, ev.cwd_len), trail_len);
+        const cwd_slice = buf[cmd_end..cwd_end];
+
+        pane.last_jobs = ev.jobs;
+        if (ev.phase != 0) {
+            pane.last_status = ev.status;
+            pane.last_duration_ms = if (ev.duration_ms >= 0) @intCast(ev.duration_ms) else 0;
+        }
+        if (cmd_slice.len > 0) {
+            if (self.allocator.dupe(u8, cmd_slice)) |copy| {
+                if (pane.last_cmd) |old| self.allocator.free(old);
+                pane.last_cmd = copy;
+            } else |_| {}
+        }
+        if (cwd_slice.len > 0) {
+            if (self.allocator.dupe(u8, cwd_slice)) |copy| {
+                if (pane.cwd) |old| self.allocator.free(old);
+                pane.cwd = copy;
+            } else |_| {}
+        }
+        self.ses_state.markDirty();
+    }
+
     // Find the MUX CTL fd for this pane's owning client.
     if (self.ses_state.store.panes.get(uuid)) |pane| {
         if (pane.attached_to) |client_id| {

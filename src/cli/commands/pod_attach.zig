@@ -492,7 +492,11 @@ fn podFrameCallback(ctx: *anyopaque, frame: pod_protocol.Frame) void {
             if (frame.payload.len >= 1) attach.password_mode = frame.payload[0] != 0;
         },
         .refused => {
-            const msg = if (frame.payload.len > 0) frame.payload else "pod refused observer connection";
+            const msg: []const u8 = if (frame.payload.len >= 1) switch (frame.payload[0]) {
+                @intFromEnum(core.pod_protocol.Refusal.blocked) => "pod sharing is disabled for this pane",
+                @intFromEnum(core.pod_protocol.Refusal.at_capacity) => "pod observer slots are full",
+                else => "pod refused observer connection",
+            } else "pod refused observer connection";
             core.cli_ui.printErr("{s}", .{msg});
             attach.running = false;
         },

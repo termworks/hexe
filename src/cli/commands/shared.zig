@@ -88,10 +88,8 @@ pub const ResolveError = error{
 /// `send_keys` reached nothing and still reported success. The pod holds the
 /// pty whether anyone is attached or not, so this is the one delivery that
 /// works in both cases.
-pub fn writePodInput(allocator: std.mem.Allocator, uuid: [32]u8, data: []const u8) !void {
-    const socket_path = try ipc.getPodSocketPath(allocator, &uuid);
-    defer allocator.free(socket_path);
-
+/// Write bytes to a pod socket over `POD_HANDSHAKE_AUX_INPUT`, chunked to avoid frame limits.
+pub fn writePodInputSocket(socket_path: []const u8, data: []const u8) !void {
     var client = ipc.Client.connect(socket_path) catch |err| {
         if (err == error.ConnectionRefused or err == error.FileNotFound) return error.PodNotRunning;
         return err;
@@ -100,7 +98,117 @@ pub fn writePodInput(allocator: std.mem.Allocator, uuid: [32]u8, data: []const u
 
     try core.wire.sendHandshake(client.fd, core.wire.POD_HANDSHAKE_AUX_INPUT);
     var conn = client.toConnection();
-    try core.pod_protocol.writeFrame(&conn, .input, data);
+    const CHUNK: usize = 32 * 1024;
+    var off: usize = 0;
+    while (off < data.len) {
+        const end = @min(off + CHUNK, data.len);
+        try core.pod_protocol.writeFrame(&conn, .input, data[off..end]);
+        off = end;
+    }
+}
+
+pub fn writePodInput(allocator: std.mem.Allocator, uuid: [32]u8, data: []const u8) !void {
+    const socket_path = try ipc.getPodSocketPath(allocator, &uuid);
+    defer allocator.free(socket_path);
+    try writePodInputSocket(socket_path, data);
+}
+
+pub const SendPayloadOpts = struct {
+    text: []const u8 = "",
+    ctrl: []const u8 = "",
+    key: []const u8 = "",
+    enter: bool = false,
+    paste: bool = false,
+    stdin: bool = false,
+};
+
+pub fn encodeNamedKey(name: []const u8) ?[]const u8 {
+    if (std.ascii.eqlIgnoreCase(name, "enter") or std.ascii.eqlIgnoreCase(name, "return") or std.ascii.eqlIgnoreCase(name, "cr")) return "\r";
+    if (std.ascii.eqlIgnoreCase(name, "esc") or std.ascii.eqlIgnoreCase(name, "escape")) return "\x1b";
+    if (std.ascii.eqlIgnoreCase(name, "tab")) return "\t";
+    if (std.ascii.eqlIgnoreCase(name, "btab") or std.ascii.eqlIgnoreCase(name, "shift+tab") or std.ascii.eqlIgnoreCase(name, "s-tab")) return "\x1b[Z";
+    if (std.ascii.eqlIgnoreCase(name, "bspace") or std.ascii.eqlIgnoreCase(name, "backspace") or std.ascii.eqlIgnoreCase(name, "bs")) return "\x7f";
+    if (std.ascii.eqlIgnoreCase(name, "space")) return " ";
+    if (std.ascii.eqlIgnoreCase(name, "up")) return "\x1b[A";
+    if (std.ascii.eqlIgnoreCase(name, "down")) return "\x1b[B";
+    if (std.ascii.eqlIgnoreCase(name, "right")) return "\x1b[C";
+    if (std.ascii.eqlIgnoreCase(name, "left")) return "\x1b[D";
+    if (std.ascii.eqlIgnoreCase(name, "home")) return "\x1b[H";
+    if (std.ascii.eqlIgnoreCase(name, "end")) return "\x1b[F";
+    if (std.ascii.eqlIgnoreCase(name, "delete") or std.ascii.eqlIgnoreCase(name, "del") or std.ascii.eqlIgnoreCase(name, "dc")) return "\x1b[3~";
+    if (std.ascii.eqlIgnoreCase(name, "pgup") or std.ascii.eqlIgnoreCase(name, "pageup")) return "\x1b[5~";
+    if (std.ascii.eqlIgnoreCase(name, "pgdn") or std.ascii.eqlIgnoreCase(name, "pagedown")) return "\x1b[6~";
+    return null;
+}
+
+pub fn buildSendPayloadAlloc(allocator: std.mem.Allocator, opts: SendPayloadOpts) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    if (opts.ctrl.len > 0) {
+        if (opts.ctrl.len == 1 and ((opts.ctrl[0] >= 'a' and opts.ctrl[0] <= 'z') or (opts.ctrl[0] >= 'A' and opts.ctrl[0] <= 'Z'))) {
+            const cch: u8 = if (opts.ctrl[0] >= 'a' and opts.ctrl[0] <= 'z') opts.ctrl[0] else (opts.ctrl[0] - 'A' + 'a');
+            try out.append(allocator, cch - 'a' + 1);
+        } else {
+            return error.InvalidCtrl;
+        }
+    } else if (opts.key.len > 0) {
+        if (std.mem.startsWith(u8, opts.key, "Ctrl+") or std.mem.startsWith(u8, opts.key, "ctrl+") or std.mem.startsWith(u8, opts.key, "C-")) {
+            const rest = if (std.mem.startsWith(u8, opts.key, "C-")) opts.key[2..] else opts.key[5..];
+            if (rest.len == 1 and ((rest[0] >= 'a' and rest[0] <= 'z') or (rest[0] >= 'A' and rest[0] <= 'Z'))) {
+                const cch: u8 = if (rest[0] >= 'a' and rest[0] <= 'z') rest[0] else (rest[0] - 'A' + 'a');
+                try out.append(allocator, cch - 'a' + 1);
+            } else {
+                return error.InvalidKey;
+            }
+        } else if (encodeNamedKey(opts.key)) |seq| {
+            try out.appendSlice(allocator, seq);
+        } else {
+            return error.InvalidKey;
+        }
+    } else if (opts.stdin or std.mem.eql(u8, opts.text, "-")) {
+        var body: std.ArrayList(u8) = .empty;
+        defer body.deinit(allocator);
+        var buf: [8192]u8 = undefined;
+        while (true) {
+            const n = core.compat.readFd(std.posix.STDIN_FILENO, &buf) catch break;
+            if (n == 0) break;
+            try body.appendSlice(allocator, buf[0..n]);
+            if (body.items.len > 4 * 1024 * 1024) return error.PayloadTooLarge;
+        }
+        if (opts.paste and body.items.len > 0) try out.appendSlice(allocator, "\x1b[200~");
+        try out.appendSlice(allocator, body.items);
+        if (opts.paste and body.items.len > 0) try out.appendSlice(allocator, "\x1b[201~");
+    } else if (opts.text.len > 0) {
+        if (opts.paste) try out.appendSlice(allocator, "\x1b[200~");
+        try out.appendSlice(allocator, opts.text);
+        if (opts.paste) try out.appendSlice(allocator, "\x1b[201~");
+    }
+
+    if (opts.enter) {
+        try out.append(allocator, '\r');
+    }
+    if (out.items.len == 0) return error.EmptyPayload;
+    return out.toOwnedSlice(allocator);
+}
+
+pub const RowRange = struct {
+    start: i32,
+    end: i32,
+};
+
+pub fn parseRowRange(raw: []const u8) !RowRange {
+    const trimmed = std.mem.trim(u8, raw, " \t");
+    if (trimmed.len == 0) return error.InvalidRowRange;
+    if (std.mem.indexOfScalar(u8, trimmed, ':')) |colon| {
+        const left = trimmed[0..colon];
+        const right = trimmed[colon + 1 ..];
+        const s: i32 = if (left.len == 0) 0 else std.fmt.parseInt(i32, left, 10) catch return error.InvalidRowRange;
+        const e: i32 = if (right.len == 0) -1 else std.fmt.parseInt(i32, right, 10) catch return error.InvalidRowRange;
+        return .{ .start = s, .end = e };
+    }
+    const idx = std.fmt.parseInt(i32, trimmed, 10) catch return error.InvalidRowRange;
+    return .{ .start = idx, .end = idx };
 }
 
 pub const PodRead = struct {
@@ -109,6 +217,59 @@ pub const PodRead = struct {
     /// mid-history.
     truncated: bool,
 };
+
+pub const PodReadV2 = struct {
+    reply: core.wire.PodReadReplyV2,
+    text: []u8,
+
+    pub fn deinit(self: *PodReadV2, allocator: std.mem.Allocator) void {
+        allocator.free(self.text);
+    }
+};
+
+pub fn readPodV2Socket(
+    allocator: std.mem.Allocator,
+    socket_path: []const u8,
+    req: core.wire.PodReadRequestV2,
+) !PodReadV2 {
+    var client = ipc.Client.connect(socket_path) catch |err| {
+        if (err == error.ConnectionRefused or err == error.FileNotFound) return error.PodNotRunning;
+        return err;
+    };
+    defer client.close();
+
+    const hello = [_]u8{ core.wire.POD_HANDSHAKE_AUX_READ_V2, core.wire.PROTOCOL_VERSION };
+    try core.wire.writeAll(client.fd, &hello);
+    try core.wire.writeAll(client.fd, std.mem.asBytes(&req));
+
+    var reply: core.wire.PodReadReplyV2 = undefined;
+    try core.wire.readExact(client.fd, std.mem.asBytes(&reply));
+
+    switch (@as(core.wire.PodReadOutcome, @enumFromInt(reply.outcome))) {
+        .no_marks => return error.NoPromptMarks,
+        .unreadable => return error.PaneUnreadable,
+        .ok => {},
+    }
+
+    if (reply.text_len == 0) {
+        return .{ .reply = reply, .text = try allocator.alloc(u8, 0) };
+    }
+    if (reply.text_len > core.wire.MAX_PAYLOAD_LEN) return error.ReplyTooLarge;
+    const text = try allocator.alloc(u8, reply.text_len);
+    errdefer allocator.free(text);
+    try core.wire.readExact(client.fd, text);
+    return .{ .reply = reply, .text = text };
+}
+
+pub fn readPodV2(
+    allocator: std.mem.Allocator,
+    uuid: [32]u8,
+    req: core.wire.PodReadRequestV2,
+) !PodReadV2 {
+    const socket_path = try ipc.getPodSocketPath(allocator, &uuid);
+    defer allocator.free(socket_path);
+    return readPodV2Socket(allocator, socket_path, req);
+}
 
 /// Read a pane's text back from the pod that owns its pty.
 ///
