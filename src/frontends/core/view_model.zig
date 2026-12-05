@@ -510,6 +510,26 @@ pub const SessionView = struct {
         }
     }
 
+    pub fn applyMoveTab(self: *SessionView, from_idx: usize, to_idx: usize) !void {
+        if (from_idx >= self.tabs.items.len or to_idx >= self.tabs.items.len or from_idx == to_idx) return;
+
+        const moved = self.tabs.orderedRemove(from_idx);
+        self.tabs.insertAssumeCapacity(to_idx, moved);
+        self.active_tab = session_model.remapTabIndexForMove(self.active_tab, from_idx, to_idx);
+
+        for (self.panes.items) |*pane| {
+            if (pane.parent_tab) |parent| {
+                pane.parent_tab = session_model.remapTabIndexForMove(parent, from_idx, to_idx);
+            }
+        }
+        for (self.floats.items) |*float| {
+            if (float.parent_tab) |parent| {
+                float.parent_tab = session_model.remapTabIndexForMove(parent, from_idx, to_idx);
+            }
+            float.tab_visible = session_model.remapTabVisibleForMove(float.tab_visible, from_idx, to_idx);
+        }
+    }
+
     /// Drain async runtime events into the shared frontend view.
     ///
     /// This is the first shared application layer for typed CTL side-channel

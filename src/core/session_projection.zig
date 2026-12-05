@@ -616,6 +616,43 @@ pub const SessionProjection = struct {
         removed.deinit(self.allocator);
     }
 
+    pub fn moveTab(self: *SessionProjection, from_idx: usize, to_idx: usize) void {
+        if (from_idx >= self.tabs.items.len or to_idx >= self.tabs.items.len or from_idx == to_idx) return;
+        const moved = self.tabs.orderedRemove(from_idx);
+        self.tabs.insertAssumeCapacity(to_idx, moved);
+
+        if (from_idx < self.tab_last_floating_uuid.items.len and to_idx < self.tab_last_floating_uuid.items.len) {
+            const moved_float = self.tab_last_floating_uuid.orderedRemove(from_idx);
+            self.tab_last_floating_uuid.insertAssumeCapacity(to_idx, moved_float);
+        }
+        if (from_idx < self.tab_last_focus_kind.items.len and to_idx < self.tab_last_focus_kind.items.len) {
+            const moved_kind = self.tab_last_focus_kind.orderedRemove(from_idx);
+            self.tab_last_focus_kind.insertAssumeCapacity(to_idx, moved_kind);
+        }
+
+        self.active_tab = session_model.remapTabIndexForMove(self.active_tab, from_idx, to_idx);
+
+        if (self.attached_snapshot) |*snapshot| {
+            if (from_idx < snapshot.tabs.items.len and to_idx < snapshot.tabs.items.len) {
+                const snap_moved = snapshot.tabs.orderedRemove(from_idx);
+                snapshot.tabs.insertAssumeCapacity(to_idx, snap_moved);
+            }
+            snapshot.active_tab = session_model.remapTabIndexForMove(snapshot.active_tab, from_idx, to_idx);
+            for (snapshot.floats.items) |*float_state| {
+                if (float_state.parent_tab) |parent| {
+                    float_state.parent_tab = session_model.remapTabIndexForMove(parent, from_idx, to_idx);
+                }
+                float_state.tab_visible = session_model.remapTabVisibleForMove(float_state.tab_visible, from_idx, to_idx);
+            }
+            var pane_it = snapshot.panes.iterator();
+            while (pane_it.next()) |entry| {
+                if (entry.value_ptr.parent_tab) |parent| {
+                    entry.value_ptr.parent_tab = session_model.remapTabIndexForMove(parent, from_idx, to_idx);
+                }
+            }
+        }
+    }
+
     pub fn tabUuid(self: *const SessionProjection, index: usize) ?[32]u8 {
         if (index >= self.tabs.items.len) return null;
         return self.tabs.items[index].uuid;

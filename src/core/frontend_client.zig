@@ -989,6 +989,7 @@ pub const SesClient = struct {
     pub const sessionReplaceSplitPane = commands.sessionReplaceSplitPane;
     pub const sessionSetSplitRatio = commands.sessionSetSplitRatio;
     pub const sessionRenameTab = commands.sessionRenameTab;
+    pub const sessionMoveTab = commands.sessionMoveTab;
 
     /// Create a new pane via ses.
     /// Returns the pane UUID, pane_id (for VT routing), and pod PID.

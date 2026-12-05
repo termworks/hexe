@@ -212,6 +212,24 @@ pub fn switchToPrevTab(state: *State) void {
     tab_switch.switchToTab(state, target_tab);
 }
 
+/// Move the active tab one slot left.
+pub fn moveTabLeft(state: *State) void {
+    const n = state.view.tab_views.items.len;
+    if (n <= 1) return;
+    const cur = state.activeTabIndex();
+    if (cur == 0) return;
+    _ = state.moveTab(cur, cur - 1);
+}
+
+/// Move the active tab one slot right.
+pub fn moveTabRight(state: *State) void {
+    const n = state.view.tab_views.items.len;
+    if (n <= 1) return;
+    const cur = state.activeTabIndex();
+    if (cur + 1 >= n) return;
+    _ = state.moveTab(cur, cur + 1);
+}
+
 fn getCurrentFocusedPane(state: *State) ?*Pane {
     if (state.activeFloatingIndex()) |idx| {
         if (idx < state.view.float_views.items.len) return state.view.float_views.items[idx];

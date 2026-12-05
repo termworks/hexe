@@ -1678,3 +1678,11 @@ pub fn switchToNextTab(state: *State) void {
 pub fn switchToPrevTab(state: *State) void {
     return loop_actions_focus.switchToPrevTab(state);
 }
+
+pub fn moveTabLeft(state: *State) void {
+    return loop_actions_focus.moveTabLeft(state);
+}
+
+pub fn moveTabRight(state: *State) void {
+    return loop_actions_focus.moveTabRight(state);
+}

@@ -780,6 +780,8 @@ pub const Config = struct {
         tab_new,
         tab_next,
         tab_prev,
+        tab_move_left,
+        tab_move_right,
         tab_close,
         float_toggle,
         float_show,
@@ -826,6 +828,8 @@ pub const Config = struct {
         tab_new,
         tab_next,
         tab_prev,
+        tab_move_left,
+        tab_move_right,
         tab_close,
         float_toggle: u8, // float key (matches FloatDef.key)
         // Idempotent counterparts to the toggle: "make sure it is showing" and
@@ -1179,6 +1183,8 @@ fn parseAction(runtime: *LuaRuntime, action_type: []const u8) ?Config.BindAction
     if (std.mem.eql(u8, action_type, "tab.new")) return .tab_new;
     if (std.mem.eql(u8, action_type, "tab.next")) return .tab_next;
     if (std.mem.eql(u8, action_type, "tab.prev")) return .tab_prev;
+    if (std.mem.eql(u8, action_type, "tab.move_left")) return .tab_move_left;
+    if (std.mem.eql(u8, action_type, "tab.move_right")) return .tab_move_right;
     if (std.mem.eql(u8, action_type, "tab.close")) return .tab_close;
     if (std.mem.eql(u8, action_type, "layout.save")) return .layout_save;
     if (std.mem.eql(u8, action_type, "layout.load")) return .layout_load;
@@ -1209,6 +1215,12 @@ fn parseAction(runtime: *LuaRuntime, action_type: []const u8) ?Config.BindAction
         const d = std.meta.stringToEnum(Config.BindKeyKind, dir) orelse return null;
         if (d != .up and d != .down and d != .left and d != .right) return null;
         return .{ .float_nudge = d };
+    }
+    if (std.mem.eql(u8, action_type, "tab.move")) {
+        const dir = runtime.getString(-1, "dir") orelse return null;
+        if (std.mem.eql(u8, dir, "left") or std.mem.eql(u8, dir, "prev")) return .tab_move_left;
+        if (std.mem.eql(u8, dir, "right") or std.mem.eql(u8, dir, "next")) return .tab_move_right;
+        return null;
     }
     if (std.mem.eql(u8, action_type, "focus.move")) {
         const dir = runtime.getString(-1, "dir") orelse return null;
@@ -1249,6 +1261,8 @@ fn parseSimpleAction(action: []const u8) ?Config.BindAction {
     if (std.mem.eql(u8, action, "tab.new")) return .tab_new;
     if (std.mem.eql(u8, action, "tab.next")) return .tab_next;
     if (std.mem.eql(u8, action, "tab.prev")) return .tab_prev;
+    if (std.mem.eql(u8, action, "tab.move_left")) return .tab_move_left;
+    if (std.mem.eql(u8, action, "tab.move_right")) return .tab_move_right;
     if (std.mem.eql(u8, action, "tab.close")) return .tab_close;
     if (std.mem.eql(u8, action, "layout.save")) return .layout_save;
     if (std.mem.eql(u8, action, "layout.load")) return .layout_load;

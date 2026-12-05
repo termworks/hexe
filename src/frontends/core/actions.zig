@@ -56,6 +56,8 @@ pub const ActionRequest = union(enum) {
     tab_select,
     tab_next,
     tab_prev,
+    tab_move_left,
+    tab_move_right,
     tab_close,
     tab_remove,
     float_toggle: u8,
@@ -203,6 +205,8 @@ pub fn actionRequestFromBindAction(action: BindAction) ActionRequest {
         .tab_new => .tab_new,
         .tab_next => .tab_next,
         .tab_prev => .tab_prev,
+        .tab_move_left => .tab_move_left,
+        .tab_move_right => .tab_move_right,
         .tab_close => .tab_close,
         .float_toggle => |key| .{ .float_toggle = key },
         .float_show => |key| .{ .float_show = key },
@@ -262,6 +266,16 @@ pub fn applyViewActionWithContext(view: *view_model.SessionView, request: Action
                 return .{ .result = .applied };
             }
             try view.applyActiveTab(view.active_tab - 1);
+            return .{ .result = .applied };
+        },
+        .tab_move_left => {
+            if (view.tabs.items.len <= 1 or view.active_tab == 0) return .{ .result = .ignored };
+            try view.applyMoveTab(view.active_tab, view.active_tab - 1);
+            return .{ .result = .applied };
+        },
+        .tab_move_right => {
+            if (view.tabs.items.len <= 1 or view.active_tab + 1 >= view.tabs.items.len) return .{ .result = .ignored };
+            try view.applyMoveTab(view.active_tab, view.active_tab + 1);
             return .{ .result = .applied };
         },
         .tab_new => {
@@ -498,6 +512,60 @@ test "applyViewAction handles pure tab navigation in shared view" {
     // is understood-but-not-actionable, i.e. `.ignored` (it used to be
     // `.unsupported` when the action had no arm at all).
     try std.testing.expectEqual(ActionApplyResult.ignored, try applyViewAction(&view, .pane_close));
+}
+
+test "applyViewAction moves tabs left and right and remaps float visibility" {
+    const allocator = std.testing.allocator;
+
+    var snapshot = try session_model.SessionSnapshot.initMinimal(allocator, @splat('s'), "alpha");
+    defer snapshot.deinit();
+    try snapshot.tabs.append(allocator, .{
+        .uuid = @splat('a'),
+        .name = try allocator.dupe(u8, "one"),
+        .allocator = allocator,
+    });
+    try snapshot.tabs.append(allocator, .{
+        .uuid = @splat('b'),
+        .name = try allocator.dupe(u8, "two"),
+        .allocator = allocator,
+    });
+    try snapshot.tabs.append(allocator, .{
+        .uuid = @splat('c'),
+        .name = try allocator.dupe(u8, "three"),
+        .allocator = allocator,
+    });
+    try snapshot.floats.append(allocator, .{
+        .pane_uuid = @splat('f'),
+        .parent_tab = 0,
+        .tab_visible = 0b001,
+        .float_key = '1',
+    });
+
+    var view = try view_model.SessionView.fromSnapshot(allocator, &snapshot);
+    defer view.deinit();
+
+    // At index 0, moving left is ignored.
+    try std.testing.expectEqual(ActionApplyResult.ignored, try applyViewAction(&view, .tab_move_left));
+    // Move tab "one" right: [one, two, three] -> [two, one, three].
+    try std.testing.expectEqual(ActionApplyResult.applied, try applyViewAction(&view, .tab_move_right));
+    try std.testing.expectEqual(@as(usize, 1), view.active_tab);
+    try std.testing.expectEqualStrings("two", view.tabs.items[0].name);
+    try std.testing.expectEqualStrings("one", view.tabs.items[1].name);
+    try std.testing.expectEqual(@as(?usize, 1), view.floats.items[0].parent_tab);
+    try std.testing.expectEqual(@as(u64, 0b010), view.floats.items[0].tab_visible);
+
+    // Move tab "one" right again to end, then clamp.
+    try std.testing.expectEqual(ActionApplyResult.applied, try applyViewAction(&view, .tab_move_right));
+    try std.testing.expectEqual(@as(usize, 2), view.active_tab);
+    try std.testing.expectEqualStrings("one", view.tabs.items[2].name);
+    try std.testing.expectEqual(ActionApplyResult.ignored, try applyViewAction(&view, .tab_move_right));
+
+    // Move back left.
+    try std.testing.expectEqual(ActionApplyResult.applied, try applyViewAction(&view, .tab_move_left));
+    try std.testing.expectEqual(@as(usize, 1), view.active_tab);
+    try std.testing.expectEqualStrings("one", view.tabs.items[1].name);
+    try std.testing.expectEqual(@as(?usize, 1), view.floats.items[0].parent_tab);
+    try std.testing.expectEqual(@as(u64, 0b010), view.floats.items[0].tab_visible);
 }
 
 test "applyViewAction closes the active tab in shared view" {

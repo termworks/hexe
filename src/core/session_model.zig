@@ -404,6 +404,26 @@ pub fn shiftTabVisibleForRemove(mask: u64, index: usize) u64 {
     return low | high;
 }
 
+pub fn remapTabIndexForMove(index: usize, from_idx: usize, to_idx: usize) usize {
+    if (from_idx == to_idx) return index;
+    if (index == from_idx) return to_idx;
+    if (from_idx < to_idx) {
+        if (index > from_idx and index <= to_idx) return index - 1;
+    } else {
+        if (index >= to_idx and index < from_idx) return index + 1;
+    }
+    return index;
+}
+
+pub fn remapTabVisibleForMove(mask: u64, from_idx: usize, to_idx: usize) u64 {
+    if (from_idx == to_idx) return mask;
+    const moved_bit: u64 = if (from_idx < 64) (mask >> @intCast(from_idx)) & 1 else 0;
+    const without = shiftTabVisibleForRemove(mask, from_idx);
+    const with_gap = shiftTabVisibleForInsert(without, to_idx);
+    if (to_idx >= 64) return with_gap;
+    return with_gap | (moved_bit << @intCast(to_idx));
+}
+
 pub const SessionSnapshot = struct {
     allocator: std.mem.Allocator,
     uuid: [32]u8,

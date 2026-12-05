@@ -155,6 +155,49 @@ pub fn closeCurrentTab(self: anytype) bool {
     return closeTabAt(self, self.activeTabIndex());
 }
 
+/// Move tab from `from_idx` to `to_idx`, keeping tab metadata, focus, floats, and SES aligned.
+pub fn moveTab(self: anytype, from_idx: usize, to_idx: usize) bool {
+    if (self.runtime.applyPendingSessionSnapshot()) {
+        _ = self.applySessionSnapshot();
+    }
+    const tab_count = self.view.tab_views.items.len;
+    if (tab_count <= 1 or from_idx >= tab_count or to_idx >= tab_count or from_idx == to_idx) {
+        return false;
+    }
+
+    const tab_uuid = self.runtime.tabUuid(from_idx);
+    const prev_active = self.activeTabIndex();
+
+    const moved = self.view.tab_views.orderedRemove(from_idx);
+    self.view.tab_views.insertAssumeCapacity(to_idx, moved);
+    self.runtime.moveTabMeta(from_idx, to_idx);
+
+    if (self.pending_pop_response and self.pending_pop_scope == .tab) {
+        self.pending_pop_tab = core.session_model.remapTabIndexForMove(self.pending_pop_tab, from_idx, to_idx);
+    }
+
+    self.applyFrontendTabMoved(from_idx, to_idx);
+    if (tab_uuid) |uuid| {
+        if (attachedSnapshotOwnsTab(self, uuid)) {
+            _ = self.syncSessionTabMovedChecked(uuid, to_idx);
+        }
+    }
+
+    const new_active = self.activeTabIndex();
+    if (self.config._lua_runtime) |rt| {
+        lua_events.emit(self, rt, "tab_changed", &.{
+            .{ .name = "previous_tab", .value = .{ .int = @intCast(prev_active + 1) } },
+            .{ .name = "active_tab", .value = .{ .int = @intCast(new_active + 1) } },
+            .{ .name = "tab_count", .value = .{ .int = @intCast(tab_count) } },
+        });
+    }
+
+    self.renderer.invalidate();
+    self.force_full_render = true;
+    self.needs_render = true;
+    return true;
+}
+
 /// Close tab at `closing_tab` (active or background), preserving active-tab focus
 /// when closing a background tab.
 pub fn closeTabAt(self: anytype, requested_tab: usize) bool {

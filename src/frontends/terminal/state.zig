@@ -1964,6 +1964,10 @@ pub const State = struct {
         return state_tabs.closeCurrentTab(self);
     }
 
+    pub fn moveTab(self: *State, from_idx: usize, to_idx: usize) bool {
+        return state_tabs.moveTab(self, from_idx, to_idx);
+    }
+
     pub fn adoptStickyPanes(self: *State) void {
         return state_tabs.adoptStickyPanes(self);
     }
@@ -2240,6 +2244,14 @@ pub const State = struct {
         }
     }
 
+    pub fn applyFrontendTabMoved(self: *State, from_idx: usize, to_idx: usize) void {
+        if (self.frontend_view) |*view| {
+            view.applyMoveTab(from_idx, to_idx) catch |err| {
+                core.logging.logError("terminal", "failed to mirror moved tab into shared frontend view", err);
+            };
+        }
+    }
+
     pub fn attachOrphanedPane(self: *State, uuid_prefix: []const u8) bool {
         return state_tabs.attachOrphanedPane(self, uuid_prefix);
     }
@@ -2277,6 +2289,15 @@ pub const State = struct {
         if (!self.runtime.isConnected()) return true;
         self.runtime.sessionRemoveTab(tab_uuid, active_tab) catch |err| {
             core.logging.logError("terminal", "failed sessionRemoveTab IPC", err);
+            return false;
+        };
+        return true;
+    }
+
+    pub fn syncSessionTabMovedChecked(self: *State, tab_uuid: [32]u8, target_idx: usize) bool {
+        if (!self.runtime.isConnected()) return true;
+        self.runtime.sessionMoveTab(tab_uuid, target_idx) catch |err| {
+            core.logging.logError("terminal", "failed sessionMoveTab IPC", err);
             return false;
         };
         return true;

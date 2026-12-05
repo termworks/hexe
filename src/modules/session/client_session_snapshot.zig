@@ -183,6 +183,56 @@ pub fn renameTab(
     core.logging.warn("ses", "client snapshot tab rename skipped: tab UUID is not in snapshot", .{});
 }
 
+pub fn moveTab(
+    self: anytype,
+    client_id: usize,
+    tab_uuid: [32]u8,
+    target_idx_raw: u16,
+) void {
+    const client = self.getClient(client_id) orelse {
+        core.logging.warn("ses", "client snapshot tab move skipped: client {d} is not registered", .{client_id});
+        return;
+    };
+    const snapshot = ensureClientSessionSnapshot(self.allocator, client) catch |err| {
+        core.logging.logError("ses", "failed to ensure client session snapshot for tab move", err);
+        return;
+    };
+    if (snapshot.tabs.items.len <= 1) return;
+
+    var found_idx: ?usize = null;
+    for (snapshot.tabs.items, 0..) |tab, idx| {
+        if (std.mem.eql(u8, &tab.uuid, &tab_uuid)) {
+            found_idx = idx;
+            break;
+        }
+    }
+    const from_idx = found_idx orelse {
+        core.logging.warn("ses", "client snapshot tab move skipped: tab UUID is not in snapshot", .{});
+        return;
+    };
+    const to_idx = @min(@as(usize, target_idx_raw), snapshot.tabs.items.len - 1);
+    if (from_idx == to_idx) return;
+
+    const moved = snapshot.tabs.orderedRemove(from_idx);
+    snapshot.tabs.insertAssumeCapacity(to_idx, moved);
+    snapshot.active_tab = session_model.remapTabIndexForMove(snapshot.active_tab, from_idx, to_idx);
+
+    var pane_iter = snapshot.panes.iterator();
+    while (pane_iter.next()) |entry| {
+        if (entry.value_ptr.parent_tab) |parent| {
+            entry.value_ptr.parent_tab = session_model.remapTabIndexForMove(parent, from_idx, to_idx);
+        }
+    }
+    for (snapshot.floats.items) |*float_state| {
+        if (float_state.parent_tab) |parent| {
+            float_state.parent_tab = session_model.remapTabIndexForMove(parent, from_idx, to_idx);
+        }
+        float_state.tab_visible = session_model.remapTabVisibleForMove(float_state.tab_visible, from_idx, to_idx);
+    }
+
+    self.store.markDirty();
+}
+
 pub fn removeTab(
     self: anytype,
     client_id: usize,

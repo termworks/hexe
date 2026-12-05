@@ -184,6 +184,17 @@ pub fn sessionRenameTab(self: *SesClient, tab_uuid: [32]u8, name: []const u8) !v
     try self.readCommandAckForRequest(fd, request_id);
 }
 
+pub fn sessionMoveTab(self: *SesClient, tab_uuid: [32]u8, target_idx: usize) !void {
+    const fd = self.ctl_fd orelse return error.NotConnected;
+    const msg: wire.SessionMoveTab = .{
+        .tab_uuid = tab_uuid,
+        .target_idx = @intCast(@min(target_idx, std.math.maxInt(u16))),
+    };
+    self.drainQueuedControlResponses(fd);
+    const request_id = try self.writeControlRequest(fd, .session_move_tab, std.mem.asBytes(&msg));
+    try self.readCommandAckForRequest(fd, request_id);
+}
+
 /// Orphan a pane (manual suspend).
 pub fn orphanPane(self: *SesClient, uuid: [32]u8) !void {
     const fd = self.ctl_fd orelse return error.NotConnected;

@@ -347,6 +347,10 @@ pub fn runServe(allocator: std.mem.Allocator, opts: ServeOptions) !void {
                 .tab_next
             else if (std.mem.eql(u8, act, "tab_prev"))
                 .tab_prev
+            else if (std.mem.eql(u8, act, "tab_move_left"))
+                .tab_move_left
+            else if (std.mem.eql(u8, act, "tab_move_right"))
+                .tab_move_right
             else if (std.mem.eql(u8, act, "pane_zoom"))
                 .{ .host_surface = .pane_zoom }
             else if (std.mem.eql(u8, act, "detach"))

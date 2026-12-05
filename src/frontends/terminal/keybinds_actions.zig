@@ -260,6 +260,14 @@ pub fn dispatchAction(state: *State, action: BindAction) bool {
             actions.switchToPrevTab(state);
             return true;
         },
+        .tab_move_left => {
+            actions.moveTabLeft(state);
+            return true;
+        },
+        .tab_move_right => {
+            actions.moveTabRight(state);
+            return true;
+        },
         .pane_close => {
             // Close float or split pane, but never the tab.
             if (state.activeFloatingIndex() != null) {

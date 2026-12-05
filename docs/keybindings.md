@@ -207,7 +207,7 @@ The full action set, as of this build:
 | session | `quit`, `detach` |
 | panes | `pane.close`, `pane.select`, `pane.zoom`, `pane.sync_toggle`, `pane.disown`, `pane.adopt` |
 | splits | `split.horizontal`, `split.vertical`, `split.resize(dir)` |
-| tabs | `tab.new`, `tab.next`, `tab.prev`, `tab.close`, `tab.rename` |
+| tabs | `tab.new`, `tab.next`, `tab.prev`, `tab.move_left`, `tab.move_right`, `tab.close`, `tab.rename` |
 | floats | `float.toggle(key)`, `float.show(key)`, `float.hide(key)`, `float.nudge(dir)` |
 | focus | `focus.move(dir)` |
 | layout | `layout.save`, `layout.load` |
