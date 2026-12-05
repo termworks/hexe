@@ -42,6 +42,21 @@ pub fn updateSelectionAndStatus(state: *State, now_ms: i64) void {
     if (state.drawings.nextExpiry()) |at| {
         if (now_ms >= at) state.needs_render = true;
     }
+    if (state.getCurrentFocusedUuid()) |fu| {
+        if (state.findPaneByUuid(fu)) |fp| {
+            state.overlay_engine.configure(state.config.tabs.status.exec);
+            const cur = fp.getCursorPos();
+            state.overlay_engine.noteFocus(
+                fp.uuid,
+                cur.x,
+                cur.y,
+                fp.width,
+                fp.height,
+                fp.vt.inAltScreen(),
+                now_ms,
+            );
+        }
+    }
     state.overlay_engine.poll(now_ms);
     if (state.overlay_engine.takeChanged()) state.needs_render = true;
 }
