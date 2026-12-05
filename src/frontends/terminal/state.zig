@@ -15,6 +15,7 @@ const wire = core.wire;
 const pop = @import("pop");
 const lua_api = @import("lua_api.zig");
 const drawings_mod = @import("drawings.zig");
+const overlay_engine_mod = @import("overlay_engine.zig");
 const host_colors_mod = @import("host_colors.zig");
 
 const state_types = @import("state_types.zig");
@@ -375,6 +376,8 @@ pub const State = struct {
     overlays: OverlayManager,
     /// Named rectangles anything may draw into, placed through the API.
     drawings: drawings_mod.Registry,
+    /// Persistent sparse transparent overlay engine (e.g. pixy spark).
+    overlay_engine: overlay_engine_mod.OverlayEngine,
     popups: pop.PopupManager,
     pending_action: ?PendingAction,
     /// Stand-in layout handed out by `currentLayout()` while the session has
@@ -635,6 +638,7 @@ pub const State = struct {
             .notifications = NotificationManager.initWithConfig(allocator, pop_cfg.carrier.notification),
             .overlays = OverlayManager.init(allocator),
             .drawings = drawings_mod.Registry.init(allocator),
+            .overlay_engine = overlay_engine_mod.OverlayEngine.init(allocator),
             .popups = pop.PopupManager.init(allocator),
             .pending_action = null,
             .empty_layout = Layout.init(allocator, 0, 0),
@@ -1568,6 +1572,7 @@ pub const State = struct {
         self.notifications.deinit();
         self.overlays.deinit();
         self.drawings.deinit();
+        self.overlay_engine.deinit();
         self.html_server.deinit(self.allocator);
         self.popups.deinit();
         var req_it = self.pending_float_requests.iterator();

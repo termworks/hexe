@@ -105,6 +105,31 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
     }
     if (pane.takeOscProgressChanged()) state.needs_render = true;
 
+    while (pane.takeOscEvent()) |ev_val| {
+        var ev = ev_val;
+        defer ev.deinit(pane.allocator);
+        if (present) {
+            state.overlay_engine.configure(state.config.tabs.status.exec);
+            const focused = if (state.getCurrentFocusedUuid()) |fu|
+                std.mem.eql(u8, &fu, &pane.uuid)
+            else
+                pane.focused;
+            state.overlay_engine.pushEvent(
+                pane.uuid,
+                ev.topic,
+                ev.cursor_x,
+                ev.cursor_y,
+                pane.width,
+                pane.height,
+                ev.alt_screen,
+                focused,
+                ev.payload,
+                core.compat.milliTimestamp(),
+            );
+            if (state.overlay_engine.takeChanged()) state.needs_render = true;
+        }
+    }
+
     var vt_ev_buf: [32]core.vt.VtEvent = undefined;
     const vt_evs = pane.vt.takeVtEvents(&vt_ev_buf);
     if (present and vt_evs.len > 0) {

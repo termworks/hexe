@@ -1,0 +1,689 @@
+//! Non-blocking overlay engine client (Hexe <-> Pixy) and sparse cell compositor.
+//!
+//! Spawns a persistent painter (`pixy serve --stdio`) on a dedicated non-blocking
+//! pipe, forwards OSC 1334 pane events (`op:"event"`), ticks active animations
+//! (`op:"tick"`), and composites sparse transparent Braille/glyph cell patches
+//! directly onto the terminal frontend's vaxis grid with RGB background blending.
+
+const std = @import("std");
+const posix = std.posix;
+const core = @import("core");
+const vaxis = @import("vaxis");
+
+const State = @import("state.zig").State;
+const Pane = @import("pane.zig").Pane;
+const Renderer = @import("render_core.zig").Renderer;
+const float_util = @import("float_util.zig");
+
+const MAX_FRAME: usize = 512 * 1024;
+const MAX_QUEUED_EVENTS: usize = 32;
+const HARD_DEADLINE_MS: i64 = 1000;
+const RETRY_BACKOFF_MS: i64 = 1500;
+
+pub const CellPatch = struct {
+    x: u16,
+    y: u16,
+    glyph: [16]u8 = @splat(0),
+    glyph_len: u8 = 0,
+    fg: core.palette.RGB = .{ .r = 255, .g = 255, .b = 255 },
+    alpha: u8 = 100,
+    bg: ?core.palette.RGB = null,
+
+    pub fn glyphSlice(self: *const CellPatch) []const u8 {
+        return self.glyph[0..self.glyph_len];
+    }
+};
+
+pub const Layer = struct {
+    name: []u8,
+    pane_uuid: [32]u8 = @splat(0),
+    has_pane: bool = false,
+    cells: std.ArrayList(CellPatch) = .empty,
+
+    fn deinit(self: *Layer, allocator: std.mem.Allocator) void {
+        allocator.free(self.name);
+        self.cells.deinit(allocator);
+    }
+};
+
+const ChildIo = struct {
+    pid: posix.pid_t,
+    stdin: posix.fd_t,
+    stdout: posix.fd_t,
+};
+
+const SpawnFileActions = extern struct {
+    __allocated: c_int = 0,
+    __used: c_int = 0,
+    __actions: ?*anyopaque = null,
+    __pad: [16]c_int = @splat(0),
+};
+
+extern "c" fn posix_spawn_file_actions_init(actions: *SpawnFileActions) c_int;
+extern "c" fn posix_spawn_file_actions_destroy(actions: *SpawnFileActions) c_int;
+extern "c" fn posix_spawn_file_actions_adddup2(actions: *SpawnFileActions, fd: c_int, new_fd: c_int) c_int;
+extern "c" fn posix_spawnp(
+    pid: *posix.pid_t,
+    file: [*:0]const u8,
+    actions: *const SpawnFileActions,
+    attr: ?*const anyopaque,
+    argv: [*:null]const ?[*:0]const u8,
+    envp: [*:null]const ?[*:0]const u8,
+) c_int;
+
+pub const OverlayEngine = struct {
+    allocator: std.mem.Allocator,
+    exec_cmd: ?[]u8 = null,
+    child: ?ChildIo = null,
+    next_spawn_ms: i64 = 0,
+
+    pending_frames: std.ArrayList([]u8) = .empty,
+    in_flight: bool = false,
+    send_buf: ?[]u8 = null,
+    send_off: usize = 0,
+    send_started_ms: i64 = 0,
+
+    recv_hdr: [4]u8 = @splat(0),
+    recv_hdr_len: usize = 0,
+    recv_body: std.ArrayList(u8) = .empty,
+    recv_want: usize = 0,
+
+    layers: std.ArrayList(Layer) = .empty,
+    active: bool = false,
+    next_tick_ms: i64 = 0,
+    changed: bool = false,
+
+    pub fn init(allocator: std.mem.Allocator) OverlayEngine {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *OverlayEngine) void {
+        self.killChild();
+        self.clearLayers();
+        self.layers.deinit(self.allocator);
+        for (self.pending_frames.items) |f| self.allocator.free(f);
+        self.pending_frames.deinit(self.allocator);
+        if (self.send_buf) |b| self.allocator.free(b);
+        self.recv_body.deinit(self.allocator);
+        if (self.exec_cmd) |c| self.allocator.free(c);
+    }
+
+    /// Resolve painter command from `HEXE_OVERLAY_EXEC` env var or status config.
+    pub fn configure(self: *OverlayEngine, fallback_exec: ?[]const u8) void {
+        const chosen = core.compat.getenv("HEXE_OVERLAY_EXEC") orelse fallback_exec;
+        if (chosen) |cmd| {
+            if (cmd.len == 0) {
+                self.setExec(null);
+                return;
+            }
+            self.setExec(cmd);
+        } else {
+            self.setExec(null);
+        }
+    }
+
+    fn setExec(self: *OverlayEngine, cmd: ?[]const u8) void {
+        if (self.exec_cmd) |cur| {
+            if (cmd) |next| {
+                if (std.mem.eql(u8, cur, next)) return;
+            }
+            self.allocator.free(cur);
+            self.exec_cmd = null;
+            self.killChild();
+        }
+        if (cmd) |next| {
+            self.exec_cmd = self.allocator.dupe(u8, next) catch null;
+        }
+    }
+
+    pub fn busy(self: *const OverlayEngine) bool {
+        return self.in_flight or self.pending_frames.items.len > 0;
+    }
+
+    pub fn hasLayers(self: *const OverlayEngine) bool {
+        return self.layers.items.len > 0;
+    }
+
+    pub fn msUntilDue(self: *const OverlayEngine, now_ms: i64) ?i64 {
+        if (self.in_flight or self.pending_frames.items.len > 0) return 4;
+        if (!self.active) return null;
+        return @max(self.next_tick_ms - now_ms, 0);
+    }
+
+    pub fn takeChanged(self: *OverlayEngine) bool {
+        const c = self.changed;
+        self.changed = false;
+        return c;
+    }
+
+    /// Enqueue one pane event frame to send to the overlay engine.
+    pub fn pushEvent(
+        self: *OverlayEngine,
+        pane_uuid: [32]u8,
+        topic: []const u8,
+        cursor_x: u16,
+        cursor_y: u16,
+        pane_w: u16,
+        pane_h: u16,
+        alt_screen: bool,
+        focused: bool,
+        data_json: []const u8,
+        now_ms: i64,
+    ) void {
+        if (self.exec_cmd == null) return;
+        const frame = buildEventFrame(
+            self.allocator,
+            pane_uuid,
+            topic,
+            cursor_x,
+            cursor_y,
+            pane_w,
+            pane_h,
+            alt_screen,
+            focused,
+            data_json,
+            now_ms,
+        ) catch return;
+        self.enqueueFrame(frame);
+        self.poll(now_ms);
+    }
+
+    fn enqueueFrame(self: *OverlayEngine, frame: []u8) void {
+        if (self.pending_frames.items.len >= MAX_QUEUED_EVENTS) {
+            const dropped = self.pending_frames.orderedRemove(0);
+            self.allocator.free(dropped);
+        }
+        self.pending_frames.append(self.allocator, frame) catch {
+            self.allocator.free(frame);
+        };
+    }
+
+    /// Advance non-blocking I/O and schedule ticks while animations are active.
+    pub fn poll(self: *OverlayEngine, now_ms: i64) void {
+        if (self.exec_cmd == null) return;
+
+        // Schedule a tick when active and nothing is already queued or in flight.
+        if (self.active and !self.in_flight and self.pending_frames.items.len == 0 and now_ms >= self.next_tick_ms) {
+            if (buildTickFrame(self.allocator, now_ms)) |frame| {
+                self.enqueueFrame(frame);
+            } else |_| {}
+        }
+
+        // Start next request if idle.
+        if (!self.in_flight and self.pending_frames.items.len > 0) {
+            if (!self.ensureChild(now_ms)) {
+                // Drop queued frames while backing off after spawn failure.
+                for (self.pending_frames.items) |f| self.allocator.free(f);
+                self.pending_frames.clearRetainingCapacity();
+                self.active = false;
+                return;
+            }
+            self.send_buf = self.pending_frames.orderedRemove(0);
+            self.send_off = 0;
+            self.send_started_ms = now_ms;
+            self.recv_hdr_len = 0;
+            self.recv_want = 0;
+            self.recv_body.clearRetainingCapacity();
+            self.in_flight = true;
+        }
+
+        if (!self.in_flight) return;
+
+        // Abort stalled painter so the UI never freezes.
+        if (now_ms - self.send_started_ms > HARD_DEADLINE_MS) {
+            self.failChild(now_ms);
+            return;
+        }
+
+        const io = self.child orelse {
+            self.failChild(now_ms);
+            return;
+        };
+
+        // Drain write buffer.
+        if (self.send_buf) |buf| {
+            while (self.send_off < buf.len) {
+                const n = core.compat.writeFd(io.stdin, buf[self.send_off..]) catch |err| switch (err) {
+                    error.WouldBlock => break,
+                    else => {
+                        self.failChild(now_ms);
+                        return;
+                    },
+                };
+                if (n == 0) {
+                    self.failChild(now_ms);
+                    return;
+                }
+                self.send_off += n;
+            }
+            if (self.send_off >= buf.len) {
+                self.allocator.free(buf);
+                self.send_buf = null;
+                self.send_off = 0;
+            }
+        }
+
+        // Read response frame once write completed (or even if pipelined).
+        while (self.recv_hdr_len < 4) {
+            const n = posix.read(io.stdout, self.recv_hdr[self.recv_hdr_len..4]) catch |err| switch (err) {
+                error.WouldBlock => return,
+                else => {
+                    self.failChild(now_ms);
+                    return;
+                },
+            };
+            if (n == 0) {
+                self.failChild(now_ms);
+                return;
+            }
+            self.recv_hdr_len += n;
+            if (self.recv_hdr_len == 4) {
+                const len = std.mem.readInt(u32, &self.recv_hdr, .big);
+                if (len == 0 or len > MAX_FRAME) {
+                    self.failChild(now_ms);
+                    return;
+                }
+                self.recv_want = len;
+                self.recv_body.clearRetainingCapacity();
+                self.recv_body.ensureTotalCapacity(self.allocator, len) catch {
+                    self.failChild(now_ms);
+                    return;
+                };
+            }
+        }
+
+        while (self.recv_body.items.len < self.recv_want) {
+            var tmp: [4096]u8 = undefined;
+            const remaining = self.recv_want - self.recv_body.items.len;
+            const chunk = @min(remaining, tmp.len);
+            const n = posix.read(io.stdout, tmp[0..chunk]) catch |err| switch (err) {
+                error.WouldBlock => return,
+                else => {
+                    self.failChild(now_ms);
+                    return;
+                },
+            };
+            if (n == 0) {
+                self.failChild(now_ms);
+                return;
+            }
+            self.recv_body.appendSlice(self.allocator, tmp[0..n]) catch {
+                self.failChild(now_ms);
+                return;
+            };
+        }
+
+        // Complete reply received.
+        self.applyResponse(self.recv_body.items, now_ms);
+        self.in_flight = false;
+        self.recv_hdr_len = 0;
+        self.recv_want = 0;
+        self.recv_body.clearRetainingCapacity();
+
+        // Immediately kick the next queued event if any.
+        if (self.pending_frames.items.len > 0) {
+            self.poll(now_ms);
+        }
+    }
+
+    fn applyResponse(self: *OverlayEngine, body: []const u8, now_ms: i64) void {
+        var parsed = std.json.parseFromSlice(std.json.Value, self.allocator, body, .{}) catch return;
+        defer parsed.deinit();
+        if (parsed.value != .object) return;
+        const root = parsed.value.object;
+        const ok_v = root.get("ok") orelse return;
+        if (ok_v != .bool or !ok_v.bool) return;
+
+        const was_nonempty = self.layers.items.len > 0;
+        self.clearLayers();
+
+        if (root.get("active")) |act| {
+            self.active = act == .bool and act.bool;
+        } else {
+            self.active = false;
+        }
+
+        var delay_ms: i64 = 16;
+        if (root.get("next_frame_ms")) |nf| {
+            if (nf == .integer and nf.integer >= 16 and nf.integer <= 1000) {
+                delay_ms = nf.integer;
+            }
+        }
+        self.next_tick_ms = now_ms + delay_ms;
+
+        if (root.get("layers")) |layers_v| {
+            if (layers_v == .array) {
+                for (layers_v.array.items) |lv| {
+                    if (lv != .object) continue;
+                    self.parseLayer(lv.object);
+                }
+            }
+        }
+
+        if (was_nonempty or self.layers.items.len > 0) {
+            self.changed = true;
+        }
+    }
+
+    fn parseLayer(self: *OverlayEngine, obj: std.json.ObjectMap) void {
+        const name_str = if (obj.get("name")) |n| (if (n == .string) n.string else "overlay") else "overlay";
+        const cells_v = obj.get("cells") orelse return;
+        if (cells_v != .array or cells_v.array.items.len == 0) return;
+
+        var layer = Layer{
+            .name = self.allocator.dupe(u8, name_str) catch return,
+        };
+        errdefer layer.deinit(self.allocator);
+
+        if (obj.get("pane")) |pv| {
+            if (pv == .string and pv.string.len == 32) {
+                @memcpy(&layer.pane_uuid, pv.string[0..32]);
+                layer.has_pane = true;
+            }
+        }
+
+        layer.cells.ensureTotalCapacity(self.allocator, cells_v.array.items.len) catch return;
+        for (cells_v.array.items) |cv| {
+            if (cv != .array or cv.array.items.len < 4) continue;
+            const items = cv.array.items;
+            if (items[0] != .integer or items[1] != .integer or items[2] != .string or items[3] != .string) continue;
+            if (items[0].integer < 0 or items[1].integer < 0) continue;
+            if (items[0].integer > std.math.maxInt(u16) or items[1].integer > std.math.maxInt(u16)) continue;
+
+            const glyph_str = items[2].string;
+            if (glyph_str.len == 0 or glyph_str.len > 16) continue;
+
+            const fg = parseHexRgb(items[3].string) orelse continue;
+            var alpha: u8 = 100;
+            if (items.len >= 5 and items[4] == .integer) {
+                alpha = @intCast(std.math.clamp(items[4].integer, 0, 100));
+            }
+            if (alpha == 0) continue;
+
+            var bg: ?core.palette.RGB = null;
+            if (items.len >= 6 and items[5] == .string and items[5].string.len > 0) {
+                bg = parseHexRgb(items[5].string);
+            }
+
+            var patch = CellPatch{
+                .x = @intCast(items[0].integer),
+                .y = @intCast(items[1].integer),
+                .fg = fg,
+                .alpha = alpha,
+                .bg = bg,
+            };
+            @memcpy(patch.glyph[0..glyph_str.len], glyph_str);
+            patch.glyph_len = @intCast(glyph_str.len);
+            layer.cells.append(self.allocator, patch) catch break;
+        }
+
+        if (layer.cells.items.len == 0) {
+            layer.deinit(self.allocator);
+            return;
+        }
+        self.layers.append(self.allocator, layer) catch {
+            layer.deinit(self.allocator);
+        };
+    }
+
+    fn clearLayers(self: *OverlayEngine) void {
+        for (self.layers.items) |*l| l.deinit(self.allocator);
+        self.layers.clearRetainingCapacity();
+    }
+
+    fn ensureChild(self: *OverlayEngine, now_ms: i64) bool {
+        if (self.child != null) return true;
+        if (now_ms < self.next_spawn_ms) return false;
+        const cmd = self.exec_cmd orelse return false;
+        self.child = spawnChild(self.allocator, cmd) catch {
+            self.next_spawn_ms = now_ms + RETRY_BACKOFF_MS;
+            return false;
+        };
+        return true;
+    }
+
+    fn failChild(self: *OverlayEngine, now_ms: i64) void {
+        self.killChild();
+        self.in_flight = false;
+        if (self.send_buf) |b| {
+            self.allocator.free(b);
+            self.send_buf = null;
+        }
+        self.send_off = 0;
+        self.recv_hdr_len = 0;
+        self.recv_want = 0;
+        self.recv_body.clearRetainingCapacity();
+        self.active = false;
+        if (self.layers.items.len > 0) {
+            self.clearLayers();
+            self.changed = true;
+        }
+        self.next_spawn_ms = now_ms + RETRY_BACKOFF_MS;
+    }
+
+    fn killChild(self: *OverlayEngine) void {
+        const io = self.child orelse return;
+        self.child = null;
+        core.compat.closeFd(io.stdin);
+        core.compat.closeFd(io.stdout);
+        _ = posix.kill(io.pid, posix.SIG.TERM) catch {};
+        _ = core.compat.waitpid(io.pid, posix.W.NOHANG);
+    }
+};
+
+/// Composite all active sparse overlay layers onto `renderer`'s vaxis grid.
+pub fn composite(state: *State, renderer: *Renderer) void {
+    if (!state.overlay_engine.hasLayers()) return;
+    const active_tab = state.activeTabIndex();
+    const arena = renderer.frame_arena.allocator();
+    const default_bg: core.palette.RGB = state.host_colors.background orelse .{ .r = 18, .g = 18, .b = 24 };
+
+    for (state.overlay_engine.layers.items) |*layer| {
+        if (layer.has_pane) {
+            const pane = findVisiblePane(state, layer.pane_uuid, active_tab) orelse continue;
+            if (pane.vt.inAltScreen()) continue;
+            const is_float = isFloatPane(state, pane);
+
+            for (layer.cells.items) |*patch| {
+                if (patch.x >= pane.width or patch.y >= pane.height) continue;
+                const cx = pane.x + patch.x;
+                const cy = pane.y + patch.y;
+                if (cx >= state.term_width or cy >= state.term_height) continue;
+                if (!is_float and occludedByFloat(state, cx, cy, active_tab)) continue;
+                compositeCell(renderer, arena, cx, cy, patch, default_bg);
+            }
+        } else {
+            for (layer.cells.items) |*patch| {
+                if (patch.x >= state.term_width or patch.y >= state.layout_height) continue;
+                compositeCell(renderer, arena, patch.x, patch.y, patch, default_bg);
+            }
+        }
+    }
+}
+
+fn compositeCell(
+    renderer: *Renderer,
+    arena: std.mem.Allocator,
+    cx: u16,
+    cy: u16,
+    patch: *const CellPatch,
+    default_bg: core.palette.RGB,
+) void {
+    const existing = renderer.getVaxisCell(cx, cy) orelse vaxis.Cell{};
+    var c = existing;
+
+    const bg_rgb: core.palette.RGB = if (patch.bg) |explicit_bg|
+        explicit_bg
+    else switch (existing.style.bg) {
+        .rgb => |rgb| .{ .r = rgb[0], .g = rgb[1], .b = rgb[2] },
+        else => default_bg,
+    };
+
+    const blended = if (patch.alpha >= 100)
+        patch.fg
+    else
+        core.blend.mixRgb(patch.fg, bg_rgb, patch.alpha);
+
+    const grapheme = arena.dupe(u8, patch.glyphSlice()) catch return;
+    c.char = .{ .grapheme = grapheme, .width = 1 };
+    c.style.fg = .{ .rgb = .{ blended.r, blended.g, blended.b } };
+    if (patch.bg) |explicit_bg| {
+        c.style.bg = .{ .rgb = .{ explicit_bg.r, explicit_bg.g, explicit_bg.b } };
+    }
+    renderer.setVaxisCell(cx, cy, c);
+}
+
+fn findVisiblePane(state: *State, uuid: [32]u8, active_tab: usize) ?*Pane {
+    for (state.view.float_views.items) |fp| {
+        if (std.mem.eql(u8, &fp.uuid, &uuid)) {
+            return if (float_util.isFloatRenderableOnTab(state, fp, active_tab)) fp else null;
+        }
+    }
+    if (active_tab >= state.view.tab_views.items.len) return null;
+    var it = state.view.tab_views.items[active_tab].layout.splitIterator();
+    while (it.next()) |pane_ptr| {
+        const p = pane_ptr.*;
+        if (std.mem.eql(u8, &p.uuid, &uuid)) {
+            if (state.zoomed_pane_uuid) |zu| {
+                if (!std.mem.eql(u8, &p.uuid, &zu)) return null;
+            }
+            return p;
+        }
+    }
+    return null;
+}
+
+fn isFloatPane(state: *State, pane: *Pane) bool {
+    for (state.view.float_views.items) |fp| {
+        if (fp == pane) return true;
+    }
+    return false;
+}
+
+fn occludedByFloat(state: *State, x: u16, y: u16, active_tab: usize) bool {
+    for (state.view.float_views.items) |fp| {
+        if (!float_util.isFloatRenderableOnTab(state, fp, active_tab)) continue;
+        const bx = state.paneBorderX(fp);
+        const by = state.paneBorderY(fp);
+        const bw = state.paneBorderW(fp);
+        const bh = state.paneBorderH(fp);
+        if (x >= bx and x < bx + bw and y >= by and y < by + bh) return true;
+    }
+    return false;
+}
+
+fn buildEventFrame(
+    allocator: std.mem.Allocator,
+    pane_uuid: [32]u8,
+    topic: []const u8,
+    cursor_x: u16,
+    cursor_y: u16,
+    pane_w: u16,
+    pane_h: u16,
+    alt_screen: bool,
+    focused: bool,
+    data_json: []const u8,
+    now_ms: i64,
+) ![]u8 {
+    const frame = try std.fmt.allocPrint(
+        allocator,
+        "\x00\x00\x00\x00{{\"op\":\"event\",\"pane\":\"{s}\",\"topic\":\"{s}\",\"now_ms\":{d},\"pane_w\":{d},\"pane_h\":{d},\"cursor_x\":{d},\"cursor_y\":{d},\"alt_screen\":{s},\"focused\":{s},\"data\":{s}}}",
+        .{
+            pane_uuid[0..],
+            topic,
+            now_ms,
+            pane_w,
+            pane_h,
+            cursor_x,
+            cursor_y,
+            if (alt_screen) "true" else "false",
+            if (focused) "true" else "false",
+            data_json,
+        },
+    );
+    const payload_len: u32 = @intCast(frame.len - 4);
+    std.mem.writeInt(u32, frame[0..4], payload_len, .big);
+    return frame;
+}
+
+fn buildTickFrame(allocator: std.mem.Allocator, now_ms: i64) ![]u8 {
+    const frame = try std.fmt.allocPrint(
+        allocator,
+        "\x00\x00\x00\x00{{\"op\":\"tick\",\"now_ms\":{d}}}",
+        .{now_ms},
+    );
+    const payload_len: u32 = @intCast(frame.len - 4);
+    std.mem.writeInt(u32, frame[0..4], payload_len, .big);
+    return frame;
+}
+
+fn parseHexRgb(s: []const u8) ?core.palette.RGB {
+    const hex = if (s.len == 7 and s[0] == '#') s[1..] else if (s.len == 6) s else return null;
+    const r = std.fmt.parseUnsigned(u8, hex[0..2], 16) catch return null;
+    const g = std.fmt.parseUnsigned(u8, hex[2..4], 16) catch return null;
+    const b = std.fmt.parseUnsigned(u8, hex[4..6], 16) catch return null;
+    return .{ .r = r, .g = g, .b = b };
+}
+
+fn spawnChild(allocator: std.mem.Allocator, cmd: []const u8) !ChildIo {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var list: std.ArrayList(?[*:0]const u8) = .empty;
+    var it = std.mem.tokenizeScalar(u8, cmd, ' ');
+    while (it.next()) |word| {
+        try list.append(a, try a.dupeSentinel(u8, word, 0));
+    }
+    if (list.items.len == 0) return error.EmptyCommand;
+    const argv = try list.toOwnedSliceSentinel(a, null);
+
+    const to_child = try core.compat.pipe2(.{ .CLOEXEC = true });
+    const from_child = core.compat.pipe2(.{ .CLOEXEC = true }) catch |err| {
+        core.compat.closeFd(to_child[0]);
+        core.compat.closeFd(to_child[1]);
+        return err;
+    };
+    defer core.compat.closeFd(to_child[0]);
+    defer core.compat.closeFd(from_child[1]);
+    errdefer core.compat.closeFd(to_child[1]);
+    errdefer core.compat.closeFd(from_child[0]);
+
+    var actions: SpawnFileActions = .{};
+    if (posix_spawn_file_actions_init(&actions) != 0) return error.SpawnFailed;
+    defer _ = posix_spawn_file_actions_destroy(&actions);
+    if (posix_spawn_file_actions_adddup2(&actions, to_child[0], posix.STDIN_FILENO) != 0) return error.SpawnFailed;
+    if (posix_spawn_file_actions_adddup2(&actions, from_child[1], posix.STDOUT_FILENO) != 0) return error.SpawnFailed;
+
+    var pid: posix.pid_t = 0;
+    if (posix_spawnp(&pid, argv[0].?, &actions, null, argv.ptr, @ptrCast(std.c.environ)) != 0) {
+        return error.SpawnFailed;
+    }
+
+    core.ipc.setNonBlocking(to_child[1]) catch {};
+    core.ipc.setNonBlocking(from_child[0]) catch {};
+    return .{ .pid = pid, .stdin = to_child[1], .stdout = from_child[0] };
+}
+
+test "parseHexRgb and sparse layer response decoding" {
+    const rgb = parseHexRgb("#34d399").?;
+    try std.testing.expectEqual(core.palette.RGB{ .r = 0x34, .g = 0xd3, .b = 0x99 }, rgb);
+    try std.testing.expect(parseHexRgb("invalid") == null);
+
+    var eng = OverlayEngine.init(std.testing.allocator);
+    defer eng.deinit();
+    const reply =
+        "{\"ok\":true,\"version\":1,\"active\":true,\"next_frame_ms\":16,\"layers\":[" ++
+        "{\"name\":\"spark\",\"pane\":\"0123456789abcdef0123456789abcdef\",\"cells\":[[10,5,\"⠐\",\"#34d399\",80]]}" ++
+        "]}";
+    eng.applyResponse(reply, 1000);
+    try std.testing.expect(eng.active);
+    try std.testing.expect(eng.takeChanged());
+    try std.testing.expectEqual(@as(usize, 1), eng.layers.items.len);
+    try std.testing.expectEqual(@as(usize, 1), eng.layers.items[0].cells.items.len);
+    const cell = eng.layers.items[0].cells.items[0];
+    try std.testing.expectEqual(@as(u16, 10), cell.x);
+    try std.testing.expectEqual(@as(u16, 5), cell.y);
+    try std.testing.expectEqualStrings("⠐", cell.glyphSlice());
+    try std.testing.expectEqual(@as(u8, 80), cell.alpha);
+}

@@ -45,6 +45,10 @@ fn tickDelayMs(state: *const State) u64 {
     if (state.drawings.nextExpiry()) |at| {
         delay = @min(delay, @as(u64, @intCast(@max(at - now_ms, 16))));
     }
+    if (state.overlay_engine.msUntilDue(now_ms)) |delta| {
+        const clamped: u64 = @intCast(@max(delta, 16));
+        delay = @min(delay, clamped);
+    }
     if (state.held_escape_deadline_ms != 0) {
         delay = @min(delay, @as(u64, @intCast(@max(state.held_escape_deadline_ms - now_ms, 16))));
     }
@@ -58,6 +62,8 @@ fn tickDelayMs(state: *const State) u64 {
 fn pollRegions(state: *State) void {
     state.regions.poll();
     if (state.regions.takeChanged()) state.needs_render = true;
+    state.overlay_engine.poll(core.compat.milliTimestamp());
+    if (state.overlay_engine.takeChanged()) state.needs_render = true;
 }
 
 /// Service the control sockets that have something to do. Servers with an
