@@ -25,6 +25,7 @@ pub const CellPatch = struct {
     y: u16,
     glyph: [16]u8 = @splat(0),
     glyph_len: u8 = 0,
+    has_fg: bool = true,
     fg: core.palette.RGB = .{ .r = 255, .g = 255, .b = 255 },
     alpha: u8 = 100,
     bg: ?core.palette.RGB = null,
@@ -38,6 +39,8 @@ pub const Layer = struct {
     name: []u8,
     pane_uuid: [32]u8 = @splat(0),
     has_pane: bool = false,
+    border: ?core.palette.RGB = null,
+    border_alpha: u8 = 0,
     cells: std.ArrayList(CellPatch) = .empty,
 
     fn deinit(self: *Layer, allocator: std.mem.Allocator) void {
@@ -399,11 +402,32 @@ pub const OverlayEngine = struct {
 
     fn parseLayer(self: *OverlayEngine, obj: std.json.ObjectMap) void {
         const name_str = if (obj.get("name")) |n| (if (n == .string) n.string else "overlay") else "overlay";
-        const cells_v = obj.get("cells") orelse return;
-        if (cells_v != .array or cells_v.array.items.len == 0) return;
+
+        var border: ?core.palette.RGB = null;
+        var border_alpha: u8 = 0;
+        if (obj.get("border")) |bv| {
+            if (bv == .string) {
+                border = parseHexRgb(bv.string);
+                if (border != null) border_alpha = 85;
+            }
+        }
+        if (obj.get("border_alpha")) |ba| {
+            if (ba == .integer) {
+                border_alpha = @intCast(std.math.clamp(ba.integer, 0, 100));
+            }
+        }
+        if (border_alpha == 0) border = null;
+
+        const cells_arr: ?[]const std.json.Value = if (obj.get("cells")) |cv|
+            (if (cv == .array) cv.array.items else null)
+        else
+            null;
+        if ((cells_arr == null or cells_arr.?.len == 0) and border == null) return;
 
         var layer = Layer{
             .name = self.allocator.dupe(u8, name_str) catch return,
+            .border = border,
+            .border_alpha = border_alpha,
         };
         errdefer layer.deinit(self.allocator);
 
@@ -414,42 +438,56 @@ pub const OverlayEngine = struct {
             }
         }
 
-        layer.cells.ensureTotalCapacity(self.allocator, cells_v.array.items.len) catch return;
-        for (cells_v.array.items) |cv| {
-            if (cv != .array or cv.array.items.len < 4) continue;
-            const items = cv.array.items;
-            if (items[0] != .integer or items[1] != .integer or items[2] != .string or items[3] != .string) continue;
-            if (items[0].integer < 0 or items[1].integer < 0) continue;
-            if (items[0].integer > std.math.maxInt(u16) or items[1].integer > std.math.maxInt(u16)) continue;
+        if (cells_arr) |items_all| {
+            layer.cells.ensureTotalCapacity(self.allocator, items_all.len) catch return;
+            for (items_all) |cv| {
+                if (cv != .array or cv.array.items.len < 4) continue;
+                const items = cv.array.items;
+                if (items[0] != .integer or items[1] != .integer or items[2] != .string or items[3] != .string) continue;
+                if (items[0].integer < 0 or items[1].integer < 0) continue;
+                if (items[0].integer > std.math.maxInt(u16) or items[1].integer > std.math.maxInt(u16)) continue;
 
-            const glyph_str = items[2].string;
-            if (glyph_str.len == 0 or glyph_str.len > 16) continue;
+                const glyph_str = items[2].string;
+                if (glyph_str.len > 16) continue;
 
-            const fg = parseHexRgb(items[3].string) orelse continue;
-            var alpha: u8 = 100;
-            if (items.len >= 5 and items[4] == .integer) {
-                alpha = @intCast(std.math.clamp(items[4].integer, 0, 100));
+                var has_fg = false;
+                var fg = core.palette.RGB{ .r = 255, .g = 255, .b = 255 };
+                if (items[3].string.len > 0) {
+                    fg = parseHexRgb(items[3].string) orelse continue;
+                    has_fg = true;
+                }
+
+                var alpha: u8 = 100;
+                if (items.len >= 5 and items[4] == .integer) {
+                    alpha = @intCast(std.math.clamp(items[4].integer, 0, 100));
+                }
+                if (alpha == 0) continue;
+
+                var bg: ?core.palette.RGB = null;
+                if (items.len >= 6 and items[5] == .string and items[5].string.len > 0) {
+                    bg = parseHexRgb(items[5].string);
+                }
+
+                if (glyph_str.len == 0 and !has_fg and bg == null) continue;
+                if (glyph_str.len > 0 and !has_fg) continue;
+
+                var patch = CellPatch{
+                    .x = @intCast(items[0].integer),
+                    .y = @intCast(items[1].integer),
+                    .has_fg = has_fg,
+                    .fg = fg,
+                    .alpha = alpha,
+                    .bg = bg,
+                };
+                if (glyph_str.len > 0) {
+                    @memcpy(patch.glyph[0..glyph_str.len], glyph_str);
+                    patch.glyph_len = @intCast(glyph_str.len);
+                }
+                layer.cells.append(self.allocator, patch) catch break;
             }
-            if (alpha == 0) continue;
-
-            var bg: ?core.palette.RGB = null;
-            if (items.len >= 6 and items[5] == .string and items[5].string.len > 0) {
-                bg = parseHexRgb(items[5].string);
-            }
-
-            var patch = CellPatch{
-                .x = @intCast(items[0].integer),
-                .y = @intCast(items[1].integer),
-                .fg = fg,
-                .alpha = alpha,
-                .bg = bg,
-            };
-            @memcpy(patch.glyph[0..glyph_str.len], glyph_str);
-            patch.glyph_len = @intCast(glyph_str.len);
-            layer.cells.append(self.allocator, patch) catch break;
         }
 
-        if (layer.cells.items.len == 0) {
+        if (layer.cells.items.len == 0 and layer.border == null) {
             layer.deinit(self.allocator);
             return;
         }
@@ -509,6 +547,7 @@ pub fn composite(state: *State, renderer: *Renderer) void {
     const active_tab = state.activeTabIndex();
     const arena = renderer.frame_arena.allocator();
     const default_bg: core.palette.RGB = state.host_colors.background orelse .{ .r = 18, .g = 18, .b = 24 };
+    const default_fg: core.palette.RGB = state.host_colors.foreground orelse .{ .r = 220, .g = 224, .b = 232 };
 
     for (state.overlay_engine.layers.items) |*layer| {
         if (layer.has_pane) {
@@ -516,18 +555,24 @@ pub fn composite(state: *State, renderer: *Renderer) void {
             if (pane.vt.inAltScreen()) continue;
             const is_float = isFloatPane(state, pane);
 
+            if (layer.border) |border_rgb| {
+                if (layer.border_alpha > 0) {
+                    tintPaneBorder(state, renderer, pane, is_float, active_tab, border_rgb, layer.border_alpha, default_fg);
+                }
+            }
+
             for (layer.cells.items) |*patch| {
                 if (patch.x >= pane.width or patch.y >= pane.height) continue;
                 const cx = pane.x + patch.x;
                 const cy = pane.y + patch.y;
                 if (cx >= state.term_width or cy >= state.term_height) continue;
                 if (!is_float and occludedByFloat(state, cx, cy, active_tab)) continue;
-                compositeCell(renderer, arena, cx, cy, patch, default_bg);
+                compositeCell(renderer, arena, cx, cy, patch, default_fg, default_bg);
             }
         } else {
             for (layer.cells.items) |*patch| {
                 if (patch.x >= state.term_width or patch.y >= state.layout_height) continue;
-                compositeCell(renderer, arena, patch.x, patch.y, patch, default_bg);
+                compositeCell(renderer, arena, patch.x, patch.y, patch, default_fg, default_bg);
             }
         }
     }
@@ -539,17 +584,38 @@ fn compositeCell(
     cx: u16,
     cy: u16,
     patch: *const CellPatch,
+    default_fg: core.palette.RGB,
     default_bg: core.palette.RGB,
 ) void {
     const existing = renderer.getVaxisCell(cx, cy) orelse vaxis.Cell{};
     var c = existing;
 
-    const bg_rgb: core.palette.RGB = if (patch.bg) |explicit_bg|
-        explicit_bg
-    else switch (existing.style.bg) {
+    const existing_bg: core.palette.RGB = switch (existing.style.bg) {
         .rgb => |rgb| .{ .r = rgb[0], .g = rgb[1], .b = rgb[2] },
         else => default_bg,
     };
+    const existing_fg: core.palette.RGB = switch (existing.style.fg) {
+        .rgb => |rgb| .{ .r = rgb[0], .g = rgb[1], .b = rgb[2] },
+        else => default_fg,
+    };
+
+    if (patch.glyph_len == 0) {
+        if (patch.has_fg) {
+            const fg_out = if (patch.alpha >= 100) patch.fg else core.blend.mixRgb(patch.fg, existing_fg, patch.alpha);
+            c.style.fg = .{ .rgb = .{ fg_out.r, fg_out.g, fg_out.b } };
+        }
+        if (patch.bg) |explicit_bg| {
+            const bg_out = if (patch.alpha >= 100) explicit_bg else core.blend.mixRgb(explicit_bg, existing_bg, patch.alpha);
+            c.style.bg = .{ .rgb = .{ bg_out.r, bg_out.g, bg_out.b } };
+        }
+        renderer.setVaxisCell(cx, cy, c);
+        return;
+    }
+
+    const bg_rgb: core.palette.RGB = if (patch.bg) |explicit_bg|
+        (if (patch.alpha >= 100) explicit_bg else core.blend.mixRgb(explicit_bg, existing_bg, patch.alpha))
+    else
+        existing_bg;
 
     const blended = if (patch.alpha >= 100)
         patch.fg
@@ -559,10 +625,95 @@ fn compositeCell(
     const grapheme = arena.dupe(u8, patch.glyphSlice()) catch return;
     c.char = .{ .grapheme = grapheme, .width = 1 };
     c.style.fg = .{ .rgb = .{ blended.r, blended.g, blended.b } };
-    if (patch.bg) |explicit_bg| {
-        c.style.bg = .{ .rgb = .{ explicit_bg.r, explicit_bg.g, explicit_bg.b } };
+    if (patch.bg != null) {
+        c.style.bg = .{ .rgb = .{ bg_rgb.r, bg_rgb.g, bg_rgb.b } };
     }
     renderer.setVaxisCell(cx, cy, c);
+}
+
+fn isBoxDrawing(g: []const u8) bool {
+    return g.len == 3 and g[0] == 0xE2 and (g[1] == 0x94 or g[1] == 0x95);
+}
+
+fn tintBorderCell(
+    renderer: *Renderer,
+    x: u16,
+    y: u16,
+    rgb: core.palette.RGB,
+    alpha: u8,
+    default_fg: core.palette.RGB,
+) void {
+    var cell = renderer.getVaxisCell(x, y) orelse return;
+    if (!isBoxDrawing(cell.char.grapheme)) return;
+    const base_fg: core.palette.RGB = switch (cell.style.fg) {
+        .rgb => |v| .{ .r = v[0], .g = v[1], .b = v[2] },
+        else => default_fg,
+    };
+    const out = if (alpha >= 100) rgb else core.blend.mixRgb(rgb, base_fg, alpha);
+    cell.style.fg = .{ .rgb = .{ out.r, out.g, out.b } };
+    renderer.setVaxisCell(x, y, cell);
+}
+
+fn tintPaneBorder(
+    state: *State,
+    renderer: *Renderer,
+    pane: *Pane,
+    is_float: bool,
+    active_tab: usize,
+    rgb: core.palette.RGB,
+    alpha: u8,
+    default_fg: core.palette.RGB,
+) void {
+    const bx: i32 = if (is_float) @intCast(state.paneBorderX(pane)) else @as(i32, pane.x) - 1;
+    const by: i32 = if (is_float) @intCast(state.paneBorderY(pane)) else @as(i32, pane.y) - 1;
+    const bw: i32 = if (is_float) @intCast(state.paneBorderW(pane)) else @as(i32, pane.width) + 2;
+    const bh: i32 = if (is_float) @intCast(state.paneBorderH(pane)) else @as(i32, pane.height) + 2;
+    if (bw < 2 or bh < 2) return;
+
+    const max_x: i32 = @intCast(state.term_width);
+    const max_y: i32 = @intCast(state.layout_height);
+    const x0 = bx;
+    const x1 = bx + bw - 1;
+    const y0 = by;
+    const y1 = by + bh - 1;
+
+    var x = x0;
+    while (x <= x1) : (x += 1) {
+        if (x >= 0 and x < max_x) {
+            const ux: u16 = @intCast(x);
+            if (y0 >= 0 and y0 < max_y) {
+                const uy: u16 = @intCast(y0);
+                if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
+                    tintBorderCell(renderer, ux, uy, rgb, alpha, default_fg);
+                }
+            }
+            if (y1 >= 0 and y1 < max_y) {
+                const uy: u16 = @intCast(y1);
+                if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
+                    tintBorderCell(renderer, ux, uy, rgb, alpha, default_fg);
+                }
+            }
+        }
+    }
+
+    var y = y0 + 1;
+    while (y < y1) : (y += 1) {
+        if (y >= 0 and y < max_y) {
+            const uy: u16 = @intCast(y);
+            if (x0 >= 0 and x0 < max_x) {
+                const ux: u16 = @intCast(x0);
+                if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
+                    tintBorderCell(renderer, ux, uy, rgb, alpha, default_fg);
+                }
+            }
+            if (x1 >= 0 and x1 < max_x) {
+                const ux: u16 = @intCast(x1);
+                if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
+                    tintBorderCell(renderer, ux, uy, rgb, alpha, default_fg);
+                }
+            }
+        }
+    }
 }
 
 fn findVisiblePane(state: *State, uuid: [32]u8, active_tab: usize) ?*Pane {
@@ -706,16 +857,34 @@ test "parseHexRgb and sparse layer response decoding" {
     defer eng.deinit();
     const reply =
         "{\"ok\":true,\"version\":1,\"active\":true,\"next_frame_ms\":16,\"layers\":[" ++
-        "{\"name\":\"spark\",\"pane\":\"0123456789abcdef0123456789abcdef\",\"cells\":[[10,5,\"⠐\",\"#34d399\",80]]}" ++
+        "{\"name\":\"spark\",\"pane\":\"0123456789abcdef0123456789abcdef\",\"border\":\"#ff5566\",\"border_alpha\":75,\"cells\":[" ++
+        "[10,5,\"⠐\",\"#34d399\",80]," ++
+        "[11,5,\"\",\"#ff6677\",70,\"#551118\"]," ++
+        "[12,5,\"\",\"\",60,\"#223344\"]" ++
+        "]}" ++
         "]}";
     eng.applyResponse(reply, 1000);
     try std.testing.expect(eng.active);
     try std.testing.expect(eng.takeChanged());
     try std.testing.expectEqual(@as(usize, 1), eng.layers.items.len);
-    try std.testing.expectEqual(@as(usize, 1), eng.layers.items[0].cells.items.len);
-    const cell = eng.layers.items[0].cells.items[0];
+    const layer = eng.layers.items[0];
+    try std.testing.expectEqual(core.palette.RGB{ .r = 0xff, .g = 0x55, .b = 0x66 }, layer.border.?);
+    try std.testing.expectEqual(@as(u8, 75), layer.border_alpha);
+    try std.testing.expectEqual(@as(usize, 3), layer.cells.items.len);
+    const cell = layer.cells.items[0];
     try std.testing.expectEqual(@as(u16, 10), cell.x);
     try std.testing.expectEqual(@as(u16, 5), cell.y);
     try std.testing.expectEqualStrings("⠐", cell.glyphSlice());
     try std.testing.expectEqual(@as(u8, 80), cell.alpha);
+    const tint = layer.cells.items[1];
+    try std.testing.expectEqual(@as(u8, 0), tint.glyph_len);
+    try std.testing.expect(tint.has_fg);
+    try std.testing.expectEqual(core.palette.RGB{ .r = 0x55, .g = 0x11, .b = 0x18 }, tint.bg.?);
+    const bg_only = layer.cells.items[2];
+    try std.testing.expectEqual(@as(u8, 0), bg_only.glyph_len);
+    try std.testing.expect(!bg_only.has_fg);
+    try std.testing.expectEqual(core.palette.RGB{ .r = 0x22, .g = 0x33, .b = 0x44 }, bg_only.bg.?);
+    try std.testing.expect(isBoxDrawing("─"));
+    try std.testing.expect(isBoxDrawing("╭"));
+    try std.testing.expect(!isBoxDrawing("a"));
 }

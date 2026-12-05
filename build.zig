@@ -699,6 +699,32 @@ pub fn build(b: *std.Build) void {
     });
     const run_reattach_reconcile_tests = b.addRunArtifact(reattach_reconcile_tests);
 
+    const overlay_engine_test_module = b.createModule(.{
+        .root_source_file = b.path("src/frontends/terminal/overlay_engine.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    overlay_engine_test_module.addIncludePath(b.path("src/frontends/terminal"));
+    overlay_engine_test_module.addImport("core", core_module);
+    overlay_engine_test_module.addImport("frontend_core", frontend_core_module);
+    overlay_engine_test_module.addImport("xev", xev_mod);
+    overlay_engine_test_module.addImport("shp", shp_module);
+    overlay_engine_test_module.addImport("pop", pop_module);
+    overlay_engine_test_module.addImport("vaxis", vaxis_mod);
+    if (ghostty_vt_mod) |vt| {
+        overlay_engine_test_module.addImport("ghostty-vt", vt);
+    }
+    if (ziglua_dep) |dep| {
+        overlay_engine_test_module.addImport("zlua", dep.module("zlua"));
+    }
+    const overlay_engine_tests = b.addTest(.{
+        .root_module = overlay_engine_test_module,
+    });
+    const run_overlay_engine_tests = b.addRunArtifact(overlay_engine_tests);
+    const overlay_test_step = b.step("test-overlay", "Run overlay engine unit tests");
+    overlay_test_step.dependOn(&run_overlay_engine_tests.step);
+
     // Frontend-core host boundary tests.
     const frontend_core_test_module = b.createModule(.{
         .root_source_file = b.path("src/frontends/core/mod.zig"),
@@ -823,6 +849,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_pane_output_tests.step);
     test_step.dependOn(&run_pane_search_tests.step);
     test_step.dependOn(&run_reattach_reconcile_tests.step);
+    test_step.dependOn(&run_overlay_engine_tests.step);
     const pop_tests = b.addTest(.{
         .root_module = pop_module,
     });
