@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.2] - 2026-12-05
+
+### <!-- 0 -->⛰️  Features
+
+- Support cell and border tinting
+
 ## [0.8.1] - 2026-12-05
 
 ### <!-- 0 -->⛰️  Features
