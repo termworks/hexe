@@ -302,6 +302,7 @@ pub const MsgType = enum(u16) {
     detach_session = 0x0147, // CLI → SES: detach an attached session by name/uuid prefix (or sole/env session)
     pane_read = 0x0148, // CLI → SES → POD: proxy POD_HANDSHAKE_AUX_READ_V2
     pane_send = 0x0149, // CLI → SES → POD: proxy POD_HANDSHAKE_AUX_INPUT
+    session_move_tab = 0x014A, // MUX → SES: reorder a tab in the canonical snapshot
 
     // Channel ④ — POD → SES control
     cwd_changed = 0x0400,
@@ -686,6 +687,12 @@ pub const UpdatePaneName = extern struct {
 pub const SessionRenameTab = extern struct {
     tab_uuid: [32]u8 align(1),
     name_len: u16 align(1),
+};
+
+/// SessionMoveTab: MUX moves a tab to `target_idx` in the canonical session snapshot.
+pub const SessionMoveTab = extern struct {
+    tab_uuid: [32]u8 align(1),
+    target_idx: u16 align(1),
 };
 
 /// UpdatePaneAux: MUX syncs auxiliary pane info to SES.

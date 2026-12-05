@@ -82,6 +82,7 @@ pub const SesState = struct {
     pub const addClientSessionTab = api.addClientSessionTab;
     pub const removeClientSessionTab = api.removeClientSessionTab;
     pub const renameClientSessionTab = api.renameClientSessionTab;
+    pub const moveClientSessionTab = api.moveClientSessionTab;
     pub const splitClientSessionPane = api.splitClientSessionPane;
     pub const replaceClientSessionSplitPane = api.replaceClientSessionSplitPane;
     pub const setClientSessionSplitRatio = api.setClientSessionSplitRatio;

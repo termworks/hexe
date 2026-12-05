@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.2] - 2026-12-05
+
+### <!-- 0 -->⛰️  Features
+
+- Move tabs left and right
+- Harden asciicast writer and ctl
+
 ## [0.7.1] - 2026-12-04
 
 ### <!-- 2 -->🚜 Refactor

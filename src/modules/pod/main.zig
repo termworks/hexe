@@ -1798,6 +1798,25 @@ const Pod = struct {
         }
         setNonBlocking(conn.fd);
 
+        if (self.vt.width > 0 and self.vt.height > 0) {
+            var dim: [4]u8 = undefined;
+            std.mem.writeInt(u16, dim[0..2], self.vt.width, .big);
+            std.mem.writeInt(u16, dim[2..4], self.vt.height, .big);
+            pod_protocol.writeFrameBounded(&obs_conn, .resize, &dim, CLIENT_WRITE_TIMEOUT_MS) catch {
+                var tmp = obs_conn;
+                tmp.close();
+                return;
+            };
+        }
+        if (self.password_mode) {
+            const flag: [1]u8 = .{1};
+            pod_protocol.writeFrameBounded(&obs_conn, .password_mode, &flag, CLIENT_WRITE_TIMEOUT_MS) catch {
+                var tmp = obs_conn;
+                tmp.close();
+                return;
+            };
+        }
+
         if (!self.password_mode and self.has_vt_output) {
             if (self.vt.formatVtReplay(self.allocator)) |vt_bytes| {
                 defer self.allocator.free(vt_bytes);
@@ -1834,12 +1853,14 @@ const Pod = struct {
 
     fn broadcastToObservers(self: *Pod, frame_type: pod_protocol.FrameType, data: []const u8) void {
         if (self.password_mode) return;
+        self.broadcastControlToObservers(frame_type, data);
+    }
+
+    fn broadcastControlToObservers(self: *Pod, frame_type: pod_protocol.FrameType, data: []const u8) void {
         var dropped = false;
         var i: usize = 0;
         while (i < self.observers.items.len) {
             const obs = &self.observers.items[i];
-            // Same reasoning as the replay above: one transient EAGAIN on a
-            // live observer used to evict it permanently.
             pod_protocol.writeFrameBounded(obs, frame_type, data, CLIENT_WRITE_TIMEOUT_MS) catch {
                 obs.close();
                 _ = self.observers.swapRemove(i);
@@ -1848,9 +1869,6 @@ const Pod = struct {
             };
             i += 1;
         }
-        // A viewer that closed its tab leaves this way, so the indicator has to
-        // follow it down. Reported only on an actual drop: this is the output
-        // hot path and the common case must stay a single bool test.
         if (dropped) self.publishObservers();
     }
 
@@ -2058,6 +2076,10 @@ const Pod = struct {
                 debugLog("applyResize: vt resize to {d}x{d} failed: {s}", .{ cols, rows, @errorName(err) });
             };
             self.vt.applyCellPixels();
+            var dim: [4]u8 = undefined;
+            std.mem.writeInt(u16, dim[0..2], cols, .big);
+            std.mem.writeInt(u16, dim[2..4], rows, .big);
+            self.broadcastControlToObservers(.resize, &dim);
         }
     }
 

@@ -293,7 +293,7 @@ fn findBestBind(state: *State, mods: u8, key: BindKey, on: BindWhen, allow_only_
         if (!when_match) continue;
 
         if (allow_only_tabs) {
-            if (b.action != .tab_next and b.action != .tab_prev) continue;
+            if (b.action != .tab_next and b.action != .tab_prev and b.action != .tab_move_left and b.action != .tab_move_right) continue;
         }
 
         var score: u8 = 0;

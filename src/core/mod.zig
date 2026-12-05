@@ -133,9 +133,12 @@ test {
     _ = @import("lua_runtime.zig");
     _ = @import("lua_api_exec.zig");
     _ = @import("api_bridge.zig");
+    _ = @import("api_bridge_record.zig");
     _ = @import("frontend_client.zig");
     _ = @import("frontend_liblink_transport.zig");
     _ = @import("recording/asciicast.zig");
+    _ = @import("recording/state.zig");
+    _ = @import("recording/stream_filter.zig");
     _ = @import("pod_protocol.zig");
     _ = @import("resource_limits.zig");
     _ = @import("cli_ui.zig");

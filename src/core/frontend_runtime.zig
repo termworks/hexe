@@ -940,6 +940,14 @@ pub const FrontendRuntime = struct {
         try self.client.sessionRenameTab(tab_uuid, name);
     }
 
+    pub fn moveTabMeta(self: *FrontendRuntime, from_idx: usize, to_idx: usize) void {
+        self.projection.moveTab(from_idx, to_idx);
+    }
+
+    pub fn sessionMoveTab(self: *FrontendRuntime, tab_uuid: [32]u8, target_idx: usize) !void {
+        try self.client.sessionMoveTab(tab_uuid, target_idx);
+    }
+
     pub fn setTabName(self: *FrontendRuntime, index: usize, name: []const u8) bool {
         return self.projection.setTabName(index, name);
     }

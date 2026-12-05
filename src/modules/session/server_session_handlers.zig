@@ -129,6 +129,35 @@ pub fn handleBinarySessionRenameTab(self: *Server, fd: posix.fd_t, payload_len: 
     self.replyOrClose(fd, .ok, &.{});
 }
 
+pub fn handleBinarySessionMoveTab(self: *Server, fd: posix.fd_t, payload_len: u32, buf: []u8) void {
+    _ = buf;
+    if (payload_len < @sizeOf(wire.SessionMoveTab)) {
+        self.skipPayloadRest();
+        self.sendBinaryError(fd, "session_move_tab: payload too small");
+        return;
+    }
+    const msg = self.readPayloadStruct(wire.SessionMoveTab) catch |err| {
+        self.ctlStreamDesynced(fd, "mid-message read failed");
+        core.logging.logError("ses", "session_move_tab request read failed", err);
+        self.sendBinaryError(fd, "session_move_tab: read failed");
+        return;
+    };
+    const client_id = self.findClientForCtlFd(fd) orelse {
+        core.logging.warn("ses", "session_move_tab from unregistered fd={d}", .{fd});
+        self.sendBinaryError(fd, "session_move_tab: client not registered");
+        return;
+    };
+    const client = self.ses_state.getClient(client_id) orelse {
+        core.logging.warn("ses", "session_move_tab missing client id={d}", .{client_id});
+        self.sendBinaryError(fd, "session_move_tab: client not found");
+        return;
+    };
+    if (!self.requireSnapshotTab(fd, client, msg.tab_uuid, "session_move_tab")) return;
+    self.ses_state.moveClientSessionTab(client_id, msg.tab_uuid, msg.target_idx);
+    self.pushClientSessionSnapshot(client_id);
+    self.replyOrClose(fd, .ok, &.{});
+}
+
 pub fn handleBinarySessionSyncFloat(self: *Server, fd: posix.fd_t, payload_len: u32, buf: []u8) void {
     _ = buf;
     if (payload_len < @sizeOf(wire.SessionSyncFloat)) {

@@ -156,6 +156,11 @@ fn connCallback(
     }
 
     c.frame_reader.feed(c.net_buf[0..n], @ptrCast(@alignCast(c)), podFrameCallback);
+    if (c.frame_reader.hasProtocolError()) {
+        core.logging.logError("pod_attach", "protocol error reading pod stream", error.InvalidData);
+        c.running = false;
+        return .disarm;
+    }
     return .rearm;
 }
 
@@ -163,6 +168,7 @@ const ResizeContext = struct {
     conn: *ipc.Connection,
     socket_path: []const u8,
     pipe_fd: std.posix.fd_t,
+    attach: *AttachContext,
     net_buf: [4096]u8 = undefined,
 };
 
@@ -178,13 +184,31 @@ fn resizeCallback(
         core.logging.logError("pod_attach", "resize pipe poll failed", err);
         return .disarm;
     };
-    _ = std.posix.read(c.pipe_fd, &c.net_buf) catch |err| {
+    const n = std.posix.read(c.pipe_fd, &c.net_buf) catch |err| {
         core.logging.logError("pod_attach", "resize pipe read failed", err);
         return .disarm;
     };
-    sendResize(c.socket_path, tty.getTermSize()) catch |err| {
-        core.logging.logError("pod_attach", "failed to send resize after SIGWINCH", err);
-    };
+    var winch = false;
+    var stop = false;
+    for (c.net_buf[0..n]) |b| {
+        if (b == 'T') stop = true;
+        if (b == 'W') winch = true;
+    }
+    if (stop) {
+        c.attach.running = false;
+        return .disarm;
+    }
+    if (winch) {
+        const size = tty.getTermSize();
+        sendResize(c.socket_path, size) catch |err| {
+            core.logging.logError("pod_attach", "failed to send resize after SIGWINCH", err);
+        };
+        if (c.attach.recorder) |r| {
+            r.writeResize(size.cols, size.rows) catch |err| {
+                core.logging.logError("pod_attach", "failed to record resize", err);
+            };
+        }
+    }
     return .rearm;
 }
 
@@ -261,6 +285,10 @@ pub fn runPodAttach(
             .height = term_size.rows,
             .title = "hexe pod attach",
             .command = "hexe pod attach",
+            .env_term = core.compat.getenv("TERM"),
+            .env_shell = core.compat.getenv("SHELL"),
+            .strip_queries = true,
+            .coalesce_sync_frames = true,
         });
     }
     defer {
@@ -278,20 +306,27 @@ pub fn runPodAttach(
         pipe_fds = fds;
     }
     defer {
+        WinchPipe.write_fd = -1;
         if (pipe_fds[0] >= 0) core.compat.closeFd(pipe_fds[0]);
         if (pipe_fds[1] >= 0) core.compat.closeFd(pipe_fds[1]);
     }
 
     const builtin = @import("builtin");
     if (pipe_fds[1] >= 0 and builtin.os.tag == .linux) {
-        // Global-ish through a comptime static.
         WinchPipe.write_fd = pipe_fds[1];
-        const sa: std.posix.Sigaction = .{
+        const winch_sa: std.posix.Sigaction = .{
             .handler = .{ .handler = winchHandler },
             .mask = std.posix.sigemptyset(),
             .flags = 0,
         };
-        std.posix.sigaction(.WINCH, &sa, null);
+        std.posix.sigaction(.WINCH, &winch_sa, null);
+        const stop_sa: std.posix.Sigaction = .{
+            .handler = .{ .handler = stopHandler },
+            .mask = std.posix.sigemptyset(),
+            .flags = 0,
+        };
+        std.posix.sigaction(.TERM, &stop_sa, null);
+        std.posix.sigaction(.HUP, &stop_sa, null);
     }
 
     var frame_reader = try pod_protocol.Reader.init(allocator, pod_protocol.MAX_FRAME_LEN);
@@ -320,7 +355,7 @@ pub fn runPodAttach(
     var resize_completion: xev.Completion = .{};
     var resize_ctx: ResizeContext = undefined;
     if (pipe_fds[0] >= 0) {
-        resize_ctx = .{ .conn = &conn, .socket_path = target_socket, .pipe_fd = pipe_fds[0] };
+        resize_ctx = .{ .conn = &conn, .socket_path = target_socket, .pipe_fd = pipe_fds[0], .attach = &attach_ctx };
         const resize_watcher = xev.File.initFd(pipe_fds[0]);
         resize_watcher.poll(&loop, &resize_completion, .read, ResizeContext, &resize_ctx, resizeCallback);
     }
@@ -456,7 +491,13 @@ const WinchPipe = struct {
 
 fn winchHandler(_: std.posix.SIG) callconv(.c) void {
     if (WinchPipe.write_fd < 0) return;
-    var b: [1]u8 = .{0};
+    var b: [1]u8 = .{'W'};
+    _ = std.c.write(WinchPipe.write_fd, &b, 1);
+}
+
+fn stopHandler(_: std.posix.SIG) callconv(.c) void {
+    if (WinchPipe.write_fd < 0) return;
+    var b: [1]u8 = .{'T'};
     _ = std.c.write(WinchPipe.write_fd, &b, 1);
 }
 
@@ -485,6 +526,17 @@ fn podFrameCallback(ctx: *anyopaque, frame: pod_protocol.Frame) void {
                 r.writeOutput(frame.payload) catch |err| {
                     core.logging.logError("pod_attach", "failed to record pod output", err);
                 };
+            }
+        },
+        .resize => {
+            if (frame.payload.len >= 4) {
+                const cols = std.mem.readInt(u16, frame.payload[0..2], .big);
+                const rows = std.mem.readInt(u16, frame.payload[2..4], .big);
+                if (attach.recorder) |r| {
+                    r.writeResize(cols, rows) catch |err| {
+                        core.logging.logError("pod_attach", "failed to record pod resize", err);
+                    };
+                }
             }
         },
         .backlog_end => {},

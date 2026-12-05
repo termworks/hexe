@@ -101,13 +101,14 @@ os.write(master, f"echo {VISIBLE}\r".encode())
 time.sleep(2.0)
 
 # 2) A password prompt: canonical mode with echo off is exactly what the pod
-#    must detect. Typed bytes here must NOT reach the cast.
-os.write(master, b"stty -echo\r")
-time.sleep(2.0)
-os.write(master, f"echo {SECRET}\r".encode())
-time.sleep(2.0)
-os.write(master, b"stty echo\r")
-time.sleep(2.0)
+#    must detect. Use `stty -echo; read _pw; stty echo` so shells with readline
+#    (e.g. bash as /bin/sh on NixOS) are in canonical+noecho while waiting.
+os.write(master, b"stty -echo; read _pw; stty echo\r")
+time.sleep(1.5)
+os.write(master, f"{SECRET}\r".encode())
+time.sleep(1.5)
+os.write(master, b"echo AFTERPW\r")
+time.sleep(1.5)
 
 rec.terminate()
 try: rec.wait(timeout=5)

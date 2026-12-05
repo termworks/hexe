@@ -3381,6 +3381,42 @@ test "client snapshot: addTab then renameTab mutate the canonical snapshot" {
     try testing.expectEqualStrings("renamed", snap.tabs.items[0].name);
 }
 
+test "client snapshot: moveTab reorders tabs and remaps parent_tab and tab_visible" {
+    const allocator = testing.allocator;
+    const css = @import("client_session_snapshot.zig");
+    var ses_state = state.SesState.init(allocator);
+    defer ses_state.deinit();
+
+    const client_id = try ses_state.addClient(1);
+    const t0 = @as([32]u8, @splat('a'));
+    const t1 = @as([32]u8, @splat('b'));
+    const t2 = @as([32]u8, @splat('c'));
+    const p0 = @as([32]u8, @splat('1'));
+    const p1 = @as([32]u8, @splat('2'));
+    const p2 = @as([32]u8, @splat('3'));
+    const fl = @as([32]u8, @splat('f'));
+
+    try css.addTab(&ses_state, client_id, t0, p0, 0, "A");
+    try css.addTab(&ses_state, client_id, t1, p1, 1, "B");
+    try css.addTab(&ses_state, client_id, t2, p2, 2, "C");
+    try css.syncFloat(&ses_state, client_id, fl, 2, 2, true, 0b100, false, false, '1', 80, 70, 50, 50, 1, 0, true, null, 0);
+
+    // Move tab C (index 2) to index 0 -> [C, A, B].
+    css.moveTab(&ses_state, client_id, t2, 0);
+
+    const client = ses_state.getClient(client_id) orelse return error.TestUnexpectedResult;
+    const snap = &(client.session_snapshot orelse return error.TestUnexpectedResult);
+    try testing.expectEqualStrings("C", snap.tabs.items[0].name);
+    try testing.expectEqualStrings("A", snap.tabs.items[1].name);
+    try testing.expectEqualStrings("B", snap.tabs.items[2].name);
+    try testing.expectEqual(@as(usize, 0), snap.active_tab);
+    try testing.expectEqual(@as(?usize, 0), snap.panes.get(p2).?.parent_tab);
+    try testing.expectEqual(@as(?usize, 1), snap.panes.get(p0).?.parent_tab);
+    try testing.expectEqual(@as(?usize, 2), snap.panes.get(p1).?.parent_tab);
+    try testing.expectEqual(@as(?usize, 0), snap.floats.items[0].parent_tab);
+    try testing.expectEqual(@as(u64, 0b001), snap.floats.items[0].tab_visible);
+}
+
 test "client snapshot: splitPane grows the tab layout tree" {
     const allocator = testing.allocator;
     const css = @import("client_session_snapshot.zig");

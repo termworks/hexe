@@ -313,6 +313,8 @@ fn parseSimpleAction(action_str: []const u8) ?config.Config.BindAction {
     if (std.mem.eql(u8, action_str, "tab.new")) return .tab_new;
     if (std.mem.eql(u8, action_str, "tab.next")) return .tab_next;
     if (std.mem.eql(u8, action_str, "tab.prev")) return .tab_prev;
+    if (std.mem.eql(u8, action_str, "tab.move_left")) return .tab_move_left;
+    if (std.mem.eql(u8, action_str, "tab.move_right")) return .tab_move_right;
     if (std.mem.eql(u8, action_str, "tab.close")) return .tab_close;
     if (std.mem.eql(u8, action_str, "layout.save")) return .layout_save;
     if (std.mem.eql(u8, action_str, "layout.load")) return .layout_load;
@@ -382,6 +384,18 @@ pub fn parseAction(lua: *Lua, idx: i32) ?config.Config.BindAction {
             if (std.mem.eql(u8, type_str, "float.show")) return .{ .float_show = float_key[0] };
             if (std.mem.eql(u8, type_str, "float.hide")) return .{ .float_hide = float_key[0] };
             return .{ .float_toggle = float_key[0] };
+        }
+
+        if (std.mem.eql(u8, type_str, "tab.move")) {
+            _ = lua.getField(idx, "dir");
+            const dir_str = lua.toString(-1) catch {
+                lua.pop(1);
+                return null;
+            };
+            lua.pop(1);
+            if (std.mem.eql(u8, dir_str, "left") or std.mem.eql(u8, dir_str, "prev")) return .tab_move_left;
+            if (std.mem.eql(u8, dir_str, "right") or std.mem.eql(u8, dir_str, "next")) return .tab_move_right;
+            return null;
         }
 
         if (std.mem.eql(u8, type_str, "float.nudge")) {

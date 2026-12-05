@@ -348,6 +348,10 @@ pub const ControllerApiServer = struct {
                 .tab_next
             else if (std.mem.eql(u8, act_name, "tab_prev"))
                 .tab_prev
+            else if (std.mem.eql(u8, act_name, "tab_move_left"))
+                .tab_move_left
+            else if (std.mem.eql(u8, act_name, "tab_move_right"))
+                .tab_move_right
             else if (std.mem.eql(u8, act_name, "pane_zoom"))
                 .{ .host_surface = .pane_zoom }
             else if (std.mem.eql(u8, act_name, "focus_left"))
