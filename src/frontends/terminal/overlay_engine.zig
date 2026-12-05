@@ -92,6 +92,7 @@ pub const OverlayEngine = struct {
     active: bool = false,
     next_tick_ms: i64 = 0,
     changed: bool = false,
+    last_focused_uuid: ?[32]u8 = null,
 
     pub fn init(allocator: std.mem.Allocator) OverlayEngine {
         return .{ .allocator = allocator };
@@ -154,6 +155,37 @@ pub const OverlayEngine = struct {
         const c = self.changed;
         self.changed = false;
         return c;
+    }
+
+    /// Emit a pane focus transition event when the focused pane UUID changes.
+    pub fn noteFocus(
+        self: *OverlayEngine,
+        pane_uuid: [32]u8,
+        cursor_x: u16,
+        cursor_y: u16,
+        pane_w: u16,
+        pane_h: u16,
+        alt_screen: bool,
+        now_ms: i64,
+    ) void {
+        if (self.last_focused_uuid) |prev| {
+            if (std.mem.eql(u8, &prev, &pane_uuid)) return;
+            self.last_focused_uuid = pane_uuid;
+            self.pushEvent(
+                pane_uuid,
+                "pane",
+                cursor_x,
+                cursor_y,
+                pane_w,
+                pane_h,
+                alt_screen,
+                true,
+                "{\"action\":\"focus\"}",
+                now_ms,
+            );
+        } else {
+            self.last_focused_uuid = pane_uuid;
+        }
     }
 
     /// Enqueue one pane event frame to send to the overlay engine.
