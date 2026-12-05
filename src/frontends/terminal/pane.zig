@@ -67,6 +67,19 @@ fn queuePodFrame(pane_id: u16, vt_fd: std.posix.fd_t, frame_type: u8, payload: [
     tmp.flushToFd(vt_fd) catch return error.WriteFailed;
 }
 
+pub const PaneEvent = struct {
+    topic: []u8,
+    payload: []u8,
+    cursor_x: u16,
+    cursor_y: u16,
+    alt_screen: bool,
+
+    pub fn deinit(self: *PaneEvent, allocator: std.mem.Allocator) void {
+        allocator.free(self.topic);
+        allocator.free(self.payload);
+    }
+};
+
 pub const Pane = struct {
     allocator: std.mem.Allocator = undefined,
     id: u16 = 0,
@@ -108,6 +121,7 @@ pub const Pane = struct {
     osc_expected_responses: u16 = 0,
     osc_consumer: pane_osc.Consumer = .{},
     osc_notifications: std.ArrayList(pane_osc.Notification) = .empty,
+    osc_events: std.ArrayList(PaneEvent) = .empty,
     osc_progress: pane_osc.Progress = .{},
     osc_progress_changed: bool = false,
     /// Per-pane agent/lifecycle status (`idle`, `working`, `blocked`, `done`)
@@ -155,6 +169,11 @@ pub const Pane = struct {
     pub fn takeOscNotification(self: *Pane) ?pane_osc.Notification {
         if (self.osc_notifications.items.len == 0) return null;
         return self.osc_notifications.orderedRemove(0);
+    }
+
+    pub fn takeOscEvent(self: *Pane) ?PaneEvent {
+        if (self.osc_events.items.len == 0) return null;
+        return self.osc_events.orderedRemove(0);
     }
 
     pub fn takeOscProgressChanged(self: *Pane) bool {
@@ -309,6 +328,8 @@ pub const Pane = struct {
         self.vt.deinit();
         self.osc_buf.deinit(self.allocator);
         self.osc_notifications.deinit(self.allocator);
+        for (self.osc_events.items) |*ev| ev.deinit(self.allocator);
+        self.osc_events.deinit(self.allocator);
         if (self.notifications_initialized) {
             self.notifications.deinit();
         }

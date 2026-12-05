@@ -26,6 +26,7 @@ pub const palette = @import("palette.zig");
 pub const blend = @import("blend.zig");
 pub const stretch = @import("stretch.zig");
 pub const pane_status = @import("pane_status.zig");
+pub const pane_events = @import("pane_events.zig");
 pub const prompt_marks = @import("prompt_marks.zig");
 pub const regions = @import("regions.zig");
 pub const pod_protocol = @import("pod_protocol.zig");

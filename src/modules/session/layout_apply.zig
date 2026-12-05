@@ -73,7 +73,9 @@ pub fn applyClientSessionLayoutTemplate(
     if (client.session_env) |blob| {
         session_env = pane_spawn.parseSessionEnv(self.allocator, blob) catch null;
     }
-    const shell = pane_spawn.lookupSessionEnv(session_env, "SHELL") orelse
+    const shell = pane_spawn.lookupSessionEnv(session_env, "HEXE_SHELL") orelse
+        compat.getenv("HEXE_SHELL") orelse
+        pane_spawn.lookupSessionEnv(session_env, "SHELL") orelse
         compat.getenv("SHELL") orelse "/bin/sh";
 
     var leaf_idx: usize = 1;

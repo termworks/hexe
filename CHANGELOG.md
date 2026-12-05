@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.0] - 2026-12-05
+
+### <!-- 0 -->⛰️  Features
+
+- Add OSC 1334 event bus and overlay engine
+
 ## [0.7.2] - 2026-12-05
 
 ### <!-- 0 -->⛰️  Features

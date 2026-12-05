@@ -322,6 +322,10 @@ fn finishOsc(self: *Pane) void {
         consumeStatusOsc(self, self.osc_buf.items);
         return;
     }
+    if (code == core.pane_events.OSC) {
+        consumeEventOsc(self, self.osc_buf.items);
+        return;
+    }
     if (code == 7501) {
         consumeProgramStatusOsc(self, self.osc_buf.items);
         return;
@@ -412,6 +416,38 @@ fn consumeStatusOsc(self: *Pane, seq: []const u8) void {
         .have => writeResponse(self, "\x1b]1333;have;1\x1b\\", "OSC 1333 capability response write failed"),
         .changed => {
             self.status_changed = true;
+        },
+    }
+}
+
+/// OSC 1334 — extensible pane events forwarded to external overlay renderers (e.g. pixy spark).
+fn consumeEventOsc(self: *Pane, seq: []const u8) void {
+    const params = oscParams(seq) orelse return;
+    switch (core.pane_events.parseOsc(params)) {
+        .ignore => {},
+        .have => writeResponse(self, "\x1b]1334;have;1\x1b\\", "OSC 1334 capability response write failed"),
+        .event => |ev| {
+            if (self.backlog_replaying) return;
+            if (self.osc_events.items.len >= 32) {
+                var dropped = self.osc_events.orderedRemove(0);
+                dropped.deinit(self.allocator);
+            }
+            const topic = self.allocator.dupe(u8, ev.topic) catch return;
+            const payload = self.allocator.dupe(u8, ev.payload) catch {
+                self.allocator.free(topic);
+                return;
+            };
+            const cur = self.vt.getCursor();
+            self.osc_events.append(self.allocator, .{
+                .topic = topic,
+                .payload = payload,
+                .cursor_x = cur.x,
+                .cursor_y = cur.y,
+                .alt_screen = self.vt.inAltScreen(),
+            }) catch {
+                self.allocator.free(topic);
+                self.allocator.free(payload);
+            };
         },
     }
 }

@@ -255,6 +255,8 @@ pub fn handleBinaryCreatePane(self: *Server, fd: posix.fd_t, payload_len: u32, b
     const base_env: ?[]const []const u8 = parent_env orelse session_env;
 
     const shell = requested_shell orelse
+        pane_spawn.lookupSessionEnv(base_env, "HEXE_SHELL") orelse
+        compat.getenv("HEXE_SHELL") orelse
         pane_spawn.lookupSessionEnv(base_env, "SHELL") orelse
         compat.getenv("SHELL") orelse
         "/bin/sh";

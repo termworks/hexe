@@ -12,6 +12,7 @@ const borders = @import("borders.zig");
 const mouse_selection = @import("mouse_selection.zig");
 const float_title = @import("float_title.zig");
 const overlay_render = @import("overlay_render.zig");
+const overlay_engine_mod = @import("overlay_engine.zig");
 const notification = @import("notification.zig");
 const render_vx = @import("render_vx.zig");
 const vaxis = @import("vaxis");
@@ -651,6 +652,9 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
 
     // Draw MUX realm notifications overlay (top of screen).
     notification.renderFull(&state.notifications, renderer, state.term_width, state.term_height);
+
+    // Sparse transparent overlays (e.g. pixy spark) over panes, below modals.
+    overlay_engine_mod.composite(state, renderer);
 
     // Above the panes and the bar, below a blocking popup: a drawing is
     // something a caller put on the screen, and a modal is something the user

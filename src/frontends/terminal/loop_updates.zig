@@ -42,6 +42,8 @@ pub fn updateSelectionAndStatus(state: *State, now_ms: i64) void {
     if (state.drawings.nextExpiry()) |at| {
         if (now_ms >= at) state.needs_render = true;
     }
+    state.overlay_engine.poll(now_ms);
+    if (state.overlay_engine.takeChanged()) state.needs_render = true;
 }
 
 pub fn updateOverlaysPopupsAndKeyTimers(state: *State, now_ms: i64) void {

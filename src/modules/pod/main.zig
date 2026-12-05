@@ -150,7 +150,7 @@ pub fn run(args: PodArgs) !void {
 
     if (args.uuid.len != 32) return error.InvalidUuid;
 
-    const sh = args.shell orelse (compat.getenv("SHELL") orelse "/bin/sh");
+    const sh = args.shell orelse (compat.getenv("HEXE_SHELL") orelse compat.getenv("SHELL") orelse "/bin/sh");
     // Use page_allocator for log path since it must survive daemonization
     const log_path: ?[]const u8 = if (args.log_file) |path|
         (if (path.len > 0) path else null)
@@ -567,6 +567,7 @@ const Pod = struct {
             .{ "HEXE_PANE_API_SOCKET", pane_api },
             // For programs that cannot send OSC 1332 `ask` and read the reply.
             .{ "HEXE_STRETCH", "1332" },
+            .{ "HEXE_EVENTS", "1334" },
         };
         var pty = try core.Pty.spawnWithEnv(shell, cwd, &extra_env);
         errdefer pty.close();
