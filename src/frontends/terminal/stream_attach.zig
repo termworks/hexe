@@ -101,9 +101,14 @@ pub fn feedOutput(state: *State, uuid: [32]u8, bytes: []const u8) void {
     for (state.stream_plugins.items) |*p| {
         if (p.pane == null or !std.mem.eql(u8, &p.pane.?, &uuid)) continue;
         if (p.cast) |*c| {
+            if (state.findPaneByUuid(uuid)) |pane| {
+                c.writeResize(pane.width, pane.height) catch |err| {
+                    core.logging.logError("stream_attach", "plugin stopped reading its stream", err);
+                    detachPtr(p);
+                    continue;
+                };
+            }
             c.writeOutput(bytes) catch |err| {
-                // A plugin that stopped reading is gone, not something to keep
-                // blocking the render loop for.
                 core.logging.logError("stream_attach", "plugin stopped reading its stream", err);
                 detachPtr(p);
             };

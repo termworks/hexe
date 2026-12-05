@@ -110,6 +110,32 @@ fn parseOptionalTimeoutMs(value: ?[]const u8) !i32 {
     return @intCast(ms);
 }
 
+fn parseOptionalU16(value: ?[]const u8, field_name: []const u8) !u16 {
+    const raw = value orelse return 0;
+    const v = std.fmt.parseInt(u16, raw, 10) catch {
+        cli_ui.printErr("invalid positive integer for --{s}: {s}", .{ field_name, raw });
+        return error.InvalidArgument;
+    };
+    if (v == 0) {
+        cli_ui.printErr("--{s} must be greater than 0", .{field_name});
+        return error.InvalidArgument;
+    }
+    return v;
+}
+
+fn parseOptionalPositiveF64(value: ?[]const u8) !?f64 {
+    const raw = value orelse return null;
+    const v = std.fmt.parseFloat(f64, raw) catch {
+        cli_ui.printErr("invalid number for --idle-time-limit: {s}", .{raw});
+        return error.InvalidArgument;
+    };
+    if (!std.math.isFinite(v) or v <= 0) {
+        cli_ui.printErr("--idle-time-limit must be a positive number: {s}", .{raw});
+        return error.InvalidArgument;
+    }
+    return v;
+}
+
 fn parseCliLogLevel(value: ?[]const u8) !?core.logging.Level {
     if (value) |raw| {
         const level = core.logging.parseLevel(raw) orelse {
@@ -771,6 +797,8 @@ pub fn main(init: std.process.Init) !void {
     try pod_record.addArg(Arg.singleValueOption("name", 'n', "Target pod name"));
     try pod_record.addArg(Arg.singleValueOption("socket", 's', "Target pod socket path"));
     try pod_record.addArg(Arg.singleValueOption("out", 'o', "Output asciicast (.cast) file path"));
+    try pod_record.addArg(Arg.singleValueOption("title", null, "Title stored in asciicast header"));
+    try pod_record.addArg(Arg.singleValueOption("idle-time-limit", null, "Max idle time in seconds stored in header"));
     try pod_record.addArg(Arg.booleanOption("capture-input", null, "Include input events in recording"));
 
     var pod_kill = app.createCommand("kill", "Kill a pod by uuid/name");
@@ -854,6 +882,10 @@ pub fn main(init: std.process.Init) !void {
     var mux_record = app.createCommand("record", "Attach to a session and record it as asciicast");
     try mux_record.addArg(Arg.positional("session", "Session name or UUID prefix", null));
     try mux_record.addArg(Arg.singleValueOption("out", 'o', "Output asciicast (.cast) file path"));
+    try mux_record.addArg(Arg.singleValueOption("title", null, "Title stored in asciicast header"));
+    try mux_record.addArg(Arg.singleValueOption("idle-time-limit", null, "Max idle time in seconds stored in header"));
+    try mux_record.addArg(Arg.singleValueOption("cols", null, "Explicit terminal width for headless recording"));
+    try mux_record.addArg(Arg.singleValueOption("rows", null, "Explicit terminal height for headless recording"));
     try mux_record.addArg(Arg.booleanOption("capture-input", null, "Include input events in recording"));
     try addProfileArgs(&mux_record);
 
@@ -1059,9 +1091,13 @@ pub fn main(init: std.process.Init) !void {
     var record_start = app.createCommand("start", "Start background recording");
     try record_start.addArg(Arg.singleValueOption("scope", null, "Recording scope: pod or mux"));
     try record_start.addArg(Arg.singleValueOption("uuid", 'u', "Target pod/pane UUID"));
-    try record_start.addArg(Arg.singleValueOption("name", 'n', "Target pod name"));
+    try record_start.addArg(Arg.singleValueOption("name", 'n', "Target pod/session name"));
     try record_start.addArg(Arg.singleValueOption("socket", 's', "Explicit pod socket path"));
     try record_start.addArg(Arg.singleValueOption("out", 'o', "Output asciinema .cast file path"));
+    try record_start.addArg(Arg.singleValueOption("title", null, "Title stored in asciicast header"));
+    try record_start.addArg(Arg.singleValueOption("idle-time-limit", null, "Max idle time in seconds stored in header"));
+    try record_start.addArg(Arg.singleValueOption("cols", null, "Explicit terminal width (mux scope)"));
+    try record_start.addArg(Arg.singleValueOption("rows", null, "Explicit terminal height (mux scope)"));
     try record_start.addArg(Arg.booleanOption("capture-input", null, "Include keyboard input events in cast"));
 
     var record_stop = app.createCommand("stop", "Stop background recording");
@@ -1074,9 +1110,13 @@ pub fn main(init: std.process.Init) !void {
     var record_toggle = app.createCommand("toggle", "Toggle background recording");
     try record_toggle.addArg(Arg.singleValueOption("scope", null, "Recording scope: pod or mux"));
     try record_toggle.addArg(Arg.singleValueOption("uuid", 'u', "Target pod/pane UUID"));
-    try record_toggle.addArg(Arg.singleValueOption("name", 'n', "Target pod name"));
+    try record_toggle.addArg(Arg.singleValueOption("name", 'n', "Target pod/session name"));
     try record_toggle.addArg(Arg.singleValueOption("socket", 's', "Explicit pod socket path"));
     try record_toggle.addArg(Arg.singleValueOption("out", 'o', "Output asciinema .cast file path"));
+    try record_toggle.addArg(Arg.singleValueOption("title", null, "Title stored in asciicast header"));
+    try record_toggle.addArg(Arg.singleValueOption("idle-time-limit", null, "Max idle time in seconds stored in header"));
+    try record_toggle.addArg(Arg.singleValueOption("cols", null, "Explicit terminal width (mux scope)"));
+    try record_toggle.addArg(Arg.singleValueOption("rows", null, "Explicit terminal height (mux scope)"));
     try record_toggle.addArg(Arg.booleanOption("capture-input", null, "Include keyboard input events in cast"));
     try record_cmd.addSubcommands(&[_]yazap.Command{ record_start, record_stop, record_status, record_toggle });
 
@@ -1706,8 +1746,9 @@ pub fn main(init: std.process.Init) !void {
             const out = m.getSingleValue("out") orelse "";
             if (out.len == 0) {
                 cli_ui.printErr("--out is required for pod record", .{});
-                return;
+                std.process.exit(1);
             }
+            const idle_limit = parseOptionalPositiveF64(m.getSingleValue("idle-time-limit")) catch std.process.exit(1);
             try cli_cmds.runPodRecord(
                 allocator,
                 m.getSingleValue("uuid") orelse "",
@@ -1715,6 +1756,10 @@ pub fn main(init: std.process.Init) !void {
                 m.getSingleValue("socket") orelse "",
                 out,
                 m.containsArg("capture-input"),
+                .{
+                    .title = m.getSingleValue("title") orelse "",
+                    .idle_time_limit = idle_limit,
+                },
             );
             return;
         }
@@ -1832,7 +1877,21 @@ pub fn main(init: std.process.Init) !void {
                 cli_ui.printErrHint("Usage: hexe terminal record <session> --out FILE", .{});
                 std.process.exit(1);
             }
-            try cli_cmds.runMuxRecord(session, out, m.containsArg("capture-input"));
+            const idle_limit = parseOptionalPositiveF64(m.getSingleValue("idle-time-limit")) catch std.process.exit(1);
+            const cols = parseOptionalU16(m.getSingleValue("cols"), "cols") catch std.process.exit(1);
+            const rows = parseOptionalU16(m.getSingleValue("rows"), "rows") catch std.process.exit(1);
+            try cli_cmds.runMuxRecord(
+                allocator,
+                session,
+                out,
+                m.containsArg("capture-input"),
+                .{
+                    .title = m.getSingleValue("title") orelse "",
+                    .idle_time_limit = idle_limit,
+                    .cols = cols,
+                    .rows = rows,
+                },
+            );
             return;
         }
         if (mux_matches.subcommandMatches("float")) |m| {
@@ -2125,6 +2184,9 @@ pub fn main(init: std.process.Init) !void {
         }
     } else if (matches.subcommandMatches("record")) |record_matches| {
         if (record_matches.subcommandMatches("start")) |m| {
+            const idle_limit = parseOptionalPositiveF64(m.getSingleValue("idle-time-limit")) catch std.process.exit(1);
+            const cols = parseOptionalU16(m.getSingleValue("cols"), "cols") catch std.process.exit(1);
+            const rows = parseOptionalU16(m.getSingleValue("rows"), "rows") catch std.process.exit(1);
             try cli_cmds.runRecordStart(
                 allocator,
                 m.getSingleValue("scope") orelse "pod",
@@ -2134,6 +2196,12 @@ pub fn main(init: std.process.Init) !void {
                 m.getSingleValue("socket") orelse "",
                 m.getSingleValue("out") orelse "",
                 m.containsArg("capture-input"),
+                .{
+                    .title = m.getSingleValue("title") orelse "",
+                    .idle_time_limit = idle_limit,
+                    .cols = cols,
+                    .rows = rows,
+                },
             );
             return;
         }
@@ -2146,6 +2214,9 @@ pub fn main(init: std.process.Init) !void {
             return;
         }
         if (record_matches.subcommandMatches("toggle")) |m| {
+            const idle_limit = parseOptionalPositiveF64(m.getSingleValue("idle-time-limit")) catch std.process.exit(1);
+            const cols = parseOptionalU16(m.getSingleValue("cols"), "cols") catch std.process.exit(1);
+            const rows = parseOptionalU16(m.getSingleValue("rows"), "rows") catch std.process.exit(1);
             try cli_cmds.runRecordToggle(
                 allocator,
                 m.getSingleValue("scope") orelse "pod",
@@ -2155,6 +2226,12 @@ pub fn main(init: std.process.Init) !void {
                 m.getSingleValue("socket") orelse "",
                 m.getSingleValue("out") orelse "",
                 m.containsArg("capture-input"),
+                .{
+                    .title = m.getSingleValue("title") orelse "",
+                    .idle_time_limit = idle_limit,
+                    .cols = cols,
+                    .rows = rows,
+                },
             );
             return;
         }

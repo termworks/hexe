@@ -36,7 +36,7 @@ The output is asciicast v2 — a JSON header, then one `[time, "o", data]` line 
 With `--capture-input`, keystrokes are written as `"i"` events beside them, which is what makes a
 recording replayable as a transcript of what was *typed*, not only what appeared.
 
-Background recordings keep a small state file, `/tmp/hexe/<instance>/record-<scope>.state`, holding
+Background recordings keep a small state file, `$XDG_RUNTIME_DIR/hexe/<instance>/record-<scope>.state`, holding
 the pid, target, output path and start time. That is what `record status` reads, what stops a
 duplicate `start` from launching a second recorder, and what a status-bar button queries.
 
@@ -95,7 +95,10 @@ Hexe records from where the bytes already are:
 | `--scope pod \| mux` | one pane, or a whole frontend attach (`mux` is the legacy name for the frontend scope) |
 | `--uuid <u>` / `--name <n>` / `--socket <path>` | which pod, when it is not the active one |
 | `--out <file.cast>` | defaults: `/tmp/hexe-pod.cast`, `/tmp/hexe-mux.cast` |
-| `--capture-input` | also record keystrokes as `"i"` events |
+| `--title <text>` | title stored in the asciicast header |
+| `--idle-time-limit <sec>` | max idle interval in seconds stored in the asciicast header |
+| `--cols <n>` / `--rows <n>` | explicit dimensions for headless `--scope mux` / `terminal record` |
+| `--capture-input` | also record keystrokes as `"i"` events (suppressed during password mode) |
 
 The documentation's own recordings are made by a harness in [`scripts/demo`](../scripts/demo/):
 a fixture builds a deterministic world, `record.py` starts a real frontend on a pty and types into
@@ -110,8 +113,9 @@ scripts/demo/frame.py /tmp/hexe-demos/floats.cast 12.5   # what the screen looke
 
 ## Measurements
 
-- **Asciicast v2**, with millisecond timestamps: `[1.234, "o", "…"]`.
-- **State file per instance and scope**: `/tmp/hexe/<instance>/record-<scope>.state`.
+- **Asciicast v2**, with monotonic microsecond timestamps (`[1.234567, "o", "…"]`), streaming UTF-8
+  validation, and live `"r"` resize events.
+- **State file per instance and scope**: `$XDG_RUNTIME_DIR/hexe/<instance>/record-<scope>.state`.
 - **A `pod record` observer costs one more socket connection** and a copy of the byte stream; it
   does not touch the pane's own VT client.
 
@@ -144,7 +148,8 @@ scripts/demo/frame.py /tmp/hexe-demos/floats.cast 12.5   # what the screen looke
 
 | | |
 |---|---|
-| `src/core/recording/asciicast.zig` | the v2 writer: header, `o`/`i` events, timestamps |
+| `src/core/recording/asciicast.zig` | the v2 writer: header, `o`/`i`/`r`/`m` events, monotonic timestamps, UTF-8 streaming |
+| `src/core/recording/state.zig` | shared background recording state, locking, and PID start-time verification |
 | `src/cli/commands/record_ctl.zig` | `start`, `stop`, `status`, `toggle`, and the state file |
 | `src/cli/commands/pod_record.zig` | the observer that does not displace the VT client |
 | `src/cli/commands/mux_record.zig` | `hexe terminal record` |
