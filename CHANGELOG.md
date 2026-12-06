@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.5] - 2026-12-06
+
+### <!-- 0 -->⛰️  Features
+
+- Add outer session margin gutter
+
 ## [0.8.4] - 2026-12-06
 
 ### <!-- 0 -->⛰️  Features

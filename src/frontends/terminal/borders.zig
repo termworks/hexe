@@ -171,13 +171,18 @@ pub fn drawSplitBorders(
     var h_lines: [64]u16 = undefined;
     var h_line_count: usize = 0;
 
+    const min_x: u16 = layout.x;
+    const min_y: u16 = layout.y;
+    const max_x: u16 = @min(layout.x + layout.width, term_width);
+    const max_y: u16 = @min(layout.y + layout.height, content_height);
+
     var pane_it = layout.splitIterator();
     while (pane_it.next()) |pane| {
         const right_edge = pane.*.x + pane.*.width;
         const bottom_edge = pane.*.y + pane.*.height;
 
         // Record vertical line position
-        if (right_edge < term_width and v_line_count < v_lines.len) {
+        if (right_edge < max_x and v_line_count < v_lines.len) {
             // Check if already recorded
             var found = false;
             for (v_lines[0..v_line_count]) |x| {
@@ -193,7 +198,7 @@ pub fn drawSplitBorders(
         }
 
         // Record horizontal line position
-        if (bottom_edge < content_height and h_line_count < h_lines.len) {
+        if (bottom_edge < max_y and h_line_count < h_lines.len) {
             var found = false;
             for (h_lines[0..h_line_count]) |y| {
                 if (y == bottom_edge) {
@@ -224,7 +229,7 @@ pub fn drawSplitBorders(
             if (span_count >= spans.len) break;
             spans[span_count] = .{
                 .start = pane.*.y,
-                .end = @min(pane.*.y + pane.*.height, @as(u16, @intCast(content_height))),
+                .end = @min(pane.*.y + pane.*.height, max_y),
             };
             span_count += 1;
         }
@@ -239,8 +244,8 @@ pub fn drawSplitBorders(
                     for (h_lines[0..h_line_count]) |hy| {
                         if (y == hy) {
                             // Check if this is a cross, top_t, or bottom_t
-                            const at_top = (y == 0);
-                            const at_bottom = (y == content_height - 1);
+                            const at_top = (y == min_y);
+                            const at_bottom = (y + 1 == max_y);
                             if (at_top) {
                                 char = top_t;
                             } else if (at_bottom) {
@@ -269,7 +274,7 @@ pub fn drawSplitBorders(
             if (span_count >= spans.len) break;
             spans[span_count] = .{
                 .start = pane.*.x,
-                .end = @min(pane.*.x + pane.*.width, term_width),
+                .end = @min(pane.*.x + pane.*.width, max_x),
             };
             span_count += 1;
         }
@@ -291,8 +296,8 @@ pub fn drawSplitBorders(
 
                 // Check for edge junctions
                 if (splits_cfg.style != null) {
-                    const at_left = (x == 0);
-                    const at_right = (x == term_width - 1);
+                    const at_left = (x == min_x);
+                    const at_right = (x + 1 == max_x);
                     if (at_left) {
                         char = left_t;
                     } else if (at_right) {

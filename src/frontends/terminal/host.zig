@@ -17,6 +17,36 @@ const terminal_main = @import("main.zig");
 
 const TERMINAL_QUERY_TIMEOUT_MS: i64 = 1200;
 
+/// Inform a compatible host terminal (e.g. Kitty watcher) of hexe's outer cell
+/// margin via OSC 1337 `SetUserVar=hexe_margin=...`, so host pixel padding can
+/// automatically yield while attached and restore on detach/exit.
+pub fn syncHostMargin(state: *State, writer: anytype) void {
+    const m = state.config.margin;
+    if (m.isZero()) {
+        if (state.margin_osc_sent) {
+            writer.writeAll("\x1b]1337;SetUserVar=hexe_margin=\x1b\\") catch {};
+            state.margin_osc_sent = false;
+        }
+        return;
+    }
+    var raw_buf: [32]u8 = undefined;
+    const raw = std.fmt.bufPrint(&raw_buf, "{d},{d},{d},{d}", .{ m.top, m.bottom, m.left, m.right }) catch return;
+    var b64_buf: [64]u8 = undefined;
+    const b64 = std.base64.standard.Encoder.encode(&b64_buf, raw);
+    var seq_buf: [128]u8 = undefined;
+    const seq = std.fmt.bufPrint(&seq_buf, "\x1b]1337;SetUserVar=hexe_margin={s}\x1b\\", .{b64}) catch return;
+    writer.writeAll(seq) catch return;
+    state.margin_osc_sent = true;
+}
+
+pub fn syncHostMarginStdout(state: *State) void {
+    const stdout = std.Io.File.stdout();
+    var buf: [256]u8 = undefined;
+    var tty = stdout.writerStreaming(core.compat.io(), &buf);
+    syncHostMargin(state, &tty.interface);
+    tty.interface.flush() catch {};
+}
+
 fn setCellMouseMode(state: *State, tty: anytype) !void {
     // Hexe hit-tests mouse events in terminal cells. Kitty supports SGR-pixel
     // mouse mode (1016), and vaxis enables it when caps.sgr_pixels is true,
@@ -381,6 +411,7 @@ pub const TerminalHost = struct {
         var tty_init_buf: [1024]u8 = undefined;
         var tty_init = stdout.writerStreaming(core.compat.io(), &tty_init_buf);
         try self.state.renderer.vx.enterAltScreen(&tty_init.interface);
+        syncHostMargin(self.state, &tty_init.interface);
         try self.state.renderer.vx.setBracketedPaste(&tty_init.interface, true);
         try self.state.renderer.vx.setMouseMode(&tty_init.interface, true);
 
@@ -426,6 +457,12 @@ pub const TerminalHost = struct {
         // A namespace cursor colour is set on the HOST terminal (OSC 12), so
         // it outlives hexe unless we put it back. Only sent if we ever changed
         // it, so a session that never used one writes nothing.
+        if (self.state.margin_osc_sent) {
+            tty_restore.interface.writeAll("\x1b]1337;SetUserVar=hexe_margin=\x1b\\") catch |err| {
+                core.logging.logError("terminal", "failed to reset host margin user var on restore", err);
+            };
+            self.state.margin_osc_sent = false;
+        }
         if (self.state.cursor_color_set) {
             tty_restore.interface.writeAll("\x1b]112\x07") catch |err| {
                 core.logging.logError("terminal", "failed to reset cursor colour on restore", err);

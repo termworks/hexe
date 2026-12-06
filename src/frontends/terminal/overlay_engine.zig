@@ -853,7 +853,7 @@ pub fn composite(state: *State, renderer: *Renderer) void {
 
             if (layer.border) |border_rgb| {
                 if (layer.border_alpha > 0) {
-                    tintPaneBorder(state, renderer, pane, is_float, active_tab, border_rgb, layer, default_fg);
+                    tintPaneBorder(state, renderer, pane, is_float, active_tab, border_rgb, layer, default_fg, default_bg);
                 }
             }
             if (pane.vt.inAltScreen()) continue;
@@ -932,21 +932,41 @@ fn isBoxDrawing(g: []const u8) bool {
     return g.len == 3 and g[0] == 0xE2 and (g[1] == 0x94 or g[1] == 0x95);
 }
 
+fn isInOuterMargin(state: *const State, x: u16, y: u16) bool {
+    if (x < state.layout_x or x >= state.layout_x +| state.layout_width) return true;
+    const inner_bottom = state.layout_y +| state.layout_height +| state.status_height;
+    return y < state.layout_y or y >= inner_bottom;
+}
+
 fn tintBorderCell(
     renderer: *Renderer,
     x: u16,
     y: u16,
+    glyph: []const u8,
     rgb: core.palette.RGB,
     alpha: u8,
     default_fg: core.palette.RGB,
+    default_bg: core.palette.RGB,
+    allow_gutter_draw: bool,
 ) void {
     var cell = renderer.getVaxisCell(x, y) orelse return;
-    if (!isBoxDrawing(cell.char.grapheme)) return;
-    const base_fg: core.palette.RGB = switch (cell.style.fg) {
+    if (isBoxDrawing(cell.char.grapheme)) {
+        const base_fg: core.palette.RGB = switch (cell.style.fg) {
+            .rgb => |v| .{ .r = v[0], .g = v[1], .b = v[2] },
+            else => default_fg,
+        };
+        const out = if (alpha >= 100) rgb else core.blend.mixRgb(rgb, base_fg, alpha);
+        cell.style.fg = .{ .rgb = .{ out.r, out.g, out.b } };
+        renderer.setVaxisCell(x, y, cell);
+        return;
+    }
+    if (!allow_gutter_draw) return;
+    const base_bg: core.palette.RGB = switch (cell.style.bg) {
         .rgb => |v| .{ .r = v[0], .g = v[1], .b = v[2] },
-        else => default_fg,
+        else => default_bg,
     };
-    const out = if (alpha >= 100) rgb else core.blend.mixRgb(rgb, base_fg, alpha);
+    const out = if (alpha >= 100) rgb else core.blend.mixRgb(rgb, base_bg, alpha);
+    cell.char = .{ .grapheme = glyph, .width = 1 };
     cell.style.fg = .{ .rgb = .{ out.r, out.g, out.b } };
     renderer.setVaxisCell(x, y, cell);
 }
@@ -1007,15 +1027,21 @@ fn tintPaneBorder(
     rgb: core.palette.RGB,
     layer: *const Layer,
     default_fg: core.palette.RGB,
+    default_bg: core.palette.RGB,
 ) void {
     const bx: i32 = if (is_float) @intCast(state.paneBorderX(pane)) else @as(i32, pane.x) - 1;
     const by: i32 = if (is_float) @intCast(state.paneBorderY(pane)) else @as(i32, pane.y) - 1;
     const bw: i32 = if (is_float) @intCast(state.paneBorderW(pane)) else @as(i32, pane.width) + 2;
-    const bh: i32 = if (is_float) @intCast(state.paneBorderH(pane)) else @as(i32, pane.height) + 2;
+    const wrap_status: i32 = if (!is_float and state.status_height > 0 and state.margin_bottom > 0 and
+        pane.y + pane.height >= state.layout_y + state.layout_height)
+        @as(i32, state.status_height)
+    else
+        0;
+    const bh: i32 = if (is_float) @intCast(state.paneBorderH(pane)) else @as(i32, pane.height) + 2 + wrap_status;
     if (bw < 2 or bh < 2) return;
 
     const max_x: i32 = @intCast(state.term_width);
-    const max_y: i32 = @intCast(state.layout_height);
+    const max_y: i32 = @intCast(state.term_height);
     const x0 = bx;
     const x1 = bx + bw - 1;
     const y0 = by;
@@ -1035,7 +1061,11 @@ fn tintPaneBorder(
                 if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
                     const pp: u16 = @intCast((dx * 1000) / perim);
                     const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 1, pp, ax, 0);
-                    if (a > 0) tintBorderCell(renderer, ux, uy, rgb, a, default_fg);
+                    if (a > 0) {
+                        const g: []const u8 = if (x == x0) "╭" else if (x == x1) "╮" else "─";
+                        const allow = !is_float and isInOuterMargin(state, ux, uy);
+                        tintBorderCell(renderer, ux, uy, g, rgb, a, default_fg, default_bg, allow);
+                    }
                 }
             }
             if (y1 >= 0 and y1 < max_y) {
@@ -1044,7 +1074,11 @@ fn tintPaneBorder(
                     const step: u32 = w_span + h_span + (w_span - dx);
                     const pp: u16 = @intCast((step * 1000) / perim);
                     const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 2, pp, ax, 1000);
-                    if (a > 0) tintBorderCell(renderer, ux, uy, rgb, a, default_fg);
+                    if (a > 0) {
+                        const g: []const u8 = if (x == x0) "╰" else if (x == x1) "╯" else "─";
+                        const allow = !is_float and isInOuterMargin(state, ux, uy);
+                        tintBorderCell(renderer, ux, uy, g, rgb, a, default_fg, default_bg, allow);
+                    }
                 }
             }
         }
@@ -1062,7 +1096,10 @@ fn tintPaneBorder(
                     const step: u32 = 2 * w_span + h_span + (h_span - dy);
                     const pp: u16 = @intCast((step * 1000) / perim);
                     const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 4, pp, 0, ay);
-                    if (a > 0) tintBorderCell(renderer, ux, uy, rgb, a, default_fg);
+                    if (a > 0) {
+                        const allow = !is_float and isInOuterMargin(state, ux, uy);
+                        tintBorderCell(renderer, ux, uy, "│", rgb, a, default_fg, default_bg, allow);
+                    }
                 }
             }
             if (x1 >= 0 and x1 < max_x) {
@@ -1071,7 +1108,10 @@ fn tintPaneBorder(
                     const step: u32 = w_span + dy;
                     const pp: u16 = @intCast((step * 1000) / perim);
                     const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 8, pp, 1000, ay);
-                    if (a > 0) tintBorderCell(renderer, ux, uy, rgb, a, default_fg);
+                    if (a > 0) {
+                        const allow = !is_float and isInOuterMargin(state, ux, uy);
+                        tintBorderCell(renderer, ux, uy, "│", rgb, a, default_fg, default_bg, allow);
+                    }
                 }
             }
         }
@@ -1277,4 +1317,11 @@ test "border modes decode and compute per-edge alpha" {
     try std.testing.expect(borderAlphaAt(.chase, 90, 250, 200, 1, 1, 700, 0, 0) < 30);
     try std.testing.expectEqual(@as(u8, 90), borderAlphaAt(.sweep, 90, 500, 200, 1, 1, 0, 500, 0));
     try std.testing.expectEqual(@as(u8, 0), borderAlphaAt(.sweep, 90, 500, 200, 1, 1, 0, 900, 0));
+
+    const cfg: core.Config.MarginConfig = .{ .top = 1, .bottom = 1, .left = 2, .right = 2 };
+    const kept = State.computeEffectiveMargin(cfg, 80, 24, 1);
+    try std.testing.expectEqual(@as(u16, 1), kept.top);
+    try std.testing.expectEqual(@as(u16, 2), kept.left);
+    const collapsed = State.computeEffectiveMargin(cfg, 18, 6, 1);
+    try std.testing.expect(collapsed.isZero());
 }

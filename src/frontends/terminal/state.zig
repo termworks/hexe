@@ -369,8 +369,15 @@ pub const State = struct {
     term_width: u16,
     term_height: u16,
     status_height: u16,
+    margin_top: u16,
+    margin_bottom: u16,
+    margin_left: u16,
+    margin_right: u16,
+    layout_x: u16,
+    layout_y: u16,
     layout_width: u16,
     layout_height: u16,
+    margin_osc_sent: bool = false,
     renderer: Renderer,
     notifications: NotificationManager,
     overlays: OverlayManager,
@@ -594,7 +601,9 @@ pub const State = struct {
         const layout_floats = resolveLayoutFloats(allocator, &cfg, &ses_cfg);
 
         const status_h: u16 = if (cfg.tabs.status.enabled) 1 else 0;
-        const layout_h = height - status_h;
+        const eff_margin = computeEffectiveMargin(cfg.margin, width, height, status_h);
+        const layout_w = width -| eff_margin.left -| eff_margin.right;
+        const layout_h = height -| eff_margin.top -| eff_margin.bottom -| status_h;
 
         const uuid = core.ipc.generateUuid();
         // A configured dictionary wins over the built-in Greek pool. Uniqueness
@@ -632,7 +641,13 @@ pub const State = struct {
             .term_width = width,
             .term_height = height,
             .status_height = status_h,
-            .layout_width = width,
+            .margin_top = eff_margin.top,
+            .margin_bottom = eff_margin.bottom,
+            .margin_left = eff_margin.left,
+            .margin_right = eff_margin.right,
+            .layout_x = eff_margin.left,
+            .layout_y = eff_margin.top,
+            .layout_width = layout_w,
             .layout_height = layout_h,
             .renderer = try Renderer.init(allocator, width, height),
             .notifications = NotificationManager.initWithConfig(allocator, pop_cfg.carrier.notification),
@@ -833,7 +848,7 @@ pub const State = struct {
         const layout = self.currentLayout();
         if (layout.splitCount() <= 1) return;
         const pane = layout.getFocusedPane() orelse return;
-        pane.resize(0, 0, self.layout_width, self.layout_height) catch |err| {
+        pane.resize(self.layout_x, self.layout_y, self.layout_width, self.layout_height) catch |err| {
             core.logging.logError("terminal", "zoom resize failed", err);
             return;
         };
@@ -849,7 +864,7 @@ pub const State = struct {
         if (self.zoomed_pane_uuid == null) return;
         self.zoomed_pane_uuid = null;
         // Recompute the split tree geometry, resizing every pane back.
-        self.currentLayout().resize(self.layout_width, self.layout_height);
+        self.currentLayout().setBounds(self.layout_x, self.layout_y, self.layout_width, self.layout_height);
         self.renderer.invalidate();
         self.force_full_render = true;
         self.needs_render = true;
@@ -888,8 +903,55 @@ pub const State = struct {
     /// directly: tabs are created from six places (new tab, session open,
     /// reattach, restore) and a site that forgot the insets would hand the
     /// programs in that tab the panels' columns as if they were free.
+    pub fn computeEffectiveMargin(
+        cfg: core.Config.MarginConfig,
+        cols: u16,
+        rows: u16,
+        status_h: u16,
+    ) core.Config.MarginConfig {
+        if (cfg.isZero()) return .{};
+        const min_w: u32 = 20 + @as(u32, cfg.left) + @as(u32, cfg.right);
+        const min_h: u32 = 8 + @as(u32, cfg.top) + @as(u32, cfg.bottom) + @as(u32, status_h);
+        if (cols < min_w or rows < min_h) return .{};
+        return cfg;
+    }
+
+    pub fn statusBarRow(self: *const State) u16 {
+        return self.term_height -| 1 -| self.margin_bottom;
+    }
+
+    pub fn statusBarX(self: *const State) u16 {
+        return self.layout_x;
+    }
+
+    pub fn statusBarWidth(self: *const State) u16 {
+        return self.layout_width;
+    }
+
+    pub fn recomputeLayoutBounds(self: *State) void {
+        const status_h: u16 = if (self.config.tabs.status.enabled) 1 else 0;
+        const eff = computeEffectiveMargin(self.config.margin, self.term_width, self.term_height, status_h);
+        self.status_height = status_h;
+        self.margin_top = eff.top;
+        self.margin_bottom = eff.bottom;
+        self.margin_left = eff.left;
+        self.margin_right = eff.right;
+        self.layout_x = eff.left;
+        self.layout_y = eff.top;
+        self.layout_width = self.term_width -| eff.left -| eff.right;
+        self.layout_height = self.term_height -| eff.top -| eff.bottom -| status_h;
+
+        for (self.view.tab_views.items) |*tab| {
+            tab.layout.setBounds(self.layout_x, self.layout_y, self.layout_width, self.layout_height);
+        }
+        self.revalidateZoom();
+        self.resizeFloatingPanes();
+    }
+
     pub fn newTabView(self: *State) TabView {
         var tab = TabView.init(self.allocator, self.layout_width, self.layout_height, self.pop_config.carrier.notification);
+        tab.layout.x = self.layout_x;
+        tab.layout.y = self.layout_y;
         tab.layout.decor_left = self.config.decor.leftInset();
         tab.layout.decor_right = self.config.decor.rightInset();
         return tab;
@@ -900,13 +962,13 @@ pub const State = struct {
         const layout = self.currentLayout();
         const pane = layout.splits.get(zu) orelse {
             self.zoomed_pane_uuid = null;
-            layout.resize(self.layout_width, self.layout_height);
+            layout.setBounds(self.layout_x, self.layout_y, self.layout_width, self.layout_height);
             return;
         };
-        pane.resize(0, 0, self.layout_width, self.layout_height) catch |err| {
+        pane.resize(self.layout_x, self.layout_y, self.layout_width, self.layout_height) catch |err| {
             core.logging.logError("terminal", "zoom re-apply resize failed", err);
             self.zoomed_pane_uuid = null;
-            layout.resize(self.layout_width, self.layout_height);
+            layout.setBounds(self.layout_x, self.layout_y, self.layout_width, self.layout_height);
         };
     }
 
@@ -2771,17 +2833,7 @@ pub const State = struct {
 
         self.term_width = cols;
         self.term_height = rows;
-        const status_h: u16 = if (self.config.tabs.status.enabled) 1 else 0;
-        self.status_height = status_h;
-        self.layout_width = cols;
-        self.layout_height = rows - status_h;
-
-        for (self.view.tab_views.items) |*tab| {
-            tab.layout.resize(self.layout_width, self.layout_height);
-        }
-        self.revalidateZoom();
-
-        self.resizeFloatingPanes();
+        self.recomputeLayoutBounds();
         self.renderer.resize(cols, rows) catch |err| {
             core.logging.logError("terminal", "renderer resize failed after terminal resize", err);
         };
@@ -3207,10 +3259,11 @@ pub const State = struct {
     };
 
     pub fn floatUsableArea(self: *const State, shadow_enabled: bool) FloatUsableArea {
-        const avail_h: u16 = self.term_height - self.status_height;
+        const avail_w: u16 = self.layout_width;
+        const avail_h: u16 = self.layout_height;
         return .{
-            .w = if (shadow_enabled) (self.term_width -| 1) else self.term_width,
-            .h = if (shadow_enabled and self.status_height == 0) (avail_h -| 1) else avail_h,
+            .w = if (shadow_enabled and self.margin_right == 0) (avail_w -| 1) else avail_w,
+            .h = if (shadow_enabled and self.status_height == 0 and self.margin_bottom == 0) (avail_h -| 1) else avail_h,
         };
     }
 
@@ -3230,16 +3283,12 @@ pub const State = struct {
         const pos_x = @min(pos_x_pct, 100);
         const pos_y = @min(pos_y_pct, 100);
 
-        // Widen for the multiply: these are all u16 and the product is not.
-        // `usable.w * width` overflows above 655 columns (700 * 100 = 70000
-        // wraps to 4464), collapsing any wide float to a sliver under
-        // ReleaseFast and panicking in Debug.
         const outer_w: u16 = @intCast(@as(u32, usable.w) * @as(u32, width) / 100);
         const outer_h: u16 = @intCast(@as(u32, usable.h) * @as(u32, height) / 100);
         const max_x: u16 = usable.w -| outer_w;
         const max_y: u16 = usable.h -| outer_h;
-        const outer_x: u16 = @intCast(@as(u32, max_x) * @as(u32, pos_x) / 100);
-        const outer_y: u16 = @intCast(@as(u32, max_y) * @as(u32, pos_y) / 100);
+        const outer_x: u16 = self.layout_x + @as(u16, @intCast(@as(u32, max_x) * @as(u32, pos_x) / 100));
+        const outer_y: u16 = self.layout_y + @as(u16, @intCast(@as(u32, max_y) * @as(u32, pos_y) / 100));
         const pad_x: u16 = 1 + pad_x_cfg;
         const pad_y: u16 = 1 + pad_y_cfg;
 

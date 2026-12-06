@@ -426,6 +426,15 @@ pub const Layout = struct {
         self.recalculateLayout();
     }
 
+    /// Update layout origin and size together (used when outer margin changes).
+    pub fn setBounds(self: *Layout, x: u16, y: u16, width: u16, height: u16) void {
+        self.x = x;
+        self.y = y;
+        self.width = width;
+        self.height = height;
+        self.recalculateLayout();
+    }
+
     /// Get focused pane
     pub fn getFocusedPane(self: *Layout) ?*Pane {
         const focused_uuid = self.focused_pane_uuid orelse {
