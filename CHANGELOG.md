@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.9] - 2026-12-06
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Keep borders solid under sparks
+
 ## [0.8.8] - 2026-12-06
 
 ### <!-- 0 -->⛰️  Features
