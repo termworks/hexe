@@ -1778,8 +1778,6 @@ fn consumeOscReplyFromTerminal(state: *State, inp: []const u8) OscConsumeResult 
 
     const ESC: u8 = 0x1b;
     const BEL: u8 = 0x07;
-    const OSC_C1: u8 = 0x9d;
-    const ST_C1: u8 = 0x9c;
 
     const out = state.allocator.alloc(u8, inp.len) catch |err| {
         core.logging.logError("terminal", "failed to allocate OSC reply filter buffer", err);
@@ -1792,18 +1790,14 @@ fn consumeOscReplyFromTerminal(state: *State, inp: []const u8) OscConsumeResult 
     while (i < inp.len) {
         if (!state.osc_reply_in_progress and state.osc_reply_targets.items.len == 0) {
             const starts_esc_osc = i + 1 < inp.len and inp[i] == ESC and inp[i + 1] == ']';
-            const starts_c1_osc = inp[i] == OSC_C1;
-            if (starts_esc_osc or starts_c1_osc) {
-                // Best-effort race guard: pane output and terminal input can be
-                // serviced in either order within the loop tick.
+            if (starts_esc_osc) {
                 harvestPendingOscReplies(state);
             }
         }
 
         if (!state.osc_reply_in_progress and state.osc_reply_targets.items.len > 0) {
             const starts_esc_osc = i + 1 < inp.len and inp[i] == ESC and inp[i + 1] == ']';
-            const starts_c1_osc = inp[i] == OSC_C1;
-            if (!starts_esc_osc and !starts_c1_osc) {
+            if (!starts_esc_osc) {
                 out[out_i] = inp[i];
                 out_i += 1;
                 i += 1;
@@ -1821,32 +1815,21 @@ fn consumeOscReplyFromTerminal(state: *State, inp: []const u8) OscConsumeResult 
             state.osc_reply_prev_esc = false;
             state.osc_reply_buf.clearRetainingCapacity();
 
-            if (starts_esc_osc) {
-                state.osc_reply_buf.append(state.allocator, ESC) catch {
-                    clearOscReplyCapture(state);
-                    out[out_i] = inp[i];
-                    out_i += 1;
-                    i += 1;
-                    continue;
-                };
-                state.osc_reply_buf.append(state.allocator, ']') catch {
-                    clearOscReplyCapture(state);
-                    out[out_i] = inp[i];
-                    out_i += 1;
-                    i += 1;
-                    continue;
-                };
-                i += 2;
-            } else {
-                state.osc_reply_buf.append(state.allocator, OSC_C1) catch {
-                    clearOscReplyCapture(state);
-                    out[out_i] = inp[i];
-                    out_i += 1;
-                    i += 1;
-                    continue;
-                };
+            state.osc_reply_buf.append(state.allocator, ESC) catch {
+                clearOscReplyCapture(state);
+                out[out_i] = inp[i];
+                out_i += 1;
                 i += 1;
-            }
+                continue;
+            };
+            state.osc_reply_buf.append(state.allocator, ']') catch {
+                clearOscReplyCapture(state);
+                out[out_i] = inp[i];
+                out_i += 1;
+                i += 1;
+                continue;
+            };
+            i += 2;
             consumed_any = true;
             continue;
         }
@@ -1859,6 +1842,13 @@ fn consumeOscReplyFromTerminal(state: *State, inp: []const u8) OscConsumeResult 
         }
 
         const b = inp[i];
+        if (b == 0x18 or b == 0x1a or b == 0x0a or b == 0x0d) {
+            clearOscReplyCapture(state);
+            out[out_i] = b;
+            out_i += 1;
+            i += 1;
+            continue;
+        }
         state.osc_reply_buf.append(state.allocator, b) catch {
             clearOscReplyCapture(state);
             i += 1;
@@ -1870,8 +1860,6 @@ fn consumeOscReplyFromTerminal(state: *State, inp: []const u8) OscConsumeResult 
         if (b == BEL) {
             done = true;
         } else if (state.osc_reply_prev_esc and b == '\\') {
-            done = true;
-        } else if (b == ST_C1) {
             done = true;
         }
         state.osc_reply_prev_esc = (b == ESC);

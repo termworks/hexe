@@ -238,7 +238,22 @@ pub const PaneRuntime = struct {
         self.vt.feed(data) catch {};
     }
 
+    fn abortsOsc(b: u8) bool {
+        return switch (b) {
+            0x18, 0x1a, 0x0a, 0x0d => true,
+            else => false,
+        };
+    }
+
     fn appendOscByte(self: *PaneRuntime, b: u8) void {
+        if (abortsOsc(b)) {
+            self.osc_in_progress = false;
+            self.osc_prev_esc = false;
+            self.osc_discarding = false;
+            self.osc_buf.clearRetainingCapacity();
+            self.feedVtWithStretch(&[_]u8{b});
+            return;
+        }
         if (self.osc_prev_esc) {
             self.osc_prev_esc = false;
             if (b == '\\') {

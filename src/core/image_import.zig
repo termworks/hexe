@@ -59,6 +59,17 @@ pub const Importer = struct {
         self.* = .{};
     }
 
+    pub fn reset(self: *Importer) void {
+        self.state = .ground;
+        self.buf.clearRetainingCapacity();
+        self.overflowed = false;
+        self.held_len = 0;
+    }
+
+    fn abortsCapture(c: u8) bool {
+        return c == 0x18 or c == 0x1a or c == 0x07;
+    }
+
     /// Feed a chunk of program output. `vt` is the owning `core.VT`; it is taken
     /// as `anytype` only to keep this module free of a circular import.
     ///
@@ -143,7 +154,14 @@ pub const Importer = struct {
                 },
 
                 .capture => {
-                    if (c == 0x1b) self.state = .capture_esc else try self.capture(alloc, c);
+                    if (abortsCapture(c)) {
+                        self.reset();
+                        pass_start = i + 1;
+                    } else if (c == 0x1b) {
+                        self.state = .capture_esc;
+                    } else {
+                        try self.capture(alloc, c);
+                    }
                     i += 1;
                 },
 
@@ -152,8 +170,10 @@ pub const Importer = struct {
                         self.finish(vt);
                         pass_start = i + 1;
                         self.state = .ground;
+                    } else if (abortsCapture(c)) {
+                        self.reset();
+                        pass_start = i + 1;
                     } else {
-                        // Not a terminator after all: the ESC was payload.
                         try self.capture(alloc, 0x1b);
                         try self.capture(alloc, c);
                         self.state = .capture;

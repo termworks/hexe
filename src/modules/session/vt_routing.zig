@@ -72,7 +72,7 @@ pub fn connectPodVt(
             core.logging.logError("ses", "failed to queue old POD VT fd removal", err);
         };
         store.noteClosedFd(old_fd);
-        compat.closeFd(old_fd);
+        compat.closeSocketFd(old_fd);
     }
     pane.pod_vt_fd = fd;
 

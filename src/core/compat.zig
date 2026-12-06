@@ -486,6 +486,11 @@ pub fn shutdownFd(sock: posix.socket_t, how: enum { recv, send, both }) !void {
     _ = c.shutdown(sock, flag);
 }
 
+pub fn closeSocketFd(sock: posix.socket_t) void {
+    _ = c.shutdown(sock, posix.SHUT.RDWR);
+    closeFd(sock);
+}
+
 pub fn unlinkPath(path: []const u8) !void {
     const z = try posix.toPosixPath(path);
     if (c.unlink(&z) != 0) {

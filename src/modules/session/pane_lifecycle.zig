@@ -546,7 +546,7 @@ pub fn killPane(self: anytype, uuid: [32]u8) !void {
             core.logging.logError("ses", "failed to queue killed POD VT fd removal", err);
         };
         self.store.noteClosedFd(vt_fd);
-        compat.closeFd(vt_fd);
+        compat.closeSocketFd(vt_fd);
     } else {
         ses.debugLog("killPane: {s} pod_vt_fd=null, removing pane_id from routing", .{hex_uuid[0..8]});
         _ = self.store.pane_id_to_pod_vt.remove(pane.value.pane_id);

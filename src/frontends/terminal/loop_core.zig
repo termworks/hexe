@@ -55,6 +55,9 @@ fn tickDelayMs(state: *const State) u64 {
     if (state.html_server.isRunning()) {
         delay = @min(delay, if (state.html_server.hasActiveConns()) @as(u64, 16) else @as(u64, 50));
     }
+    if (state.needs_render) {
+        delay = @min(delay, 32);
+    }
     return delay;
 }
 

@@ -67,6 +67,51 @@ pub const Queue = struct {
         };
     }
 
+    pub fn replayForPane(self: *Queue, allocator: std.mem.Allocator, pane_id: u16, max_pending_bytes: usize) void {
+        if (self.read_off > 0) return;
+
+        const H = @sizeOf(wire.MuxVtHeader);
+        var min_unsent_seq: ?u64 = null;
+        var qoff: usize = 0;
+        while (qoff + H <= self.bytes.items.len) {
+            const hdr = std.mem.bytesToValue(wire.MuxVtHeader, self.bytes.items[qoff..][0..H]);
+            const total = H + @as(usize, hdr.len);
+            if (qoff + total > self.bytes.items.len) break;
+            if (hdr.pane_id == pane_id and hdr.frame_type == INPUT_FRAME_TYPE and hdr.len >= INPUT_SEQ_PREFIX_LEN) {
+                const seq = std.mem.readInt(u64, self.bytes.items[qoff + H + 8 ..][0..8], .little);
+                if (min_unsent_seq == null or seq < min_unsent_seq.?) min_unsent_seq = seq;
+            }
+            qoff += total;
+        }
+
+        var to_prepend: std.ArrayList(u8) = .empty;
+        defer to_prepend.deinit(allocator);
+
+        var roff: usize = self.replay_head;
+        while (roff + H <= self.replay.items.len) {
+            const hdr = std.mem.bytesToValue(wire.MuxVtHeader, self.replay.items[roff..][0..H]);
+            const total = H + @as(usize, hdr.len);
+            if (roff + total > self.replay.items.len) break;
+            if (hdr.pane_id == pane_id and hdr.frame_type == INPUT_FRAME_TYPE and hdr.len >= INPUT_SEQ_PREFIX_LEN) {
+                const seq = std.mem.readInt(u64, self.replay.items[roff + H + 8 ..][0..8], .little);
+                const already_unsent = if (min_unsent_seq) |m| seq >= m else false;
+                if (!already_unsent and self.bytes.items.len + to_prepend.items.len + total <= max_pending_bytes) {
+                    to_prepend.appendSlice(allocator, self.replay.items[roff..][0..total]) catch return;
+                }
+            }
+            roff += total;
+        }
+
+        if (to_prepend.items.len == 0) return;
+        const old_len = self.bytes.items.len;
+        const add_len = to_prepend.items.len;
+        self.bytes.resize(allocator, old_len + add_len) catch return;
+        if (old_len > 0) {
+            std.mem.copyBackwards(u8, self.bytes.items[add_len..][0..old_len], self.bytes.items[0..old_len]);
+        }
+        @memcpy(self.bytes.items[0..add_len], to_prepend.items);
+    }
+
     pub fn queuedBytes(self: *const Queue) usize {
         if (self.read_off >= self.bytes.items.len) return 0;
         return self.bytes.items.len - self.read_off;
@@ -367,4 +412,42 @@ test "enqueueFrame never emits a frame larger than MAX_PAYLOAD_LEN" {
     try testing.expectEqual(queue.bytes.items.len, off);
     // It must have split rather than emitted one oversized frame.
     try testing.expect(frames >= 2);
+}
+
+test "replayForPane preserves partial head writes and large queued frames" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const H = @sizeOf(wire.MuxVtHeader);
+
+    var q: Queue = .{ .epoch = 9 };
+    defer q.deinit(alloc);
+
+    // Flushed input for pane 1, resize for pane 1, and input for pane 2.
+    try testing.expect(try q.enqueueFrame(alloc, 1, INPUT_FRAME_TYPE, "a", 1024 * 1024));
+    try testing.expect(try q.enqueueFrame(alloc, 1, 3, "\x00\x50\x00\x18", 1024 * 1024));
+    try testing.expect(try q.enqueueFrame(alloc, 2, INPUT_FRAME_TYPE, "b", 1024 * 1024));
+    q.clear();
+
+    // Queue a >64 KiB paste (not retained in replay) for pane 2.
+    const big = try alloc.alloc(u8, REPLAY_CAP_BYTES + 128);
+    defer alloc.free(big);
+    @memset(big, 'x');
+    try testing.expect(try q.enqueueFrame(alloc, 2, INPUT_FRAME_TYPE, big, 1024 * 1024));
+
+    // Replaying pane 1 prepends pane 1's input (not resize) and keeps pane 2's big paste intact.
+    q.replayForPane(alloc, 1, 1024 * 1024);
+    const first_hdr = std.mem.bytesToValue(wire.MuxVtHeader, q.bytes.items[0..H]);
+    try testing.expectEqual(@as(u16, 1), first_hdr.pane_id);
+    try testing.expectEqual(INPUT_FRAME_TYPE, first_hdr.frame_type);
+    const second_off = H + first_hdr.len;
+    const second_hdr = std.mem.bytesToValue(wire.MuxVtHeader, q.bytes.items[second_off..][0..H]);
+    try testing.expectEqual(@as(u16, 2), second_hdr.pane_id);
+    try testing.expectEqual(@as(u32, @intCast(INPUT_SEQ_PREFIX_LEN + big.len)), second_hdr.len);
+
+    // Partial write in flight: replayForPane must not alter bytes or read_off.
+    q.read_off = 3;
+    const len_before = q.bytes.items.len;
+    q.replayForPane(alloc, 1, 1024 * 1024);
+    try testing.expectEqual(@as(usize, 3), q.read_off);
+    try testing.expectEqual(len_before, q.bytes.items.len);
 }

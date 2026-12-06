@@ -395,8 +395,8 @@ pub const SesClient = struct {
     }
 
     pub fn deinit(self: *SesClient) void {
-        if (self.ctl_fd) |fd| compat.closeFd(fd);
-        if (self.vt_fd) |fd| compat.closeFd(fd);
+        if (self.ctl_fd) |fd| compat.closeSocketFd(fd);
+        if (self.vt_fd) |fd| compat.closeSocketFd(fd);
         if (self.bridge) |bridge| bridge.deinit();
         if (self.resolved_name) |rn| self.allocator.free(rn);
         for (self.pending_cwd_responses.items) |resp| self.allocator.free(resp.cwd);
@@ -469,11 +469,11 @@ pub const SesClient = struct {
     /// stale fds simply leak.
     fn resetConnectionState(self: *SesClient) void {
         if (self.ctl_fd) |old_fd| {
-            compat.closeFd(old_fd);
+            compat.closeSocketFd(old_fd);
             self.ctl_fd = null;
         }
         if (self.vt_fd) |old_fd| {
-            compat.closeFd(old_fd);
+            compat.closeSocketFd(old_fd);
             self.vt_fd = null;
         }
         for (self.pending_cwd_responses.items) |resp| self.allocator.free(resp.cwd);
@@ -973,8 +973,8 @@ pub const SesClient = struct {
             self.debugLog("disconnect notify write failed: {s}", .{@errorName(err)});
         };
         // Close fds after notifying
-        if (self.ctl_fd) |cfd| compat.closeFd(cfd);
-        if (self.vt_fd) |vfd| compat.closeFd(vfd);
+        if (self.ctl_fd) |cfd| compat.closeSocketFd(cfd);
+        if (self.vt_fd) |vfd| compat.closeSocketFd(vfd);
         self.ctl_fd = null;
         self.vt_fd = null;
     }

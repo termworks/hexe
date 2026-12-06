@@ -88,6 +88,8 @@ inline fn debugLog(comptime fmt: []const u8, args: anytype) void {
 /// forever. Output is appended to the backlog ring BEFORE the uplink write,
 /// so on timeout the connection is dropped and SES heals via backlog replay.
 const CLIENT_WRITE_TIMEOUT_MS: i32 = 2_000;
+const CLIENT_WRITE_BUF_MAX: usize = 32 * 1024 * 1024;
+const CLIENT_STALL_TIMEOUT_MS: i64 = 10_000;
 
 
 /// A pod serves ONE pane, so both of these are generous. Neither list was
@@ -526,6 +528,12 @@ const Pod = struct {
     pty_wbuf_len: usize = 0,
     pty_drain_ctx: ?*PtyDrainContext = null,
 
+    // Non-blocking client VT outbound write queue.
+    client_wbuf: std.ArrayList(u8) = .empty,
+    client_woff: usize = 0,
+    client_stall_since_ms: i64 = 0,
+    client_drain_ctx: ?*ClientDrainContext = null,
+
     // OSC 7 CWD tracking
     osc7_scanner: Osc7Scanner = .{},
     osc7_cwd: ?[]u8 = null,
@@ -635,6 +643,7 @@ const Pod = struct {
         self.allocator.destroy(self.vt);
         self.reader.deinit(self.allocator);
         self.allocator.free(self.pty_wbuf);
+        self.client_wbuf.deinit(self.allocator);
         self.uplink.deinit();
         if (self.osc7_cwd) |cwd| self.allocator.free(cwd);
     }
@@ -659,11 +668,8 @@ const Pod = struct {
         // broadcastToObservers, which drops everything while password mode is
         // on — that would swallow the very edge that turns it on.
         const flag: [1]u8 = .{@intFromBool(enabled)};
-        if (self.client) |*client| {
-            pod_protocol.writeFrameBounded(client, .password_mode, &flag, CLIENT_WRITE_TIMEOUT_MS) catch {
-                client.close();
-                self.client = null;
-            };
+        if (self.enqueueClientFrame(.password_mode, &flag)) {
+            self.flushClientWriteBuf();
         }
         var i: usize = 0;
         while (i < self.observers.items.len) {
@@ -686,21 +692,15 @@ const Pod = struct {
         const pty_watcher = xev.File.initFd(self.pty.master_fd);
         var pty_completion: xev.Completion = .{};
         var pty_drain_completion: xev.Completion = .{};
+        var client_drain_completion: xev.Completion = .{};
         var timer_completion: xev.Completion = .{};
         var ticker = try xev.Timer.init();
         defer ticker.deinit();
         var drain_ticker = try xev.Timer.init();
         defer drain_ticker.deinit();
+        var client_drain_ticker = try xev.Timer.init();
+        defer client_drain_ticker.deinit();
 
-        // Shared I/O buffer for the PTY read path and the client read path.
-        //
-        // This was MAX_FRAME_LEN (4 MiB) -- the protocol's maximum SINGLE
-        // MESSAGE size, not a working-set size -- and it is fully touched, so
-        // every pod paid it in RSS. A PTY master read never returns more than
-        // the tty's own buffer (tens of KB), and the client path feeds
-        // pod_protocol.Reader incrementally, so a smaller buffer just means
-        // another loop iteration. Sizing it here also caps the output frames a
-        // pod emits, which keeps SES's routing scratch bounded too.
         const buf = try self.allocator.alloc(u8, IO_BUF_LEN);
         defer self.allocator.free(buf);
 
@@ -708,11 +708,11 @@ const Pod = struct {
         var callback_error: ?anyerror = null;
         var exit_grace_deadline_ms: ?i64 = null;
         var pty_armed = false;
-        var client_completion_0: xev.Completion = .{};
-        var client_completion_1: xev.Completion = .{};
-        var client_slot_0: ClientSlot = .{ .parent = undefined, .fd = -1 };
-        var client_slot_1: ClientSlot = .{ .parent = undefined, .fd = -1 };
-        var client_gen: u1 = 0;
+        var deferred_destroy_clients: std.ArrayList(*ClientNode) = .empty;
+        defer {
+            for (deferred_destroy_clients.items) |node| self.allocator.destroy(node);
+            deferred_destroy_clients.deinit(self.allocator);
+        }
 
         var pty_ctx = PtyContext{
             .pod = self,
@@ -734,15 +734,26 @@ const Pod = struct {
         self.pty_drain_ctx = &pty_drain_ctx;
         defer self.pty_drain_ctx = null;
 
+        var client_drain_ctx = ClientDrainContext{
+            .pod = self,
+            .loop = &loop,
+            .timer = client_drain_ticker,
+            .completion = &client_drain_completion,
+        };
+        self.client_drain_ctx = &client_drain_ctx;
+        defer self.client_drain_ctx = null;
+
         var client_ctx = ClientContext{
             .pod = self,
             .io_buf = buf,
             .loop = &loop,
             .callback_error = &callback_error,
-            .completions = .{ &client_completion_0, &client_completion_1 },
-            .slots = .{ &client_slot_0, &client_slot_1 },
-            .gen = &client_gen,
+            .deferred_destroy = &deferred_destroy_clients,
         };
+        defer {
+            if (client_ctx.current_node) |node| self.allocator.destroy(node);
+            client_ctx.current_node = null;
+        }
 
         var accept_ctx = AcceptContext{
             .pod = self,
@@ -767,6 +778,9 @@ const Pod = struct {
 
         var loop_err_burst: usize = 0;
         while (true) {
+            for (deferred_destroy_clients.items) |node| self.allocator.destroy(node);
+            deferred_destroy_clients.clearRetainingCapacity();
+
             var waiting_for_initial_vt_attach = false;
             if (self.pty.pollStatus() != null) {
                 self.flushRemainingPtyOutput(buf);
@@ -858,9 +872,19 @@ const Pod = struct {
         armed: bool = false,
     };
 
-    const ClientSlot = struct {
+    const ClientDrainContext = struct {
+        pod: *Pod,
+        loop: *xev.Loop,
+        timer: xev.Timer,
+        completion: *xev.Completion,
+        armed: bool = false,
+    };
+
+    const ClientNode = struct {
         parent: *ClientContext,
         fd: posix.fd_t,
+        conn_gen: u64,
+        completion: xev.Completion = .{},
     };
 
     const ClientContext = struct {
@@ -868,15 +892,12 @@ const Pod = struct {
         io_buf: []u8,
         loop: *xev.Loop,
         callback_error: *?anyerror,
-        /// Two completion/slot pairs to alternate between during VT client
-        /// replacement. When a new client replaces an old one, the old
-        /// io_uring POLL_ADD CQE may still reference the previous completion.
-        /// Switching to the alternate pair avoids overwriting a live entry.
-        completions: [2]*xev.Completion,
-        slots: [2]*ClientSlot,
-        gen: *u1,
-        watched_fd: ?posix.fd_t = null,
-        watched_gen: u64 = 0,
+        deferred_destroy: *std.ArrayList(*ClientNode),
+        current_node: ?*ClientNode = null,
+
+        fn deferDestroy(self: *ClientContext, node: *ClientNode) void {
+            self.deferred_destroy.append(self.pod.allocator, node) catch {};
+        }
     };
 
     const TimerContext = struct {
@@ -949,20 +970,11 @@ const Pod = struct {
     /// caught exactly that: after a SES restart re-dialled the pod, the pane
     /// never echoed again.
     fn settleAfterAccept(accept_ctx: *AcceptContext) void {
-        // If the client fd changed (old was closed+replaced by acceptVtClient),
-        // clear the stale watched_fd. The old fd was closed so epoll silently
-        // deregistered it — clientCallback will never fire to clear watched_fd.
-        if (accept_ctx.client_ctx.watched_fd) |old_watched| {
-            const cur_fd = if (accept_ctx.pod.client) |cl| cl.fd else null;
-            if (cur_fd == null or cur_fd.? != old_watched) {
-                debugLog("settleAfterAccept: clearing stale watched_fd={d} (client now={?d})", .{ old_watched, cur_fd });
-                accept_ctx.client_ctx.watched_fd = null;
-            }
-        }
         if (accept_ctx.pod.client) |client| {
             armClientWatcher(accept_ctx.client_ctx, client.fd);
+        } else {
+            accept_ctx.client_ctx.current_node = null;
         }
-        debugLog("settleAfterAccept: after armClient, watched_fd={?d}", .{accept_ctx.client_ctx.watched_fd});
         armPtyWatcher(accept_ctx.pty_ctx);
     }
 
@@ -994,16 +1006,14 @@ const Pod = struct {
             debugLog("acceptCallback: tryAccept failed: {s}", .{@errorName(err)});
             break :blk null;
         }) |conn| {
-            debugLog("acceptCallback: new conn fd={d}, client_before={?d}, watched_fd={?d}, pty_armed={}", .{
+            debugLog("acceptCallback: new conn fd={d}, client_before={?d}, pty_armed={}", .{
                 conn.fd,
                 if (accept_ctx.pod.client) |cl| cl.fd else null,
-                accept_ctx.client_ctx.watched_fd,
                 accept_ctx.pty_ctx.armed.*,
             });
             accept_ctx.pod.handleAcceptedConnection(conn);
-            debugLog("acceptCallback: after handle, client={?d}, watched_fd={?d}, pty_armed={}", .{
+            debugLog("acceptCallback: after handle, client={?d}, pty_armed={}", .{
                 if (accept_ctx.pod.client) |cl| cl.fd else null,
-                accept_ctx.client_ctx.watched_fd,
                 accept_ctx.pty_ctx.armed.*,
             });
             settleAfterAccept(accept_ctx);
@@ -1013,112 +1023,88 @@ const Pod = struct {
     }
 
     fn armClientWatcher(ctx: *ClientContext, client_fd: posix.fd_t) void {
-        // Only skip when this is genuinely the SAME connection we already
-        // watch. Comparing fd numbers alone is not enough — see Pod.client_gen.
-        if (ctx.watched_fd != null and
-            ctx.watched_fd.? == client_fd and
-            ctx.watched_gen == ctx.pod.client_gen)
-        {
-            debugLog("armClientWatcher: SKIP fd={d} (already watching gen={d})", .{ client_fd, ctx.watched_gen });
-            return;
+        if (ctx.current_node) |cur| {
+            if (cur.fd == client_fd and cur.conn_gen == ctx.pod.client_gen) {
+                debugLog("armClientWatcher: SKIP fd={d} (already watching gen={d})", .{ client_fd, cur.conn_gen });
+                return;
+            }
         }
-        // Alternate between two completion/slot pairs so we never overwrite
-        // a completion that io_uring still references from a previous poll.
-        ctx.gen.* ^= 1;
-        const completion = ctx.completions[ctx.gen.*];
-        const slot = ctx.slots[ctx.gen.*];
-
-        debugLog("armClientWatcher: ARMED fd={d} slot={d} conn_gen={d}", .{ client_fd, ctx.gen.*, ctx.pod.client_gen });
-        ctx.watched_fd = client_fd;
-        ctx.watched_gen = ctx.pod.client_gen;
-
-        slot.* = .{ .parent = ctx, .fd = client_fd };
+        const node = ctx.pod.allocator.create(ClientNode) catch |err| {
+            debugLog("armClientWatcher: alloc failed: {s}", .{@errorName(err)});
+            return;
+        };
+        node.* = .{
+            .parent = ctx,
+            .fd = client_fd,
+            .conn_gen = ctx.pod.client_gen,
+        };
+        ctx.current_node = node;
+        debugLog("armClientWatcher: ARMED fd={d} conn_gen={d}", .{ client_fd, node.conn_gen });
         const watcher = xev.File.initFd(client_fd);
-        completion.* = .{};
-        watcher.poll(ctx.loop, completion, .read, ClientSlot, slot, clientCallback);
+        watcher.poll(ctx.loop, &node.completion, .read, ClientNode, node, clientCallback);
     }
 
     fn clientCallback(
-        ctx: ?*ClientSlot,
+        ctx: ?*ClientNode,
         _: *xev.Loop,
         _: *xev.Completion,
         _: xev.File,
         result: xev.PollError!xev.PollEvent,
     ) xev.CallbackAction {
-        const slot = ctx orelse return .disarm;
-        const client_ctx = slot.parent;
+        const node = ctx orelse return .disarm;
+        const client_ctx = node.parent;
+        if (client_ctx.current_node != node or node.conn_gen != client_ctx.pod.client_gen) {
+            client_ctx.deferDestroy(node);
+            return .disarm;
+        }
         _ = result catch {
-            debugLog("clientCallback: ERROR on slot.fd={d}, watched_fd={?d}, client={?d}", .{
-                slot.fd,
-                client_ctx.watched_fd,
-                if (client_ctx.pod.client) |cl| cl.fd else null,
-            });
-            // Poll error (fd closed). Clear tracked fd so a replacement
-            // client can be armed. If the client was already replaced by
-            // acceptVtClient, arm the watcher for the new fd now.
-            if (client_ctx.watched_fd) |w| {
-                if (w == slot.fd) client_ctx.watched_fd = null;
-            }
-            if (client_ctx.pod.client) |cur| {
-                if (cur.fd != slot.fd) {
-                    debugLog("clientCallback: client replaced, re-arming for fd={d}", .{cur.fd});
-                    armClientWatcher(client_ctx, cur.fd);
-                }
-            }
+            debugLog("clientCallback: ERROR on node.fd={d} gen={d}", .{ node.fd, node.conn_gen });
+            client_ctx.pod.dropClient();
+            client_ctx.current_node = null;
+            client_ctx.deferDestroy(node);
             return .disarm;
         };
 
         const current = client_ctx.pod.client orelse {
-            debugLog("clientCallback: no client, disarming slot.fd={d}", .{slot.fd});
-            if (client_ctx.watched_fd == slot.fd) client_ctx.watched_fd = null;
+            client_ctx.current_node = null;
+            client_ctx.deferDestroy(node);
             return .disarm;
         };
-        if (current.fd != slot.fd) {
-            debugLog("clientCallback: stale fd={d}, current={d}, re-arming", .{ slot.fd, current.fd });
-            if (client_ctx.watched_fd == slot.fd) client_ctx.watched_fd = null;
+        if (current.fd != node.fd) {
+            client_ctx.current_node = null;
+            client_ctx.deferDestroy(node);
             armClientWatcher(client_ctx, current.fd);
             return .disarm;
         }
 
-        const n = posix.read(slot.fd, client_ctx.io_buf) catch |err| switch (err) {
-            // Spurious wakeup with no data — this is not EOF; keep watching.
+        const n = posix.read(node.fd, client_ctx.io_buf) catch |err| switch (err) {
             error.WouldBlock => return .rearm,
             else => {
-                // An abnormal error on the SES link (e.g. ECONNRESET on a
-                // crashed daemon) must not take down the pod — that would
-                // kill the user's shell and defeat SES-restart survival.
-                // Drop the client exactly like EOF and keep buffering into
-                // the ring so a restarted SES can reattach.
-                debugLog("clientCallback: read error on fd={d}, dropping client: {s}", .{ slot.fd, @errorName(err) });
-                if (client_ctx.pod.client) |*conn| conn.close();
-                client_ctx.pod.client = null;
-                client_ctx.watched_fd = null;
+                debugLog("clientCallback: read error on fd={d}, dropping client: {s}", .{ node.fd, @errorName(err) });
+                client_ctx.pod.dropClient();
+                client_ctx.current_node = null;
+                client_ctx.deferDestroy(node);
                 return .disarm;
             },
         };
 
         if (n == 0) {
-            debugLog("clientCallback: EOF on fd={d}, closing client", .{slot.fd});
-            if (client_ctx.pod.client) |*conn| conn.close();
-            client_ctx.pod.client = null;
-            client_ctx.watched_fd = null;
+            debugLog("clientCallback: EOF on fd={d}, closing client", .{node.fd});
+            client_ctx.pod.dropClient();
+            client_ctx.current_node = null;
+            client_ctx.deferDestroy(node);
             return .disarm;
         }
 
-        debugLog("clientCallback: read {d} bytes from fd={d}", .{ n, slot.fd });
+        debugLog("clientCallback: read {d} bytes from fd={d}", .{ n, node.fd });
         client_ctx.pod.reader.feed(client_ctx.io_buf[0..n], @ptrCast(client_ctx.pod), podFrameCallback);
 
-        // A header declaring a length past MAX_FRAME_LEN cannot be skipped past
-        // -- the reader would sit in `skipping` for up to 4 GiB while the pane
-        // stayed deaf to input and output kept flowing, which looks exactly
-        // like a hung shell and never recovers. Drop the connection; SES
-        // re-dials and the backlog replays.
         if (client_ctx.pod.reader.hasProtocolError()) {
-            debugLog("clientCallback: protocol error on fd={d}, dropping client", .{slot.fd});
+            debugLog("clientCallback: protocol error on fd={d}, dropping client", .{node.fd});
             client_ctx.pod.reader.reset();
-            if (client_ctx.pod.client) |*conn| conn.close();
-            client_ctx.pod.client = null;
-            client_ctx.watched_fd = null;
+            client_ctx.pod.dropClient();
+            client_ctx.current_node = null;
+            client_ctx.deferDestroy(node);
             return .disarm;
         }
         return .rearm;
@@ -1267,6 +1253,112 @@ const Pod = struct {
         ctx.timer.run(ctx.loop, ctx.completion, 1, PtyDrainContext, ctx, ptyDrainCallback);
     }
 
+    fn dropClient(self: *Pod) void {
+        if (self.client) |*conn| conn.close();
+        self.client = null;
+        self.client_wbuf.clearRetainingCapacity();
+        self.client_woff = 0;
+        self.client_stall_since_ms = 0;
+    }
+
+    fn enqueueClientFrame(self: *Pod, frame_type: pod_protocol.FrameType, payload: []const u8) bool {
+        if (self.client == null) return false;
+        if (payload.len > pod_protocol.MAX_FRAME_LEN or payload.len > std.math.maxInt(u32)) return false;
+
+        if (self.client_woff >= self.client_wbuf.items.len) {
+            self.client_wbuf.clearRetainingCapacity();
+            self.client_woff = 0;
+        } else if (self.client_woff >= 64 * 1024) {
+            const rem = self.client_wbuf.items.len - self.client_woff;
+            std.mem.copyForwards(u8, self.client_wbuf.items[0..rem], self.client_wbuf.items[self.client_woff..]);
+            self.client_wbuf.items.len = rem;
+            self.client_woff = 0;
+        }
+
+        const pending = self.client_wbuf.items.len - self.client_woff;
+        const needed = 5 + payload.len;
+        if (pending + needed > CLIENT_WRITE_BUF_MAX) {
+            debugLog("enqueueClientFrame: client write buffer overflow ({d}+{d}), dropping client", .{ pending, needed });
+            self.dropClient();
+            return false;
+        }
+
+        var hdr: [5]u8 = undefined;
+        hdr[0] = @intFromEnum(frame_type);
+        std.mem.writeInt(u32, hdr[1..5], @intCast(payload.len), .big);
+        self.client_wbuf.ensureUnusedCapacity(self.allocator, needed) catch {
+            self.dropClient();
+            return false;
+        };
+        self.client_wbuf.appendSliceAssumeCapacity(&hdr);
+        if (payload.len > 0) self.client_wbuf.appendSliceAssumeCapacity(payload);
+        return true;
+    }
+
+    fn flushClientWriteBuf(self: *Pod) void {
+        while (self.client_woff < self.client_wbuf.items.len) {
+            const client = self.client orelse {
+                self.client_wbuf.clearRetainingCapacity();
+                self.client_woff = 0;
+                self.client_stall_since_ms = 0;
+                return;
+            };
+            const n = compat.writeFd(client.fd, self.client_wbuf.items[self.client_woff..]) catch |err| switch (err) {
+                error.WouldBlock => {
+                    const now = compat.milliTimestamp();
+                    if (self.client_stall_since_ms == 0) {
+                        self.client_stall_since_ms = now;
+                    } else if (now - self.client_stall_since_ms >= CLIENT_STALL_TIMEOUT_MS) {
+                        debugLog("flushClientWriteBuf: client stalled {d}ms, dropping fd={d}", .{ now - self.client_stall_since_ms, client.fd });
+                        self.dropClient();
+                        return;
+                    }
+                    self.armClientDrainTimer();
+                    return;
+                },
+                else => {
+                    debugLog("flushClientWriteBuf: write error on fd={d}: {s}", .{ client.fd, @errorName(err) });
+                    self.dropClient();
+                    return;
+                },
+            };
+            if (n == 0) {
+                self.dropClient();
+                return;
+            }
+            self.client_woff += n;
+            self.client_stall_since_ms = 0;
+        }
+        self.client_wbuf.clearRetainingCapacity();
+        self.client_woff = 0;
+        self.client_stall_since_ms = 0;
+    }
+
+    fn armClientDrainTimer(self: *Pod) void {
+        const ctx = self.client_drain_ctx orelse return;
+        if (ctx.armed) return;
+        ctx.armed = true;
+        ctx.timer.run(ctx.loop, ctx.completion, 5, ClientDrainContext, ctx, clientDrainCallback);
+    }
+
+    fn clientDrainCallback(
+        ctx: ?*ClientDrainContext,
+        _: *xev.Loop,
+        _: *xev.Completion,
+        result: xev.Timer.RunError!void,
+    ) xev.CallbackAction {
+        const drain_ctx = ctx orelse return .disarm;
+        drain_ctx.armed = false;
+        _ = result catch {
+            if (drain_ctx.pod.client != null and drain_ctx.pod.client_woff < drain_ctx.pod.client_wbuf.items.len) {
+                drain_ctx.pod.armClientDrainTimer();
+            }
+            return .disarm;
+        };
+        drain_ctx.pod.flushClientWriteBuf();
+        return .disarm;
+    }
+
     fn ptyDrainCallback(
         ctx: ?*PtyDrainContext,
         _: *xev.Loop,
@@ -1306,18 +1398,16 @@ const Pod = struct {
             return .disarm;
         };
 
-        // Peers whose handshake did not complete inline (PLAN.md C-4).
         {
-            const client_before = if (timer_ctx.pod.client) |cl| cl.fd else null;
+            const gen_before = timer_ctx.pod.client_gen;
             timer_ctx.pod.processPendingHandshakes();
             timer_ctx.pod.processPendingRequests();
-            const client_after = if (timer_ctx.pod.client) |cl| cl.fd else null;
-            // A deferred handshake can install a VT client from here, which
-            // needs the same watcher settling the inline accept path does.
-            if (client_before != client_after) {
+            if (gen_before != timer_ctx.pod.client_gen) {
                 settleAfterAccept(timer_ctx.accept_ctx);
             }
         }
+
+        timer_ctx.pod.flushClientWriteBuf();
 
         _ = timer_ctx.pod.vt.compressIncremental();
         timer_ctx.pod.pollPasswordMode();
@@ -1909,8 +1999,15 @@ const Pod = struct {
         return false;
     }
 
+    fn abortsPodOsc(b: u8) bool {
+        return switch (b) {
+            0x18, 0x1a, 0x0a, 0x0d => true,
+            else => false,
+        };
+    }
+
     fn feedPodVt(self: *Pod, data: []const u8) void {
-        if (self.osc_state == .idle and std.mem.indexOfAny(u8, data, "\x1b\x9d") == null) {
+        if (self.osc_state == .idle and std.mem.indexOfScalar(u8, data, 0x1b) == null) {
             self.vt.feed(data) catch {};
             return;
         }
@@ -1924,11 +2021,6 @@ const Pod = struct {
                     if (b == 0x1b) {
                         if (i > plain_start) self.vt.feed(data[plain_start..i]) catch {};
                         self.osc_state = .saw_esc;
-                        plain_start = i + 1;
-                    } else if (b == 0x9d) {
-                        if (i > plain_start) self.vt.feed(data[plain_start..i]) catch {};
-                        self.osc_len = 0;
-                        self.osc_state = .in_osc;
                         plain_start = i + 1;
                     }
                 },
@@ -1949,7 +2041,13 @@ const Pod = struct {
                     }
                 },
                 .in_osc => {
-                    if (b == 0x07 or b == 0x9c) {
+                    if (abortsPodOsc(b)) {
+                        self.osc_len = 0;
+                        self.osc_state = .idle;
+                        const cur = [_]u8{b};
+                        self.vt.feed(&cur) catch {};
+                        plain_start = i + 1;
+                    } else if (b == 0x07) {
                         const seq = self.osc_buf[0..self.osc_len];
                         if (!self.applyPodOsc(seq)) {
                             self.vt.feed("\x1b]") catch {};
@@ -1987,6 +2085,12 @@ const Pod = struct {
                         }
                         self.osc_len = 0;
                         self.osc_state = .idle;
+                        plain_start = i + 1;
+                    } else if (abortsPodOsc(b)) {
+                        self.osc_len = 0;
+                        self.osc_state = .idle;
+                        const cur = [_]u8{b};
+                        self.vt.feed(&cur) catch {};
                         plain_start = i + 1;
                     } else {
                         self.vt.feed("\x1b]") catch {};
@@ -2035,12 +2139,10 @@ const Pod = struct {
             }
             self.broadcastPodVtEvents();
         }
-        if (self.client) |*client| {
-            pod_protocol.writeFrameBounded(client, .output, data, CLIENT_WRITE_TIMEOUT_MS) catch {
-                debugLog("processPtyOutput: writeFrame FAILED, closing client fd={d}", .{client.fd});
-                client.close();
-                self.client = null;
-            };
+        if (self.client != null) {
+            if (self.enqueueClientFrame(.output, data)) {
+                self.flushClientWriteBuf();
+            }
         } else if (self.observers.items.len == 0) {
             debugLog("processPtyOutput: no client, data goes to pod VT only ({d} bytes)", .{data.len});
         }
@@ -2123,10 +2225,9 @@ const Pod = struct {
         if (real.len > 0) self.queuePtyWrite(real);
     }
 
-    /// Accept a VT client — streams a lossless binary snapshot, then live output.
     fn acceptVtClient(self: *Pod, conn: core.IpcConnection) void {
         debugLog("acceptVtClient: fd={d} replacing={}", .{ conn.fd, self.client != null });
-        if (self.client) |*old| old.close();
+        self.dropClient();
 
         setNonBlocking(conn.fd);
         self.client = conn;
@@ -2134,9 +2235,7 @@ const Pod = struct {
 
         wire.writeControlTimeout(conn.fd, .ok, &.{}, CLIENT_WRITE_TIMEOUT_MS) catch {
             debugLog("acceptVtClient: failed to send ack, closing fd={d}", .{conn.fd});
-            var tmp = conn;
-            tmp.close();
-            self.client = null;
+            self.dropClient();
             return;
         };
         self.vt_client_ever_attached = true;
@@ -2149,12 +2248,7 @@ const Pod = struct {
                 var off: usize = 0;
                 while (off < snap.len) {
                     const chunk = @min(SNAPSHOT_CHUNK_BYTES, snap.len - off);
-                    pod_protocol.writeFrameBounded(&self.client.?, .snapshot, snap[off .. off + chunk], CLIENT_WRITE_TIMEOUT_MS) catch |err| {
-                        debugLog("acceptVtClient: snapshot write failed at offset={d}: {s}", .{ off, @errorName(err) });
-                        if (self.client) |*current| current.close();
-                        self.client = null;
-                        return;
-                    };
+                    if (!self.enqueueClientFrame(.snapshot, snap[off .. off + chunk])) return;
                     off += chunk;
                 }
             } else |err| {
@@ -2164,22 +2258,14 @@ const Pod = struct {
                     var off: usize = 0;
                     while (off < vt_bytes.len) {
                         const chunk = @min(@as(usize, 16 * 1024), vt_bytes.len - off);
-                        pod_protocol.writeFrameBounded(&self.client.?, .output, vt_bytes[off .. off + chunk], CLIENT_WRITE_TIMEOUT_MS) catch {
-                            if (self.client) |*current| current.close();
-                            self.client = null;
-                            return;
-                        };
+                        if (!self.enqueueClientFrame(.output, vt_bytes[off .. off + chunk])) return;
                         off += chunk;
                     }
                 } else |_| {}
             }
         }
-        pod_protocol.writeFrameBounded(&self.client.?, .backlog_end, &[_]u8{}, CLIENT_WRITE_TIMEOUT_MS) catch |err| {
-            debugLog("acceptVtClient: backlog_end write failed: {s}", .{@errorName(err)});
-            if (self.client) |*current| current.close();
-            self.client = null;
-            return;
-        };
+        if (!self.enqueueClientFrame(.backlog_end, &[_]u8{})) return;
+        self.flushClientWriteBuf();
 
         self.uplink.forceRefresh();
         self.uplink.tick(self.pty.child_pid, true);
@@ -2376,4 +2462,31 @@ test "password mode clears pod VT state on enter" {
     const text = try vt.formatSelection(std.testing.allocator, null, .plain, true);
     defer std.testing.allocator.free(text);
     try std.testing.expectEqual(@as(usize, 0), text.len);
+}
+
+test "feedPodVt ignores UTF-8 0x9d bytes and aborts unterminated OSC on newline" {
+    const alloc = std.testing.allocator;
+    const vt = try alloc.create(core.VT);
+    defer alloc.destroy(vt);
+    try vt.initWithOptions(alloc, 40, 8, .{
+        .max_scrollback_bytes = POD_SCROLLBACK_BYTES,
+        .continuation_max_bytes = core.vt.SNAPSHOT_MAX_CONTINUATION_BYTES,
+        .enable_kitty_responses = false,
+    });
+    defer vt.deinit();
+
+    var pod: Pod = undefined;
+    pod.allocator = alloc;
+    pod.vt = vt;
+    pod.osc_state = .idle;
+    pod.osc_len = 0;
+
+    // U+276F '❯' encodes as E2 9D AF; 0x9d must not open an OSC capture.
+    pod.feedPodVt("prompt \xe2\x9d\xaf ok\r\n");
+    pod.feedPodVt("\x1b]999;unterminated\r\nrecovered");
+
+    const text = try vt.formatSelection(alloc, null, .plain, true);
+    defer alloc.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "ok") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "recovered") != null);
 }

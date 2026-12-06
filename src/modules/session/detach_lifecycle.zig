@@ -236,7 +236,7 @@ pub fn detachSessionDirect(self: anytype, client: *store_mod.Client, session_id:
                     core.logging.logError("ses", "failed to queue detached POD VT fd removal", err);
                 };
                 self.store.noteClosedFd(vt_fd);
-                compat.closeFd(vt_fd);
+                compat.closeSocketFd(vt_fd);
                 pane.pod_vt_fd = null;
             }
         }
@@ -337,7 +337,7 @@ pub fn detachSession(self: anytype, client_id: usize, session_id: [16]u8) bool {
                         core.logging.logError("ses", "failed to queue atomic detach POD VT fd removal", err);
                     };
                     self.store.noteClosedFd(vt_fd);
-                    compat.closeFd(vt_fd);
+                    compat.closeSocketFd(vt_fd);
                     pane.pod_vt_fd = null;
                 }
             }
@@ -413,7 +413,7 @@ pub fn cancelPendingReattach(self: anytype, session_id: [16]u8, client_id: usize
                 core.logging.logError("ses", "failed to queue canceled reattach POD VT fd removal", err);
             };
             self.store.noteClosedFd(vt_fd);
-            compat.closeFd(vt_fd);
+            compat.closeSocketFd(vt_fd);
             pane.pod_vt_fd = null;
         }
     }

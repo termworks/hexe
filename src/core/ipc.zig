@@ -295,7 +295,7 @@ pub const Client = struct {
     }
 
     pub fn close(self: *Client) void {
-        compat.closeFd(self.fd);
+        compat.closeSocketFd(self.fd);
     }
 
     pub fn toConnection(self: Client) Connection {
@@ -308,7 +308,7 @@ pub const Connection = struct {
     fd: posix.fd_t,
 
     pub fn close(self: *Connection) void {
-        compat.closeFd(self.fd);
+        compat.closeSocketFd(self.fd);
     }
 
     pub fn getFd(self: Connection) posix.fd_t {
