@@ -795,22 +795,39 @@ fn pointOccludedByFloats(state: *State, x: u16, y: u16) bool {
 }
 
 fn syncSecondaryCursors(state: *State, renderer: *Renderer, primary_pane: ?*Pane) void {
-    if (!renderer.vx.caps.multi_cursor) return;
-    renderer.vx.resetAllTerminalSecondaryCursors(state.allocator) catch return;
+    if (renderer.vx.caps.multi_cursor) {
+        renderer.vx.resetAllTerminalSecondaryCursors(state.allocator) catch {};
+    }
     const active_tab = state.activeTabIndex();
     if (state.popups.getActivePopup() != null or
         (active_tab < state.view.tab_views.items.len and state.view.tab_views.items[active_tab].popups.getActivePopup() != null)) return;
 
+    const passive_fg: @TypeOf(renderer.vx.screen.buf[0].style.fg) = .{ .index = state.config.splits.color.passive };
     var it = state.currentLayout().splitIterator();
     while (it.next()) |pane_ptr| {
         const pane = pane_ptr.*;
         if (primary_pane != null and pane == primary_pane.?) continue;
+        if (state.zoomed_pane_uuid) |zu| {
+            if (!std.mem.eql(u8, &pane.uuid, &zu)) continue;
+        }
+        if (pane.isScrolled()) continue;
         if (!pane.isCursorVisible()) continue;
         const pos = pane.getCursorPos();
         const cx = stretchedCursorX(pane, pos.x, pos.y);
         const cy = pos.y;
         if (cx >= state.term_width or cy >= state.term_height) continue;
         if (pointOccludedByFloats(state, cx, cy)) continue;
-        renderer.vx.addTerminalSecondaryCursor(state.allocator, cy, cx) catch break;
+        const cell = renderer.getVaxisCell(cx, cy) orelse continue;
+        var c = cell;
+        const is_blank = c.char.grapheme.len == 0 or std.mem.eql(u8, c.char.grapheme, " ");
+        if (is_blank) {
+            c.char = .{ .grapheme = "▯", .width = 1 };
+            c.style.fg = passive_fg;
+            c.style.reverse = false;
+        } else {
+            c.style.reverse = !c.style.reverse;
+            c.style.dim = true;
+        }
+        renderer.setVaxisCell(cx, cy, c);
     }
 }
