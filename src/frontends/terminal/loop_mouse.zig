@@ -954,6 +954,7 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
     if (!ev.is_release and !is_motion and !is_wheel and state.config.tabs.status.enabled and ev.y == state.statusBarRow() and ev.x >= state.statusBarX() and ev.x < state.statusBarX() +| state.statusBarWidth()) {
         if (is_left_btn) {
             if (statusbar.hitTestTab(state, state.allocator, &state.config, state.term_width, state.term_height, state.view.tab_views, state.activeTabIndex(), state.runtime.sessionName(), ev.x, ev.y)) |ti| {
+                state.overlay_engine.noteBarClick(state, ev.x, ev.y, core.compat.milliTimestamp());
                 if (ti != state.activeTabIndex()) {
                     @import("tab_switch.zig").switchToTab(state, ti);
                 } else {
@@ -976,6 +977,7 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
             ev.y,
             @intCast(ev.btn & 3),
         )) |cmd| {
+            state.overlay_engine.noteBarClick(state, ev.x, ev.y, core.compat.milliTimestamp());
             runStatusbarAction(state, cmd);
             return true;
         }
