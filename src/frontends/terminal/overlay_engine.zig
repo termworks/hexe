@@ -1127,9 +1127,11 @@ pub fn composite(state: *State, renderer: *Renderer) void {
             const pane = findVisiblePane(state, layer.pane_uuid, active_tab) orelse continue;
             const is_float = isFloatPane(state, pane);
 
-            if (layer.border) |border_rgb| {
-                if (layer.border_alpha > 0) {
-                    tintPaneBorder(state, renderer, pane, is_float, active_tab, border_rgb, layer, default_fg, default_bg);
+            if (!is_float) {
+                if (layer.border) |border_rgb| {
+                    if (layer.border_alpha > 0) {
+                        tintPaneBorder(state, renderer, pane, is_float, active_tab, border_rgb, layer, default_fg, default_bg);
+                    }
                 }
             }
             if (pane.vt.inAltScreen()) continue;
@@ -1219,6 +1221,7 @@ fn isInOuterMargin(state: *const State, x: u16, y: u16) bool {
 
 fn tintBorderCell(
     renderer: *Renderer,
+    hc: *const host_colors_mod.HostColors,
     x: u16,
     y: u16,
     glyph: []const u8,
@@ -1230,20 +1233,14 @@ fn tintBorderCell(
 ) void {
     var cell = renderer.getVaxisCell(x, y) orelse return;
     if (isBoxDrawing(cell.char.grapheme)) {
-        const base_fg: core.palette.RGB = switch (cell.style.fg) {
-            .rgb => |v| .{ .r = v[0], .g = v[1], .b = v[2] },
-            else => default_fg,
-        };
+        const base_fg = resolveCellColor(cell.style.fg, hc, default_fg);
         const out = if (alpha >= 100) rgb else core.blend.mixRgb(rgb, base_fg, alpha);
         cell.style.fg = .{ .rgb = .{ out.r, out.g, out.b } };
         renderer.setVaxisCell(x, y, cell);
         return;
     }
     if (!allow_gutter_draw) return;
-    const base_bg: core.palette.RGB = switch (cell.style.bg) {
-        .rgb => |v| .{ .r = v[0], .g = v[1], .b = v[2] },
-        else => default_bg,
-    };
+    const base_bg = resolveCellColor(cell.style.bg, hc, default_bg);
     const out = if (alpha >= 100) rgb else core.blend.mixRgb(rgb, base_bg, alpha);
     cell.char = .{ .grapheme = glyph, .width = 1 };
     cell.style.fg = .{ .rgb = .{ out.r, out.g, out.b } };
@@ -1343,7 +1340,7 @@ fn tintPaneBorder(
                     if (a > 0) {
                         const g: []const u8 = if (x == x0) "╭" else if (x == x1) "╮" else "─";
                         const allow = !is_float and isInOuterMargin(state, ux, uy);
-                        tintBorderCell(renderer, ux, uy, g, rgb, a, default_fg, default_bg, allow);
+                        tintBorderCell(renderer, &state.host_colors, ux, uy, g, rgb, a, default_fg, default_bg, allow);
                     }
                 }
             }
@@ -1356,7 +1353,7 @@ fn tintPaneBorder(
                     if (a > 0) {
                         const g: []const u8 = if (x == x0) "╰" else if (x == x1) "╯" else "─";
                         const allow = !is_float and isInOuterMargin(state, ux, uy);
-                        tintBorderCell(renderer, ux, uy, g, rgb, a, default_fg, default_bg, allow);
+                        tintBorderCell(renderer, &state.host_colors, ux, uy, g, rgb, a, default_fg, default_bg, allow);
                     }
                 }
             }
@@ -1377,7 +1374,7 @@ fn tintPaneBorder(
                     const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 4, pp, 0, ay);
                     if (a > 0) {
                         const allow = !is_float and isInOuterMargin(state, ux, uy);
-                        tintBorderCell(renderer, ux, uy, "│", rgb, a, default_fg, default_bg, allow);
+                        tintBorderCell(renderer, &state.host_colors, ux, uy, "│", rgb, a, default_fg, default_bg, allow);
                     }
                 }
             }
@@ -1389,7 +1386,7 @@ fn tintPaneBorder(
                     const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 8, pp, 1000, ay);
                     if (a > 0) {
                         const allow = !is_float and isInOuterMargin(state, ux, uy);
-                        tintBorderCell(renderer, ux, uy, "│", rgb, a, default_fg, default_bg, allow);
+                        tintBorderCell(renderer, &state.host_colors, ux, uy, "│", rgb, a, default_fg, default_bg, allow);
                     }
                 }
             }
