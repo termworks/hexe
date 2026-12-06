@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.12] - 2026-12-06
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Fall through declined keybind actions
+
 ## [0.8.11] - 2026-12-06
 
 ### <!-- 0 -->⛰️  Features
