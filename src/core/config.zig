@@ -950,6 +950,9 @@ pub const Config = struct {
     /// Decoration slots around every pane (docs/decor.md).
     decor: DecorConfig = .{},
 
+    /// Outer cell margin around the main session (default 0 on all sides).
+    margin: MarginConfig = .{},
+
     // Selection color (palette index, default 240)
     selection_color: u8 = 240,
 
@@ -968,6 +971,18 @@ pub const Config = struct {
     // Internal
     _allocator: ?std.mem.Allocator = null,
     _lua_runtime: ?*LuaRuntime = null,
+
+    /// Outer cell gutter around the main session (tiled layout + status bar).
+    pub const MarginConfig = struct {
+        top: u16 = 0,
+        bottom: u16 = 0,
+        left: u16 = 0,
+        right: u16 = 0,
+
+        pub fn isZero(self: MarginConfig) bool {
+            return self.top == 0 and self.bottom == 0 and self.left == 0 and self.right == 0;
+        }
+    };
 
     pub fn load(allocator: std.mem.Allocator) Config {
         var config = Config{};

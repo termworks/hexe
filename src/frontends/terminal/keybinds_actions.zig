@@ -465,6 +465,8 @@ pub fn performConfigReload(state: *State) void {
         }
     }
     state.applyDecorInsets();
+    state.recomputeLayoutBounds();
+    @import("host.zig").syncHostMarginStdout(state);
     old.deinit();
 
     if (state.active_layout_floats.len > 0) state.allocator.free(state.active_layout_floats);

@@ -28,9 +28,10 @@ const Pane = @import("pane.zig").Pane;
 /// Draw the scrollback-search prompt on the bottom terminal row:
 /// `/<query>` while typing, `/<query>  [i/N]` (or `[no matches]`) after running.
 fn renderSearchPrompt(state: *State, renderer: *Renderer) void {
-    const w = state.term_width;
+    const start_x = state.statusBarX();
+    const w = state.statusBarWidth();
     if (w == 0 or state.term_height == 0) return;
-    const row: u16 = state.term_height - 1;
+    const row: u16 = state.statusBarRow();
     const sm = &state.search_mode;
 
     var buf: [576]u8 = undefined;
@@ -43,25 +44,22 @@ fn renderSearchPrompt(state: *State, renderer: *Renderer) void {
     };
 
     const bar_style: vaxis.Style = .{ .bg = .{ .index = 4 }, .fg = .{ .index = 15 } };
-    // Fill the row, then overlay the prompt text one codepoint per cell so
-    // multibyte queries render as their glyph rather than mojibake.
     var x: u16 = 0;
     while (x < w) : (x += 1) {
-        renderer.setVaxisCell(x, row, .{ .char = .{ .grapheme = " ", .width = 1 }, .style = bar_style });
+        renderer.setVaxisCell(start_x + x, row, .{ .char = .{ .grapheme = " ", .width = 1 }, .style = bar_style });
     }
     x = 0;
     if (std.unicode.Utf8View.init(text)) |view| {
         var it = view.iterator();
         while (it.nextCodepointSlice()) |cp_bytes| {
             if (x >= w) break;
-            renderer.setVaxisCell(x, row, .{ .char = .{ .grapheme = cp_bytes, .width = 1 }, .style = bar_style });
+            renderer.setVaxisCell(start_x + x, row, .{ .char = .{ .grapheme = cp_bytes, .width = 1 }, .style = bar_style });
             x += 1;
         }
     } else |_| {
-        // Invalid UTF-8 (shouldn't happen for typed input) — draw raw bytes.
         for (text) |b| {
             if (x >= w) break;
-            renderer.setVaxisCell(x, row, .{ .char = .{ .grapheme = &[_]u8{b}, .width = 1 }, .style = bar_style });
+            renderer.setVaxisCell(start_x + x, row, .{ .char = .{ .grapheme = &[_]u8{b}, .width = 1 }, .style = bar_style });
             x += 1;
         }
     }
@@ -447,8 +445,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
     // Draw split borders when there are multiple splits (never while zoomed —
     // only the zoomed pane is visible).
     if (state.zoomed_pane_uuid == null and state.currentLayout().splitCount() > 1) {
-        const content_height = state.term_height - state.status_height;
-        borders.drawSplitBorders(renderer, state.currentLayout(), &state.config.splits, state.term_width, content_height);
+        borders.drawSplitBorders(renderer, state.currentLayout(), &state.config.splits, state.layout_x + state.layout_width, state.layout_y + state.layout_height);
     }
 
     // Copy-mode cursor: reverse-video the cell under the keyboard cursor.
@@ -641,8 +638,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         }
     }
     if (current_tab.notifications.hasActive()) {
-        // TAB notifications render in center area (distinct from MUX at top).
-        notification.renderInBounds(&current_tab.notifications, renderer, 0, 0, state.term_width, state.layout_height, true);
+        notification.renderInBounds(&current_tab.notifications, renderer, state.layout_x, state.layout_y, state.layout_width, state.layout_height, true);
     }
 
     // Draw TAB-level blocking popup (below MUX popup).

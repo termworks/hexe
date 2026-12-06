@@ -331,11 +331,13 @@ fn isSplitJunction(state: *State, x: u16, y: u16) bool {
     var h_count: usize = 0;
 
     const layout = state.currentLayout();
+    const max_x = layout.x + layout.width;
+    const max_y = layout.y + layout.height;
     var pit = layout.splitIterator();
     while (pit.next()) |pane| {
         const right_edge = pane.*.x + pane.*.width;
         const bottom_edge = pane.*.y + pane.*.height;
-        if (v_count < v_lines.len) {
+        if (right_edge < max_x and v_count < v_lines.len) {
             var seen = false;
             for (v_lines[0..v_count]) |vx| {
                 if (vx == right_edge) {
@@ -348,7 +350,7 @@ fn isSplitJunction(state: *State, x: u16, y: u16) bool {
                 v_count += 1;
             }
         }
-        if (h_count < h_lines.len) {
+        if (bottom_edge < max_y and h_count < h_lines.len) {
             var seen2 = false;
             for (h_lines[0..h_count]) |hy| {
                 if (hy == bottom_edge) {
@@ -467,8 +469,8 @@ fn updateFloatMove(state: *State, pane: *Pane, mx: u16, my: u16, drag: *const St
     const max_x: u16 = frame.max_x;
     const max_y: u16 = frame.max_y;
 
-    var outer_x: i32 = @intCast(drag.orig_x);
-    var outer_y: i32 = @intCast(drag.orig_y);
+    var outer_x: i32 = @as(i32, @intCast(drag.orig_x)) - @as(i32, @intCast(state.layout_x));
+    var outer_y: i32 = @as(i32, @intCast(drag.orig_y)) - @as(i32, @intCast(state.layout_y));
     outer_x += dx;
     outer_y += dy;
     if (outer_x < 0) outer_x = 0;
@@ -505,8 +507,8 @@ fn updateFloatResize(state: *State, pane: *Pane, mx: u16, my: u16, drag: *const 
     const dx: i32 = @as(i32, @intCast(mx)) - @as(i32, @intCast(drag.start_x));
     const dy: i32 = @as(i32, @intCast(my)) - @as(i32, @intCast(drag.start_y));
 
-    var x0: i32 = @intCast(drag.orig_x);
-    var y0: i32 = @intCast(drag.orig_y);
+    var x0: i32 = @as(i32, @intCast(drag.orig_x)) - @as(i32, @intCast(state.layout_x));
+    var y0: i32 = @as(i32, @intCast(drag.orig_y)) - @as(i32, @intCast(state.layout_y));
     var w0: i32 = @intCast(drag.orig_w);
     var h0: i32 = @intCast(drag.orig_h);
 
@@ -724,7 +726,7 @@ fn desiredMouseShape(state: *State, ev: MouseEvent, override_active: bool) vaxis
         };
     }
 
-    if (state.config.tabs.status.enabled and ev.y == state.term_height - 1) {
+    if (state.config.tabs.status.enabled and ev.y == state.statusBarRow() and ev.x >= state.statusBarX() and ev.x < state.statusBarX() +| state.statusBarWidth()) {
         return .pointer;
     }
 
@@ -949,7 +951,7 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
 
     // Status bar tab switching and actions should only fire on actual button
     // presses, not hover/motion or wheel events.
-    if (!ev.is_release and !is_motion and !is_wheel and state.config.tabs.status.enabled and ev.y == state.term_height - 1) {
+    if (!ev.is_release and !is_motion and !is_wheel and state.config.tabs.status.enabled and ev.y == state.statusBarRow() and ev.x >= state.statusBarX() and ev.x < state.statusBarX() +| state.statusBarWidth()) {
         if (is_left_btn) {
             if (statusbar.hitTestTab(state, state.allocator, &state.config, state.term_width, state.term_height, state.view.tab_views, state.activeTabIndex(), state.runtime.sessionName(), ev.x, ev.y)) |ti| {
                 if (ti != state.activeTabIndex()) {

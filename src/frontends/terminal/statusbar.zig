@@ -230,11 +230,15 @@ pub fn draw(
     session_name: []const u8,
 ) void {
     _ = allocator;
+    _ = term_width;
     if (term_height == 0) return;
     const cfg = &config.tabs.status;
-    const y = term_height - 1;
+    const bar_x = state.statusBarX();
+    const bar_w = state.statusBarWidth();
+    const y = state.statusBarRow();
+    if (bar_w == 0) return;
 
-    for (0..term_width) |xi| {
+    for (bar_x..bar_x + bar_w) |xi| {
         renderer.setVaxisCell(@intCast(xi), y, .{
             .char = .{ .grapheme = " ", .width = 1 },
             .style = .{},
@@ -244,23 +248,20 @@ pub fn draw(
     var tab_names: [16][]const u8 = undefined;
     var tab_name_bufs: [16][96]u8 = undefined;
     const ctx = buildContext(state, tabs, active_tab, session_name, &tab_names, &tab_name_bufs);
-    emitStatusbarRedrawEventIfDue(state, &ctx, term_width, term_height, active_tab);
+    emitStatusbarRedrawEventIfDue(state, &ctx, bar_w, term_height, active_tab);
 
     const registry = regions.active orelse return;
 
     if (cfg.zonesEnabled()) {
-        drawZones(renderer, registry, cfg, ctx, term_width, y);
+        drawZones(renderer, registry, cfg, ctx, bar_x, bar_w, y);
         return;
     }
 
-    drawn_slots = .{ .{ .x = 0, .width = term_width, .drawn = true }, .{}, .{} };
-    const snap = registry.snapshot(specFor(cfg, cfg.view, term_width, 1), ctx);
+    drawn_slots = .{ .{ .x = bar_x, .width = bar_w, .drawn = true }, .{}, .{} };
+    const snap = registry.snapshot(specFor(cfg, cfg.view, bar_w, 1), ctx);
     if (!snap.done) return;
 
-    // Content older than stale_ms means the painter stopped answering. Drawing
-    // it unchanged left a frozen clock looking live; dimming says "this is the
-    // last thing the painter said" without blanking the bar.
-    _ = drawRunsDimmed(renderer, 0, y, snap.runs, term_width, snap.stale);
+    _ = drawRunsDimmed(renderer, bar_x, y, snap.runs, bar_w, snap.stale);
 }
 
 /// Zones pointed at selectors the painter does not implement leave the bar
@@ -305,7 +306,8 @@ fn drawZones(
     registry: *regions.Registry,
     cfg: *const core.config.StatusBarConfig,
     ctx: regions.RequestContext,
-    term_width: u16,
+    bar_x: u16,
+    bar_w: u16,
     y: u16,
 ) void {
     var snaps: [3]regions.Snapshot = @splat(regions.Snapshot{});
@@ -314,9 +316,7 @@ fn drawZones(
     for (0..3) |i| {
         const zone: layout.Zone = @enumFromInt(i);
         const view = zoneView(cfg, zone) orelse continue;
-        snaps[i] = registry.snapshot(zoneSpec(cfg, zone, view, term_width), ctx);
-        // A zone that has not answered yet, or answered `ok:false`, measures
-        // zero and takes no width.
+        snaps[i] = registry.snapshot(zoneSpec(cfg, zone, view, bar_w), ctx);
         if (snaps[i].done) widths[i] = runsWidth(snaps[i].runs);
     }
 
@@ -325,11 +325,12 @@ fn drawZones(
     var shrink: [3]layout.Zone = undefined;
     for (cfg.shrink, 0..) |idx, i| shrink[i] = @enumFromInt(@min(idx, 2));
 
-    const placement = layout.place(term_width, widths, shrink);
+    var placement = layout.place(bar_w, widths, shrink);
+    for (&placement.slots) |*slot| {
+        if (slot.drawn) slot.x +|= bar_x;
+    }
     drawn_slots = placement.slots;
 
-    // Staleness is per zone: one silent painter dims its own zone while the
-    // others stay live.
     for (placement.slots, 0..) |slot, i| {
         if (!slot.drawn) continue;
         _ = drawRunsDimmed(renderer, slot.x, y, snaps[i].runs, slot.width, snaps[i].stale);
@@ -381,10 +382,12 @@ fn currentHits(state: *State, config: *const core.Config, term_width: u16, tabs:
     var tab_name_bufs: [16][96]u8 = undefined;
     const ctx = buildContext(state, tabs, active_tab, session_name, &tab_names, &tab_name_bufs);
 
+    const bar_x = state.statusBarX();
+    const bar_w = state.statusBarWidth();
     var iter: HitIter = .{};
     if (!cfg.zonesEnabled()) {
-        const snap = registry.snapshot(specFor(cfg, cfg.view, term_width, 1), ctx);
-        iter.zones[0] = .{ .hits = snap.hits, .origin = 0, .width = term_width };
+        const snap = registry.snapshot(specFor(cfg, cfg.view, bar_w, 1), ctx);
+        iter.zones[0] = .{ .hits = snap.hits, .origin = bar_x, .width = bar_w };
         return iter;
     }
 
@@ -394,9 +397,10 @@ fn currentHits(state: *State, config: *const core.Config, term_width: u16, tabs:
         if (!slot.drawn) continue;
         const zone: layout.Zone = @enumFromInt(i);
         const view = zoneView(cfg, zone) orelse continue;
-        const snap = registry.snapshot(zoneSpec(cfg, zone, view, term_width), ctx);
+        const snap = registry.snapshot(zoneSpec(cfg, zone, view, bar_w), ctx);
         iter.zones[i] = .{ .hits = snap.hits, .origin = slot.x, .width = slot.width };
     }
+    _ = term_width;
     return iter;
 }
 
@@ -461,11 +465,14 @@ fn hitTestTabByRuns(
     var ctx_tab_bufs: [16][96]u8 = undefined;
     const ctx = buildContext(state, tabs, active_tab, session_name, &ctx_tabs, &ctx_tab_bufs);
 
+    const bar_x = state.statusBarX();
+    const bar_w = state.statusBarWidth();
+    _ = term_width;
     var spans: [16]TabSpan = undefined;
     if (!cfg.zonesEnabled()) {
-        const snap = registry.snapshot(specFor(cfg, cfg.view, term_width, 1), ctx);
+        const snap = registry.snapshot(specFor(cfg, cfg.view, bar_w, 1), ctx);
         if (!snap.done or snap.runs.len == 0) return null;
-        if (!matchTabRunSpans(snap.runs, 0, term_width, tab_names[0..count], spans[0..count])) return null;
+        if (!matchTabRunSpans(snap.runs, bar_x, bar_w, tab_names[0..count], spans[0..count])) return null;
         for (0..count) |k| {
             if (x >= spans[k].x and x < spans[k].x +| spans[k].w) return tab_indices[k];
         }
@@ -479,7 +486,7 @@ fn hitTestTabByRuns(
         if (!slot.drawn or slot.width == 0) continue;
         const zone: layout.Zone = @enumFromInt(zi);
         const view = zoneView(cfg, zone) orelse continue;
-        const snap = registry.snapshot(zoneSpec(cfg, zone, view, term_width), ctx);
+        const snap = registry.snapshot(zoneSpec(cfg, zone, view, bar_w), ctx);
         if (!snap.done or snap.runs.len == 0) continue;
         if (!matchTabRunSpans(snap.runs, slot.x, slot.width, tab_names[0..count], spans[0..count])) continue;
         for (0..count) |k| {
@@ -507,7 +514,9 @@ pub fn hitTestTab(
 ) ?usize {
     _ = allocator;
     if (!config.tabs.status.enabled or term_height == 0) return null;
-    if (y != term_height - 1) return null;
+    const bar_x = state.statusBarX();
+    const bar_w = state.statusBarWidth();
+    if (y != state.statusBarRow() or x < bar_x or x >= bar_x +| bar_w) return null;
 
     var hits = currentHits(state, config, term_width, tabs, active_tab, session_name);
     while (hits.next()) |hit| {
@@ -541,7 +550,9 @@ pub fn hitTestAction(
 ) ?[]const u8 {
     _ = allocator;
     if (!config.tabs.status.enabled or term_height == 0) return null;
-    if (y != term_height - 1) return null;
+    const bar_x = state.statusBarX();
+    const bar_w = state.statusBarWidth();
+    if (y != state.statusBarRow() or x < bar_x or x >= bar_x +| bar_w) return null;
 
     var hits = currentHits(state, config, term_width, tabs, active_tab, session_name);
     while (hits.next()) |hit| {
@@ -558,7 +569,10 @@ pub fn hitTestAction(
 
 /// Resolve and record the hovered region for a pointer position.
 pub fn noteHover(state: *State, config: *const core.Config, term_width: u16, term_height: u16, tabs: anytype, active_tab: usize, session_name: []const u8, x: u16, y: u16) bool {
-    if (term_height == 0 or y != term_height - 1) return setSlot(&hover_buf, &hover_len, "");
+    if (term_height == 0) return setSlot(&hover_buf, &hover_len, "");
+    const bar_x = state.statusBarX();
+    const bar_w = state.statusBarWidth();
+    if (y != state.statusBarRow() or x < bar_x or x >= bar_x +| bar_w) return setSlot(&hover_buf, &hover_len, "");
     var hits = currentHits(state, config, term_width, tabs, active_tab, session_name);
     while (hits.next()) |hit| {
         if (hit.contains(x, 0)) return setSlot(&hover_buf, &hover_len, hit.id);

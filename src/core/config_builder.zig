@@ -68,6 +68,7 @@ pub const MuxConfigBuilder = struct {
 
     // Decoration slots around every pane.
     decor: ?config.DecorConfig = null,
+    margin: ?config.Config.MarginConfig = null,
     mouse_selection_override_mods: ?u8 = null,
 
     // Keybindings
@@ -245,6 +246,7 @@ pub const MuxConfigBuilder = struct {
             result.plugins = try self.plugins.toOwnedSlice(self.allocator);
         }
         if (self.decor) |d| result.decor = d;
+        if (self.margin) |m| result.margin = m;
         if (self.mouse_selection_override_mods) |v| result.mouse.selection_override_mods = v;
 
         // Apply binds (deep copy to prevent use-after-free)

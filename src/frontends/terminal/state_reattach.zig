@@ -403,7 +403,7 @@ fn ensureSplitPaneView(
             return false;
         };
 
-        pane.initWithPod(self.allocator, view_id, 0, 0, self.layout_width, self.layout_height, info.pane_id, vt_fd, pane_uuid) catch |err| {
+        pane.initWithPod(self.allocator, view_id, self.layout_x, self.layout_y, self.layout_width, self.layout_height, info.pane_id, vt_fd, pane_uuid) catch |err| {
             terminal_main.debugLogUuid(&pane_uuid, "ensureSplitPaneView: initWithPod failed: {s}", .{@errorName(err)});
             self.allocator.destroy(pane);
             return false;
@@ -598,7 +598,7 @@ fn restoreFloatPane(
         };
 
         const local_id: u16 = @intCast(100 + self.view.float_views.items.len);
-        pane.initWithPod(self.allocator, local_id, 0, 0, self.layout_width, self.layout_height, info.pane_id, vt_fd, float_state.pane_uuid) catch |err| {
+        pane.initWithPod(self.allocator, local_id, self.layout_x, self.layout_y, self.layout_width, self.layout_height, info.pane_id, vt_fd, float_state.pane_uuid) catch |err| {
             terminal_main.debugLogUuid(&float_state.pane_uuid, "restoreFloatPane: initWithPod failed: {s}", .{@errorName(err)});
             self.allocator.destroy(pane);
             return null;
@@ -809,7 +809,7 @@ fn applySnapshotIncrementally(self: anytype, snapshot: *const SessionSnapshot) b
     }
 
     for (self.view.tab_views.items) |*tab| {
-        tab.layout.resize(self.layout_width, self.layout_height);
+        tab.layout.setBounds(self.layout_x, self.layout_y, self.layout_width, self.layout_height);
     }
     self.resizeFloatingPanes();
     syncRestoredPaneBackendSizes(self, "applySessionSnapshot");
@@ -1157,7 +1157,7 @@ pub fn reattachSessionDetailed(self: anytype, session_id_prefix: []const u8) Rea
 
     // Recalculate all layouts for current terminal size.
     for (self.view.tab_views.items) |*tab| {
-        tab.layout.resize(self.layout_width, self.layout_height);
+        tab.layout.setBounds(self.layout_x, self.layout_y, self.layout_width, self.layout_height);
     }
 
     // Validate and fix parent_tab indices for floating panes
@@ -1381,7 +1381,7 @@ pub fn applySessionSnapshot(self: anytype) bool {
 
     for (self.view.tab_views.items) |*tab| {
         tab.layout.pruneDeadNodes();
-        tab.layout.resize(self.layout_width, self.layout_height);
+        tab.layout.setBounds(self.layout_x, self.layout_y, self.layout_width, self.layout_height);
     }
 
     _ = self.normalizeFloatParentTabs(self.view.tab_views.items.len);
@@ -1484,7 +1484,7 @@ pub fn attachOrphanedPane(self: anytype, uuid_prefix: []const u8) bool {
                 return false;
             };
 
-            pane.initWithPod(self.allocator, 0, 0, 0, self.layout_width, self.layout_height, result.pane_id, vt_fd, result.uuid) catch |err| {
+            pane.initWithPod(self.allocator, 0, self.layout_x, self.layout_y, self.layout_width, self.layout_height, result.pane_id, vt_fd, result.uuid) catch |err| {
                 terminal_main.debugLogUuid(&result.uuid, "attachOrphanedPane initWithPod failed: {s}", .{@errorName(err)});
                 self.runtime.orphanPane(result.uuid) catch |e| {
                     terminal_main.debugLogUuid(&result.uuid, "attachOrphanedPaneAsTab rollback orphanPane failed: {s}", .{@errorName(e)});
