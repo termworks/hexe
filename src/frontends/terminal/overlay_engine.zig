@@ -1140,15 +1140,23 @@ pub fn composite(state: *State, renderer: *Renderer) void {
                 const cy = pane.y + patch.y;
                 if (cx >= state.term_width or cy >= state.term_height) continue;
                 if (!is_float and occludedByFloat(state, cx, cy, active_tab)) continue;
-                compositeCell(renderer, arena, cx, cy, patch, default_fg, default_bg);
+                compositeCell(renderer, arena, cx, cy, patch, &state.host_colors, default_fg, default_bg);
             }
         } else {
             for (layer.cells.items) |*patch| {
                 if (patch.x >= state.term_width or patch.y >= state.term_height) continue;
-                compositeCell(renderer, arena, patch.x, patch.y, patch, default_fg, default_bg);
+                compositeCell(renderer, arena, patch.x, patch.y, patch, &state.host_colors, default_fg, default_bg);
             }
         }
     }
+}
+
+fn resolveCellColor(color: vaxis.Color, hc: *const host_colors_mod.HostColors, fallback: core.palette.RGB) core.palette.RGB {
+    return switch (color) {
+        .rgb => |rgb| .{ .r = rgb[0], .g = rgb[1], .b = rgb[2] },
+        .index => |idx| hc.palette[idx] orelse fallback,
+        else => fallback,
+    };
 }
 
 fn compositeCell(
@@ -1157,22 +1165,17 @@ fn compositeCell(
     cx: u16,
     cy: u16,
     patch: *const CellPatch,
+    hc: *const host_colors_mod.HostColors,
     default_fg: core.palette.RGB,
     default_bg: core.palette.RGB,
 ) void {
     const existing = renderer.getVaxisCell(cx, cy) orelse vaxis.Cell{};
     var c = existing;
 
-    const existing_bg: core.palette.RGB = switch (existing.style.bg) {
-        .rgb => |rgb| .{ .r = rgb[0], .g = rgb[1], .b = rgb[2] },
-        else => default_bg,
-    };
-    const existing_fg: core.palette.RGB = switch (existing.style.fg) {
-        .rgb => |rgb| .{ .r = rgb[0], .g = rgb[1], .b = rgb[2] },
-        else => default_fg,
-    };
+    const existing_bg = resolveCellColor(existing.style.bg, hc, default_bg);
+    const existing_fg = resolveCellColor(existing.style.fg, hc, default_fg);
 
-    if (patch.glyph_len == 0) {
+    if (patch.glyph_len == 0 or isBoxDrawing(existing.char.grapheme)) {
         if (patch.has_fg) {
             const fg_out = if (patch.alpha >= 100) patch.fg else core.blend.mixRgb(patch.fg, existing_fg, patch.alpha);
             c.style.fg = .{ .rgb = .{ fg_out.r, fg_out.g, fg_out.b } };
