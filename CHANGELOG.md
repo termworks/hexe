@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.14] - 2026-12-06
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Never recolor float borders
+
 ## [0.8.13] - 2026-12-06
 
 ### <!-- 1 -->🐛 Bug Fixes
