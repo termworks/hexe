@@ -690,7 +690,8 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         syncOuterCwd(state, stdout, pane);
     }
     applyCursorColor(state, cursor_palette);
-    syncSecondaryCursors(state, renderer, cursor_pane);
+    var sec_buf: [64]render_vx.SecondaryCursor = undefined;
+    const sec_cursors = collectSecondaryCursors(state, renderer, cursor_pane, &sec_buf);
     loop_mouse.syncHoveredMouseShape(state);
 
     // Explicit one-shot cursor restore (position + style + visibility) captured
@@ -726,7 +727,14 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
     }
 
     // End frame: render current vaxis screen.
-    try render_vx.renderFrame(&renderer.vx, stdout, cursor, state.force_full_render);
+    try render_vx.renderFrameWithSecondaryCursors(
+        &renderer.vx,
+        stdout,
+        cursor,
+        state.force_full_render,
+        sec_cursors,
+        state.config.splits.color.passive,
+    );
     state.force_full_render = false;
 
     // The frame arena backs grapheme slices stored INSIDE vx.screen cells,
@@ -794,17 +802,22 @@ fn pointOccludedByFloats(state: *State, x: u16, y: u16) bool {
     return false;
 }
 
-fn syncSecondaryCursors(state: *State, renderer: *Renderer, primary_pane: ?*Pane) void {
-    if (renderer.vx.caps.multi_cursor) {
-        renderer.vx.resetAllTerminalSecondaryCursors(state.allocator) catch {};
-    }
+fn collectSecondaryCursors(
+    state: *State,
+    renderer: *Renderer,
+    primary_pane: ?*Pane,
+    out: []render_vx.SecondaryCursor,
+) []const render_vx.SecondaryCursor {
+    if (!renderer.vx.caps.multi_cursor) return &.{};
+    renderer.vx.resetAllTerminalSecondaryCursors(state.allocator) catch {};
     const active_tab = state.activeTabIndex();
     if (state.popups.getActivePopup() != null or
-        (active_tab < state.view.tab_views.items.len and state.view.tab_views.items[active_tab].popups.getActivePopup() != null)) return;
+        (active_tab < state.view.tab_views.items.len and state.view.tab_views.items[active_tab].popups.getActivePopup() != null)) return &.{};
 
-    const passive_fg: @TypeOf(renderer.vx.screen.buf[0].style.fg) = .{ .index = state.config.splits.color.passive };
+    var count: usize = 0;
     var it = state.currentLayout().splitIterator();
     while (it.next()) |pane_ptr| {
+        if (count >= out.len) break;
         const pane = pane_ptr.*;
         if (primary_pane != null and pane == primary_pane.?) continue;
         if (state.zoomed_pane_uuid) |zu| {
@@ -817,17 +830,8 @@ fn syncSecondaryCursors(state: *State, renderer: *Renderer, primary_pane: ?*Pane
         const cy = pos.y;
         if (cx >= state.term_width or cy >= state.term_height) continue;
         if (pointOccludedByFloats(state, cx, cy)) continue;
-        const cell = renderer.getVaxisCell(cx, cy) orelse continue;
-        var c = cell;
-        const is_blank = c.char.grapheme.len == 0 or std.mem.eql(u8, c.char.grapheme, " ");
-        if (is_blank) {
-            c.char = .{ .grapheme = "▯", .width = 1 };
-            c.style.fg = passive_fg;
-            c.style.reverse = false;
-        } else {
-            c.style.reverse = !c.style.reverse;
-            c.style.dim = true;
-        }
-        renderer.setVaxisCell(cx, cy, c);
+        out[count] = .{ .row = cy, .col = cx };
+        count += 1;
     }
+    return out[0..count];
 }

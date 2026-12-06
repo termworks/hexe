@@ -54,7 +54,23 @@ pub fn resizeVaxisForSize(allocator: std.mem.Allocator, vx: *vaxis.Vaxis, width:
     vx.screen_last = try vaxis.AllocatingScreen.init(allocator, width, height);
 }
 
+pub const SecondaryCursor = struct {
+    row: u16,
+    col: u16,
+};
+
 pub fn renderFrame(vx: *vaxis.Vaxis, stdout: std.Io.File, cursor: CursorInfo, force_full: bool) !void {
+    return renderFrameWithSecondaryCursors(vx, stdout, cursor, force_full, &.{}, 237);
+}
+
+pub fn renderFrameWithSecondaryCursors(
+    vx: *vaxis.Vaxis,
+    stdout: std.Io.File,
+    cursor: CursorInfo,
+    force_full: bool,
+    secondary_cursors: []const SecondaryCursor,
+    secondary_color: u8,
+) !void {
     vx.screen.cursor_vis = cursor.visible;
     if (cursor.visible) {
         vx.screen.cursor = .{ .col = cursor.x, .row = cursor.y };
@@ -68,6 +84,15 @@ pub fn renderFrame(vx: *vaxis.Vaxis, stdout: std.Io.File, cursor: CursorInfo, fo
     var write_buf: [8192]u8 = undefined;
     var writer = stdout.writerStreaming(core.compat.io(), &write_buf);
     try vx.render(&writer.interface);
+    if (vx.caps.multi_cursor) {
+        try writer.interface.writeAll("\x1b[>0;4 q");
+        if (secondary_cursors.len > 0) {
+            try writer.interface.print("\x1b[>40;5:{d} q\x1b[>30;5:250 q", .{secondary_color});
+            for (secondary_cursors) |cur| {
+                try writer.interface.print("\x1b[>1;2:{d}:{d} q", .{ cur.row + 1, cur.col + 1 });
+            }
+        }
+    }
     try writer.interface.flush();
 
     vx.refresh = false;
