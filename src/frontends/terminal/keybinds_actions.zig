@@ -344,11 +344,6 @@ pub fn dispatchAction(state: *State, action: BindAction) bool {
             };
             if (state.getLayoutFloatByKey(fk)) |float_def| {
                 actions.setNamedFloat(state, float_def, want);
-                if (state.activeFloatingIndex()) |fi| {
-                    if (fi < state.view.float_views.items.len) {
-                        state.overlay_engine.noteFloatShow(state, state.view.float_views.items[fi], core.compat.milliTimestamp());
-                    }
-                }
                 state.needs_render = true;
                 return true;
             }

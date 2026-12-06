@@ -125,6 +125,8 @@ pub const OverlayEngine = struct {
     changed: bool = false,
     last_focused_uuid: ?[32]u8 = null,
     last_focused_rect: ?PaneRect = null,
+    last_float_uuid: ?[32]u8 = null,
+    last_float_rect: ?PaneRect = null,
     last_tab: ?usize = null,
     last_tab_count: usize = 0,
     last_palette_gen: u64 = 0,
@@ -297,6 +299,21 @@ pub const OverlayEngine = struct {
         } else |_| {}
     }
 
+    pub fn noteFloatHide(self: *OverlayEngine, state: *State, pane: *Pane, rect: PaneRect, now_ms: i64) void {
+        self.configure(state.config.tabs.status.exec);
+        var buf: [160]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{{\"action\":\"float_hide\",\"fx\":{d},\"fy\":{d},\"fw\":{d},\"fh\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            state.term_width,
+            state.term_height,
+        })) |js| {
+            self.pushPaneEvent(pane, "pane", true, js, now_ms);
+        } else |_| {}
+    }
+
     pub fn noteTabMove(self: *OverlayEngine, state: *State, dir: i8, now_ms: i64) void {
         self.configure(state.config.tabs.status.exec);
         if (self.exec_cmd == null) return;
@@ -444,14 +461,49 @@ pub const OverlayEngine = struct {
             break :blk false;
         };
 
-        // 1. Focus & float family chip transitions (skip focus event on tab/chip switch).
+        const cur_float: ?*Pane = if (state.activeFloatingIndex()) |fi|
+            (if (fi < state.view.float_views.items.len) state.view.float_views.items[fi] else null)
+        else
+            null;
+        const float_toggled = blk: {
+            if (cur_float == null and self.last_float_uuid != null) break :blk true;
+            if (cur_float != null and self.last_float_uuid == null) break :blk true;
+            if (cur_float != null and self.last_float_uuid != null) {
+                break :blk !std.mem.eql(u8, &cur_float.?.uuid, &self.last_float_uuid.?);
+            }
+            break :blk false;
+        };
+
+        if (float_toggled and !tab_changed and !chip_changed) {
+            if (self.last_float_rect) |old_fr| {
+                self.noteFloatHide(state, fp, old_fr, now_ms);
+            }
+            if (cur_float) |cf| {
+                self.noteFloatShow(state, cf, now_ms);
+            }
+        }
+        if (cur_float) |cf| {
+            self.last_float_uuid = cf.uuid;
+            self.last_float_rect = .{
+                .x = state.paneBorderX(cf),
+                .y = state.paneBorderY(cf),
+                .w = state.paneBorderW(cf),
+                .h = state.paneBorderH(cf),
+                .is_float = true,
+            };
+        } else {
+            self.last_float_uuid = null;
+            self.last_float_rect = null;
+        }
+
+        // 1. Focus & float family chip transitions (skip focus event on tab/chip/float toggle).
         const focus_changed = if (self.last_focused_uuid) |prev|
             !std.mem.eql(u8, &prev, &fp.uuid)
         else
             false;
         if (focus_changed) {
             self.last_focused_uuid = fp.uuid;
-            if (!tab_changed and !count_changed and !chip_changed) {
+            if (!tab_changed and !count_changed and !chip_changed and !float_toggled) {
                 if (self.last_focused_rect != null and !self.last_focused_rect.?.is_float and !cur_rect.is_float) {
                     const pr = self.last_focused_rect.?;
                     if (std.fmt.bufPrint(&buf, "{{\"action\":\"focus\",\"prev_x\":{d},\"prev_y\":{d},\"prev_w\":{d},\"prev_h\":{d},\"next_x\":{d},\"next_y\":{d},\"next_w\":{d},\"next_h\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
