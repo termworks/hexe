@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.11] - 2026-12-06
+
+### <!-- 0 -->⛰️  Features
+
+- Emit pane/clear and fix progress
+
 ## [0.8.10] - 2026-12-06
 
 ### <!-- 0 -->⛰️  Features
