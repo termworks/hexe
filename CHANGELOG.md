@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.3] - 2026-12-06
+
+### <!-- 0 -->⛰️  Features
+
+- Wire native pane and mux triggers
+
 ## [0.8.2] - 2026-12-05
 
 ### <!-- 0 -->⛰️  Features
