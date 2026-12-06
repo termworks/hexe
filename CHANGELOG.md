@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.7] - 2026-12-06
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Skip focus event on tab/chip switch
+
 ## [0.8.6] - 2026-12-06
 
 ### <!-- 0 -->⛰️  Features
