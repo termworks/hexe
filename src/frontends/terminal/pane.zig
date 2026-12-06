@@ -108,6 +108,9 @@ pub const Pane = struct {
     focused: bool = false,
     // Tracks whether we saw a clear-screen sequence in the last output.
     did_clear: bool = false,
+    did_full_clear: bool = false,
+    clear_cursor_x: u16 = 0,
+    clear_cursor_y: u16 = 0,
     // Keep last bytes so we can detect escape sequences across boundaries.
     esc_tail: [3]u8 = .{ 0, 0, 0 },
     esc_tail_len: u8 = 0,
@@ -355,6 +358,7 @@ pub const Pane = struct {
         self.vt.enableStreamEffects();
 
         self.did_clear = false;
+        self.did_full_clear = false;
         self.esc_tail = .{ 0, 0, 0 };
         self.esc_tail_len = 0;
         self.osc_in_progress = false;
@@ -387,6 +391,7 @@ pub const Pane = struct {
     /// Called by the event loop when a MuxVtHeader frame arrives for this pane.
     pub fn feedPodOutput(self: *Pane, data: []const u8) void {
         self.did_clear = false;
+        self.did_full_clear = false;
         pane_output.feedOutput(self, data);
     }
 
@@ -415,6 +420,12 @@ pub const Pane = struct {
 
     pub fn syncBackendSize(self: *Pane) void {
         self.sendResizeToPod(self.width, self.height);
+    }
+
+    pub fn takeFullClear(self: *Pane) ?struct { x: u16, y: u16 } {
+        if (!self.did_full_clear) return null;
+        self.did_full_clear = false;
+        return .{ .x = self.clear_cursor_x, .y = self.clear_cursor_y };
     }
 
     pub fn isAlive(self: *Pane) bool {
