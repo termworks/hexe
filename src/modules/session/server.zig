@@ -1048,6 +1048,11 @@ pub const Server = struct {
             self.processPendingWatcherUpdates();
             self.processPendingCtlCloses();
             self.processPendingVtCloses();
+            if (self.hasPendingVtBacklog()) {
+                self.flushMuxVtQueues();
+                self.flushPodVtQueues();
+                self.resumePausedPodVtWatchers();
+            }
             // Notes recorded earlier have now protected this iteration's
             // queued closes; age them out (two-iteration lifetime) so a
             // reused fd number is not shielded forever.
@@ -1173,7 +1178,7 @@ pub const Server = struct {
             }
 
             if (!closed_by_client_remove) {
-                compat.closeFd(pending.fd);
+                compat.closeSocketFd(pending.fd);
             }
         }
         self.pending_ctl_close_fds.clearRetainingCapacity();
@@ -1321,14 +1326,14 @@ pub const Server = struct {
         self.purgeMuxFdState(ctl_fd, vt_fd);
         if (vt_fd) |vfd| {
             self.ses_state.store.noteClosedFd(vfd);
-            compat.closeFd(vfd);
+            compat.closeSocketFd(vfd);
         }
         if (ctl_fd) |cfd| {
             // Guard the (not expected, but cheap to rule out) aliasing case so
             // a double close cannot land on a recycled fd number.
             if (vt_fd == null or vt_fd.? != cfd) {
                 self.ses_state.store.noteClosedFd(cfd);
-                compat.closeFd(cfd);
+                compat.closeSocketFd(cfd);
             }
         }
     }
@@ -1392,7 +1397,7 @@ pub const Server = struct {
                 queue.deinit(self.ses_state.store.allocator);
             }
 
-            compat.closeFd(pending.fd);
+            compat.closeSocketFd(pending.fd);
             ses.debugLog("processPendingVtCloses: fd={d} closed", .{pending.fd});
         }
         self.pending_vt_close_fds.clearRetainingCapacity();
@@ -1893,6 +1898,7 @@ pub const Server = struct {
             // to reuse the fd number inherits it — the stream desyncs and that
             // pane goes silent. This queue is the one place all three of those
             // paths funnel through.
+            _ = self.paused_pod_vt_fds.remove(fd);
             self.dropVtReader(fd);
             self.dropCtlReader(fd);
             if (self.binary_ctl_fds.contains(fd)) {
@@ -1907,7 +1913,7 @@ pub const Server = struct {
             if (!self.armVtWatcher(fd, .pod_to_mux)) {
                 core.logging.logError("ses", "failed to arm pending POD VT watcher", error.OutOfMemory);
                 self.removePodVtFd(fd);
-                compat.closeFd(fd);
+                compat.closeSocketFd(fd);
             }
         }
         self.ses_state.polling.pending_poll_fds.clearRetainingCapacity();
@@ -2144,6 +2150,10 @@ pub const Server = struct {
             server.queueVtClose(watch.fd, watch);
             return .disarm;
         }
+        if (watch.direction == .pod_to_mux and server.shouldPausePodVt(watch.fd)) {
+            server.pausePodVtWatcher(watch.fd, watch);
+            return .disarm;
+        }
 
         return .rearm;
     }
@@ -2226,8 +2236,8 @@ pub const Server = struct {
             periodic.last_cleanup = now_ms;
         }
 
-        // Re-arm with fresh absolute timestamp (workaround for xev io_uring timer re-arm bug)
-        periodic.ticker.run(loop, completion, 100, PeriodicContext, periodic, periodicCallback);
+        const next_tick_ms: u64 = if (periodic.server.hasPendingVtBacklog()) 16 else 100;
+        periodic.ticker.run(loop, completion, next_tick_ms, PeriodicContext, periodic, periodicCallback);
         return .disarm;
     }
 
@@ -2324,7 +2334,7 @@ pub const Server = struct {
 
     fn closeHandshakeFd(self: *Server, fd: posix.fd_t) void {
         self.ses_state.store.noteClosedFd(fd);
-        compat.closeFd(fd);
+        compat.closeSocketFd(fd);
     }
 
     /// Drive handshakes that could not complete inline. Runs on the periodic
@@ -2697,12 +2707,24 @@ pub const Server = struct {
 
         for (resume_fds.items) |fd| {
             _ = self.paused_pod_vt_fds.remove(fd);
-            // A pod fd closed while paused is no longer pollable; armVtWatcher
-            // refuses it and we simply drop the pause record.
+            if (!self.ses_state.store.pod_vt_to_pane_id.contains(fd)) continue;
             if (self.armVtWatcher(fd, .pod_to_mux)) {
                 ses.debugLog("vt pod->mux: resuming pod_vt_fd={d}", .{fd});
             }
         }
+    }
+
+    fn hasPendingVtBacklog(self: *Server) bool {
+        if (self.paused_pod_vt_fds.count() > 0) return true;
+        var mit = self.mux_vt_queues.valueIterator();
+        while (mit.next()) |q| {
+            if (q.pendingLen() > 0) return true;
+        }
+        var pit = self.ses_state.store.pod_vt_queues.valueIterator();
+        while (pit.next()) |q| {
+            if (q.pendingLen() > 0) return true;
+        }
+        return false;
     }
 
     fn flushMuxVtQueues(self: *Server) void {
@@ -2880,6 +2902,7 @@ pub const Server = struct {
 
         var routed: usize = 0;
         while (routed < VT_FRAMES_PER_WAKEUP) : (routed += 1) {
+            if (routed > 0 and self.shouldPausePodVt(pod_vt_fd)) return true;
             switch (reader.next(pod_vt_fd, self.vt_route_buf, self.allocator)) {
                 .none => return true,
                 .closed => {

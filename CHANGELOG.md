@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.10] - 2026-12-06
+
+### <!-- 0 -->⛰️  Features
+
+- Hollow box inactive pane cursor
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Prevent pane freezes and fd leaks
+
 ## [0.8.9] - 2026-12-06
 
 ### <!-- 1 -->🐛 Bug Fixes

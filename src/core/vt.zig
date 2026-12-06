@@ -618,6 +618,10 @@ pub const VT = struct {
         return self.terminal.modes.get(.synchronized_output);
     }
 
+    pub fn hasActiveRenderHold(self: *const VT) bool {
+        return self.render_hold;
+    }
+
     /// Check if in alternate screen mode
     pub fn inAltScreen(self: *VT) bool {
         return self.terminal.screens.active_key == .alternate;
@@ -840,6 +844,7 @@ pub const VT = struct {
             },
         }
 
+        self.images.reset();
         self.kitty_image_cache.clearRetainingCapacity();
         self.render_hold = false;
         self.render_state_dirty = true;
@@ -1017,4 +1022,19 @@ test "VT effects: color scheme ?996n, semantic_prompt, bell, reset, mode 5522, a
     const dnd_data = vt.takePtyResponses();
     defer testing.allocator.free(dnd_data);
     try testing.expect(std.mem.indexOf(u8, dnd_data, "\x1b]72;t=r:x=1") != null);
+}
+
+test "VT sixel importer aborts unterminated capture on CAN and resumes output" {
+    const testing = std.testing;
+    var vt: VT = undefined;
+    try vt.init(testing.allocator, 40, 8);
+    defer vt.deinit();
+
+    try vt.feed("before ");
+    try vt.feed("\x1bPq#0;2;100;0;0~");
+    try vt.feed("\x18after");
+
+    const text = try vt.formatSelection(testing.allocator, null, .plain, true);
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "before after") != null);
 }

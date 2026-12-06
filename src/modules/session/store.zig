@@ -591,7 +591,7 @@ fn closeUniqueFd(fd: posix.fd_t, closed: *[3]posix.fd_t, closed_count: *usize) v
     for (closed[0..closed_count.*]) |existing| {
         if (existing == fd) return;
     }
-    compat.closeFd(fd);
+    compat.closeSocketFd(fd);
     closed[closed_count.*] = fd;
     closed_count.* += 1;
 }
@@ -738,8 +738,8 @@ pub const SessionStore = struct {
         var pane_iter = self.panes.valueIterator();
         while (pane_iter.next()) |pane| {
             var p = pane;
-            if (p.pod_vt_fd) |fd| compat.closeFd(fd);
-            if (p.pod_ctl_fd) |fd| compat.closeFd(fd);
+            if (p.pod_vt_fd) |fd| compat.closeSocketFd(fd);
+            if (p.pod_ctl_fd) |fd| compat.closeSocketFd(fd);
             p.deinit();
         }
         self.panes.deinit();

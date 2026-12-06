@@ -630,7 +630,7 @@ fn dispatchSesVtFrame(ctx: SesVtDispatchContext, vt_event: frontend_core.VtFrame
                 // the pod deduplicates anything it already applied (by epoch,seq).
                 // A fresh reattaching frontend has a different epoch and an empty
                 // ring, so this is a no-op for it.
-                state.mux_vt_write_queue.rebuildForReconnect(state.allocator);
+                state.mux_vt_write_queue.replayForPane(state.allocator, vt_event.pane_id, 8 * 1024 * 1024);
                 state.flushPendingMuxVtWrites();
             },
             .password_mode => {

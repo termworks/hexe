@@ -269,7 +269,7 @@ pub const FrontendRuntime = struct {
     pub fn closeVtFdIf(self: *FrontendRuntime, fd: posix.fd_t) bool {
         if (self.client.vt_fd) |live_fd| {
             if (live_fd == fd) {
-                compat.closeFd(live_fd);
+                compat.closeSocketFd(live_fd);
                 self.client.vt_fd = null;
                 return true;
             }
@@ -280,7 +280,7 @@ pub const FrontendRuntime = struct {
     pub fn closeCtlFdIf(self: *FrontendRuntime, fd: posix.fd_t) bool {
         if (self.client.ctl_fd) |live_fd| {
             if (live_fd == fd) {
-                compat.closeFd(live_fd);
+                compat.closeSocketFd(live_fd);
                 self.client.ctl_fd = null;
                 return true;
             }

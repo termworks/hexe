@@ -323,6 +323,21 @@ fn terminalWriteGone(err: anyerror) bool {
         err == error.FileDescriptorInvalid;
 }
 
+fn hasActiveRenderHold(state: *State) bool {
+    if (state.view.tab_views.items.len > 0) {
+        var split_it = state.currentLayout().splitIterator();
+        while (split_it.next()) |pane| {
+            if (pane.*.vt.hasActiveRenderHold()) return true;
+        }
+        const active_tab = state.activeTabIndex();
+        for (state.view.float_views.items) |pane| {
+            if (!float_util.isFloatRenderableOnTab(state, pane, active_tab)) continue;
+            if (pane.vt.hasActiveRenderHold()) return true;
+        }
+    }
+    return false;
+}
+
 fn renderIfDue(state: *State, last_render_ms: *i64) void {
     if (!state.needs_render) return;
 
@@ -356,7 +371,7 @@ fn renderIfDue(state: *State, last_render_ms: *i64) void {
             return;
         }
     };
-    state.needs_render = false;
+    state.needs_render = hasActiveRenderHold(state);
     state.force_full_render = false;
     last_render_ms.* = render_now;
 }
