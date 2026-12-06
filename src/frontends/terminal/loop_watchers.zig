@@ -120,7 +120,7 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
             };
             const pct: u8 = pane.osc_progress.percentage orelse 0;
             var pbuf: [96]u8 = undefined;
-            if (std.fmt.bufPrint(&pbuf, "{{\"action\":\"progress\",\"state\":\"{s}\",\"pct\":{d}}}", .{ st_name, pct })) |js| {
+            if (std.fmt.bufPrint(&pbuf, "{{\"action\":\"progress\",\"state\":\"{s}\",\"percent\":{d}}}", .{ st_name, pct })) |js| {
                 state.overlay_engine.pushPaneEvent(pane, "pane", focused, js, core.compat.milliTimestamp());
                 if (state.overlay_engine.takeChanged()) state.needs_render = true;
             } else |_| {}
@@ -146,6 +146,29 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
                 ev.alt_screen,
                 focused,
                 ev.payload,
+                core.compat.milliTimestamp(),
+            );
+            if (state.overlay_engine.takeChanged()) state.needs_render = true;
+        }
+    }
+
+    if (pane.takeFullClear()) |clr| {
+        if (present and !pane.backlog_replaying and !pane.vt.inAltScreen()) {
+            state.overlay_engine.configure(state.config.tabs.status.exec);
+            const focused = if (state.getCurrentFocusedUuid()) |fu|
+                std.mem.eql(u8, &fu, &pane.uuid)
+            else
+                pane.focused;
+            state.overlay_engine.pushEvent(
+                pane.uuid,
+                "pane",
+                clr.x,
+                clr.y,
+                pane.width,
+                pane.height,
+                false,
+                focused,
+                "{\"action\":\"clear\"}",
                 core.compat.milliTimestamp(),
             );
             if (state.overlay_engine.takeChanged()) state.needs_render = true;

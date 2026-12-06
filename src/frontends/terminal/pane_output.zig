@@ -12,7 +12,7 @@ fn writeResponse(self: *Pane, data: []const u8, comptime context: []const u8) vo
     };
 }
 
-fn processVtOutput(self: *Pane, data: []const u8) void {
+fn processVtOutput(self: *Pane, data: []const u8, pre_x: u16, pre_y: u16) void {
     if (canSkipControlScanners(self, data)) {
         updateEscTail(self, data);
         return;
@@ -20,33 +20,39 @@ fn processVtOutput(self: *Pane, data: []const u8) void {
 
     handleCsiQueries(self, data);
 
-    if (containsClearSeq(self.esc_tail[0..self.esc_tail_len], data)) {
+    const tail = self.esc_tail[0..self.esc_tail_len];
+    if (containsClearSeq(tail, data)) {
         self.did_clear = true;
+    }
+    if (!self.backlog_replaying and !self.vt.inAltScreen() and containsFullClearSeq(tail, data)) {
+        self.did_full_clear = true;
+        self.clear_cursor_x = pre_x;
+        self.clear_cursor_y = pre_y;
     }
 
     updateEscTail(self, data);
 }
 
-fn feedVtOutput(self: *Pane, data: []const u8) void {
+fn feedVtOutput(self: *Pane, data: []const u8, pre_x: u16, pre_y: u16) void {
     // A stretch line ends with its row, even when the program never says `end`.
     if (self.vt.stretch.in_line) {
         if (std.mem.indexOfAny(u8, data, "\n\x0b\x0c")) |i| {
-            feedVtSegments(self, data[0..i]);
+            feedVtSegments(self, data[0..i], pre_x, pre_y);
             self.vt.stretchEnd();
-            feedVtSegments(self, data[i..]);
+            feedVtSegments(self, data[i..], pre_x, pre_y);
             return;
         }
     }
-    feedVtSegments(self, data);
+    feedVtSegments(self, data, pre_x, pre_y);
 }
 
-fn feedVtSegments(self: *Pane, data: []const u8) void {
+fn feedVtSegments(self: *Pane, data: []const u8, pre_x: u16, pre_y: u16) void {
     if (data.len == 0) return;
     self.vt.feed(data) catch |err| {
         core.logging.logError("terminal", "pane VT feed failed", err);
         return;
     };
-    processVtOutput(self, data);
+    processVtOutput(self, data, pre_x, pre_y);
     sendPtyResponses(self);
 }
 
@@ -85,6 +91,7 @@ pub fn feedOutput(self: *Pane, data: []const u8) void {
     if (data.len > 0 and !self.backlog_replaying) {
         self.last_output_ms = core.compat.milliTimestamp();
     }
+    const pre = self.vt.getCursor();
     const ESC: u8 = 0x1b;
 
     var plain_start: usize = 0;
@@ -107,13 +114,13 @@ pub fn feedOutput(self: *Pane, data: []const u8) void {
                 plain_start = i;
                 continue;
             }
-            feedVtOutput(self, "\x1b");
+            feedVtOutput(self, "\x1b", pre.x, pre.y);
             plain_start = i;
             continue;
         }
 
         if (b == ESC) {
-            feedVtOutput(self, data[plain_start..i]);
+            feedVtOutput(self, data[plain_start..i], pre.x, pre.y);
             self.osc_pending_esc = true;
             i += 1;
             plain_start = i;
@@ -124,7 +131,7 @@ pub fn feedOutput(self: *Pane, data: []const u8) void {
     }
 
     if (!self.osc_in_progress and !self.osc_pending_esc) {
-        feedVtOutput(self, data[plain_start..]);
+        feedVtOutput(self, data[plain_start..], pre.x, pre.y);
     }
 }
 
@@ -265,7 +272,8 @@ fn abandonOsc(self: *Pane) void {
 fn appendOscByte(self: *Pane, b: u8) void {
     if (abortsOsc(b)) {
         abandonOsc(self);
-        feedVtOutput(self, &[_]u8{b});
+        const cur = self.vt.getCursor();
+        feedVtOutput(self, &[_]u8{b}, cur.x, cur.y);
         return;
     }
 
@@ -302,8 +310,9 @@ fn finishOsc(self: *Pane) void {
     }
     if (self.osc_discarding) return;
 
+    const cur = self.vt.getCursor();
     const code = parseOscCode(self.osc_buf.items) orelse {
-        feedVtOutput(self, self.osc_buf.items);
+        feedVtOutput(self, self.osc_buf.items, cur.x, cur.y);
         return;
     };
     if (code == self.vt.ns_table.osc) {
@@ -335,10 +344,10 @@ fn finishOsc(self: *Pane) void {
         return;
     }
     if (code == 7) {
-        feedVtOutput(self, self.osc_buf.items);
+        feedVtOutput(self, self.osc_buf.items, cur.x, cur.y);
     }
     if (!shouldPassthroughOsc(self.osc_buf.items)) {
-        feedVtOutput(self, self.osc_buf.items);
+        feedVtOutput(self, self.osc_buf.items, cur.x, cur.y);
         return;
     }
 
@@ -1088,6 +1097,42 @@ test "OSC 1333 pane status updates and capability replies survive every split" {
     try std.testing.expect(pane.takeStatusChanged());
     try std.testing.expectEqual(core.pane_status.Status.idle, pane.status_state.status);
     try std.testing.expect(pane.status_state.note() == null);
+}
+
+test "takeFullClear captures pre-clear cursor row and ignores partial redraws or alt screen" {
+    var fds: [2]std.posix.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds));
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
+
+    var pane: Pane = undefined;
+    try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
+    defer pane.deinit();
+
+    pane.feedPodOutput("\r\n\r\n\r\n\r\n\r\nhi");
+    pane.feedPodOutput("\x1b[J");
+    try std.testing.expect(pane.takeFullClear() == null);
+
+    pane.feedPodOutput("\x1b[H\x1b[2J");
+    const clr = pane.takeFullClear() orelse return error.TestExpectedEqual;
+    try std.testing.expectEqual(@as(u16, 5), clr.y);
+    try std.testing.expect(pane.takeFullClear() == null);
+
+    pane.feedPodOutput("\x1b[?1049h\x1b[2J");
+    try std.testing.expect(pane.takeFullClear() == null);
+}
+
+fn containsFullClearSeq(tail: []const u8, data: []const u8) bool {
+    const has_esc = std.mem.indexOfScalar(u8, data, 0x1b) != null;
+    const tail_has_esc = tail.len > 0 and tail[tail.len - 1] == 0x1b;
+    if (!has_esc and !tail_has_esc) return false;
+
+    return containsSeq(tail, data, "\x1b[2J") or
+        containsSeq(tail, data, "\x1b[3J") or
+        containsSeq(tail, data, "\x1b[H\x1b[J") or
+        containsSeq(tail, data, "\x1b[H\x1b[0J") or
+        containsSeq(tail, data, "\x1b[1;1H\x1b[J") or
+        containsSeq(tail, data, "\x1b[1;1H\x1b[0J");
 }
 
 fn containsClearSeq(tail: []const u8, data: []const u8) bool {
