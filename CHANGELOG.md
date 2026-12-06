@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.4] - 2026-12-06
+
+### <!-- 0 -->⛰️  Features
+
+- Add border modes and mux events
+
 ## [0.8.3] - 2026-12-06
 
 ### <!-- 0 -->⛰️  Features
