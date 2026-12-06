@@ -649,6 +649,7 @@ fn copySelectionRange(state: *State, pane: *Pane, range: anytype) bool {
             return true;
         }
         state.notifications.showFor("Copied selection", 1200);
+        state.overlay_engine.noteYank(state, pane, bytes.len, core.compat.milliTimestamp());
     }
     state.needs_render = true;
     return true;
@@ -928,6 +929,7 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
                                         return true;
                                     }
                                     state.notifications.showFor("Copied selection", 1200);
+                                    state.overlay_engine.noteYank(state, sel_pane, bytes.len, core.compat.milliTimestamp());
                                 }
                             } else if (!dragged and state.mouse_click_count == 1) {
                                 _ = tryPromptClickMove(sel_pane, local.x, local.y);

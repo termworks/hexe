@@ -964,6 +964,7 @@ pub const State = struct {
         var writer = stdout.writerStreaming(core.compat.io(), &io_buf);
         self.renderer.vx.copyToSystemClipboard(&writer.interface, bytes, self.allocator) catch return;
         self.notifications.showFor("Copied selection", 1200);
+        self.overlay_engine.noteYank(self, pane, bytes.len, core.compat.milliTimestamp());
     }
 
     pub fn exitCopyMode(self: *State) void {

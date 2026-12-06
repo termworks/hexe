@@ -122,12 +122,35 @@ fn reportHostProgramStatus(state: *State, pane: *Pane) void {
     };
 }
 
-/// Emit `pane_status_changed` to Lua handlers and control-socket subscribers.
+/// Emit `pane_status_changed` to Lua handlers, control-socket subscribers, and overlay engine.
 pub fn emitStatusChanged(state: *State, pane: *Pane) void {
     reportHostProgramStatus(state, pane);
+    const focused = paneIsCurrentlyFocused(state, pane);
+    {
+        state.overlay_engine.configure(state.config.tabs.status.exec);
+        var note_clean: [48]u8 = undefined;
+        var note_len: usize = 0;
+        if (pane.status_state.note()) |raw_note| {
+            for (raw_note) |ch| {
+                if (note_len >= note_clean.len) break;
+                if (ch >= 0x20 and ch != '"' and ch != '\\') {
+                    note_clean[note_len] = ch;
+                    note_len += 1;
+                }
+            }
+        }
+        var sbuf: [160]u8 = undefined;
+        if (std.fmt.bufPrint(&sbuf, "{{\"action\":\"status\",\"status\":\"{s}\",\"attention\":{s},\"note\":\"{s}\"}}", .{
+            pane.status_state.status.toString(),
+            if (pane.status_state.needsAttentionNow(focused)) "true" else "false",
+            note_clean[0..note_len],
+        })) |js| {
+            state.overlay_engine.pushPaneEvent(pane, "pane", focused, js, core.compat.milliTimestamp());
+            if (state.overlay_engine.takeChanged()) state.needs_render = true;
+        } else |_| {}
+    }
     const rt = state.config._lua_runtime orelse return;
     const is_float = state.paneIsFloating(pane);
-    const focused = paneIsCurrentlyFocused(state, pane);
     const parent_tab = if (is_float) floatPreferredTab(state, pane) else state.paneParentTab(pane);
 
     const lua = rt.lua;

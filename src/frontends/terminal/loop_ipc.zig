@@ -501,6 +501,17 @@ fn handlePodObserversChanged(state: *State, fd: posix.fd_t, payload_len: u32, bu
 
     const blocked = oc.blocked != 0;
     state.setPaneObservers(oc.uuid, oc.count, blocked);
+    if (state.findPaneByUuid(oc.uuid)) |p| {
+        state.overlay_engine.configure(state.config.tabs.status.exec);
+        const focused = if (state.getCurrentFocusedUuid()) |fu| std.mem.eql(u8, &fu, &oc.uuid) else false;
+        var obuf: [96]u8 = undefined;
+        if (std.fmt.bufPrint(&obuf, "{{\"action\":\"observers\",\"count\":{d},\"blocked\":{s}}}", .{
+            oc.count,
+            if (blocked) "true" else "false",
+        })) |js| {
+            state.overlay_engine.pushPaneEvent(p, "pane", focused, js, core.compat.milliTimestamp());
+        } else |_| {}
+    }
     if (state.config._lua_runtime) |rt| {
         lua_events.emit(state, rt, "pane_observers_changed", &.{
             .{ .name = "pane_uuid", .value = .{ .uuid = oc.uuid } },
