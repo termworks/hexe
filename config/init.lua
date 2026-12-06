@@ -16,6 +16,11 @@ local function focused_split(ctx)
   return p ~= nil and p.is_split
 end
 
+local function focused_float(ctx)
+  local p = ctx.pane()
+  return p ~= nil and p.is_float
+end
+
 -- Nothing here needed a new Zig-side token to become expressible:
 --   local function no_floats_shown(ctx) return ctx.count("visible_floats") == 0 end
 --   local function crowded(ctx)         return #ctx.floats{ visible = true } > 2 end
@@ -71,8 +76,8 @@ hexe.key({ hexe.key.ctrl, hexe.key.alt, hexe.key.left }, nil, { when = focused_p
 hexe.key({ hexe.key.ctrl, hexe.key.alt, hexe.key.right }, nil, { when = focused_process_is_editor, mode = hexe.mode.passthrough_only })
 -- Before focus.move: the first matching bind wins, and these decline the key
 -- when the focused float has no family.
-hexe.key({ hexe.key.ctrl, hexe.key.alt, hexe.key.down }, hexe.action.float.family_next())
-hexe.key({ hexe.key.ctrl, hexe.key.alt, hexe.key.up }, hexe.action.float.family_prev())
+hexe.key({ hexe.key.ctrl, hexe.key.alt, hexe.key.down }, hexe.action.float.family_next(), { when = focused_float })
+hexe.key({ hexe.key.ctrl, hexe.key.alt, hexe.key.up }, hexe.action.float.family_prev(), { when = focused_float })
 
 hexe.key({ hexe.key.ctrl, hexe.key.alt, hexe.key.up }, hexe.action.focus.move("up"))
 hexe.key({ hexe.key.ctrl, hexe.key.alt, hexe.key.down }, hexe.action.focus.move("down"))

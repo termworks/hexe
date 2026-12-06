@@ -277,6 +277,31 @@ fn keyEq(a: BindKey, b: BindKey) bool {
     return true;
 }
 
+fn dispatchMatchingBinds(state: *State, mods: u8, key: BindKey, on: BindWhen, allow_only_tabs: bool) bool {
+    const cfg = &state.config;
+    var target_score: u8 = 3;
+    while (true) : (target_score -= 1) {
+        for (cfg.input.binds) |b| {
+            if (b.on != on) continue;
+            if (b.mods != mods) continue;
+            if (!keyEq(b.key, key)) continue;
+            if (allow_only_tabs) {
+                if (b.action != .tab_next and b.action != .tab_prev and b.action != .tab_move_left and b.action != .tab_move_right) continue;
+            }
+
+            var score: u8 = 0;
+            if (b.when != null) score += 2;
+            if (b.hold_ms != null) score += 1;
+            if (score != target_score) continue;
+
+            if (!matchesWhen(state, b.when)) continue;
+            if (dispatchBindWithMode(state, b, mods, key)) return true;
+        }
+        if (target_score == 0) break;
+    }
+    return false;
+}
+
 fn findBestBind(state: *State, mods: u8, key: BindKey, on: BindWhen, allow_only_tabs: bool) ?core.Config.Bind {
     const cfg = &state.config;
 
@@ -498,17 +523,14 @@ fn handleReleaseEvent(state: *State, cfg: *const core.Config, mods_eff: u8, key:
             return true;
         }
 
-        const maybe_bind = findBestBind(state, mods_eff, key, .press, allow_only_tabs);
         if (duration_ms >= cfg.input.tap_ms) {
             main.debugLog("release: TAP (duration >= {d}ms)", .{cfg.input.tap_ms});
-            if (maybe_bind) |b| {
-                _ = dispatchBindWithMode(state, b, mods_eff, key);
-            } else {
+            if (!dispatchMatchingBinds(state, mods_eff, key, .press, allow_only_tabs)) {
                 forwardKeyToPane(state, mods_eff, key);
             }
         } else {
             main.debugLog("release: quick (<{d}ms), scheduling tap_pending", .{cfg.input.tap_ms});
-            if (maybe_bind) |b| {
+            if (findBestBind(state, mods_eff, key, .press, allow_only_tabs)) |b| {
                 scheduleTimer(state, .tap_pending, now_ms + cfg.input.tap_ms, mods_eff, key, b.action, focus_ctx);
             } else {
                 forwardKeyToPane(state, mods_eff, key);
@@ -517,14 +539,12 @@ fn handleReleaseEvent(state: *State, cfg: *const core.Config, mods_eff: u8, key:
         // A chord can carry a hold bind AND a release bind. Returning here
         // meant the release one was never reached, so `on = release` silently
         // did nothing for any chord that also had a press or hold binding.
-        if (findBestBind(state, mods_eff, key, .release, allow_only_tabs)) |rb| {
-            _ = dispatchBindWithMode(state, rb, mods_eff, key);
-        }
+        _ = dispatchMatchingBinds(state, mods_eff, key, .release, allow_only_tabs);
         return true;
     }
 
-    if (findBestBind(state, mods_eff, key, .release, allow_only_tabs)) |b| {
-        return dispatchBindWithMode(state, b, mods_eff, key);
+    if (dispatchMatchingBinds(state, mods_eff, key, .release, allow_only_tabs)) {
+        return true;
     }
 
     // No bind wanted this release and no hold timer was waiting on it. Saying it
@@ -554,8 +574,8 @@ fn handleRepeatEvent(state: *State, mods_eff: u8, key: BindKey, allow_only_tabs:
     cancelTimer(state, .hold_fired, mods_eff, key);
     touchRepeatActiveTimer(state, mods_eff, key, focus_ctx, now_ms);
 
-    if (findBestBind(state, mods_eff, key, .repeat, allow_only_tabs)) |b| {
-        return dispatchBindWithMode(state, b, mods_eff, key);
+    if (dispatchMatchingBinds(state, mods_eff, key, .repeat, allow_only_tabs)) {
+        return true;
     }
     if (mods_eff != 0) {
         const has_press = findBestBind(state, mods_eff, key, .press, false) != null;
@@ -629,14 +649,14 @@ fn handlePressEvent(state: *State, cfg: *const core.Config, mods_eff: u8, key: B
 
         if (!has_press and !has_hold and !has_release) return false;
 
-        if (press_bind) |pb| {
+        if (press_bind != null) {
             // Only a HOLD bind is a reason to wait. A release bind creates no
             // ambiguity -- the user said what they want at each moment -- and
             // deferring for it broke push-to-talk: the press action fired at
             // release time, so "start recording" and "stop recording" happened
             // together and nothing was ever recorded.
             if (!has_hold) {
-                return dispatchBindWithMode(state, pb, mods_eff, key);
+                return dispatchMatchingBinds(state, mods_eff, key, .press, allow_only_tabs);
             }
         }
 
@@ -653,10 +673,7 @@ fn handlePressEvent(state: *State, cfg: *const core.Config, mods_eff: u8, key: B
         return true;
     }
 
-    if (findBestBind(state, mods_eff, key, .press, allow_only_tabs)) |b| {
-        return dispatchBindWithMode(state, b, mods_eff, key);
-    }
-    return false;
+    return dispatchMatchingBinds(state, mods_eff, key, .press, allow_only_tabs);
 }
 
 /// Dispatch a bind action respecting its mode setting.
