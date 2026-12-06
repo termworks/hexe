@@ -164,6 +164,7 @@ pub fn dispatchAction(state: *State, action: BindAction) bool {
                 state.dropZoom();
                 if (state.syncSessionSplitPaneChecked(parent_uuid, pane.uuid, .horizontal, pane.uuid)) {
                     state.syncPaneAux(pane, parent_uuid);
+                    state.overlay_engine.noteSplit(state, pane, "h", core.compat.milliTimestamp());
                 } else {
                     _ = state.currentLayout().closePane(pane.uuid);
                     state.notifications.show("Split failed: session sync rejected pane");
@@ -203,6 +204,7 @@ pub fn dispatchAction(state: *State, action: BindAction) bool {
                 state.dropZoom();
                 if (state.syncSessionSplitPaneChecked(parent_uuid, pane.uuid, .vertical, pane.uuid)) {
                     state.syncPaneAux(pane, parent_uuid);
+                    state.overlay_engine.noteSplit(state, pane, "v", core.compat.milliTimestamp());
                 } else {
                     _ = state.currentLayout().closePane(pane.uuid);
                     state.notifications.show("Split failed: session sync rejected pane");
@@ -226,6 +228,15 @@ pub fn dispatchAction(state: *State, action: BindAction) bool {
                     .ratio = sync.ratio,
                 };
                 state.syncSessionSplitRatio(sync_to_send.first_anchor_uuid, sync_to_send.second_anchor_uuid, sync_to_send.ratio);
+                if (state.currentLayout().getFocusedPane()) |fp| {
+                    const edge_name = switch (dir) {
+                        .left => "left",
+                        .right => "right",
+                        .up => "up",
+                        .down => "down",
+                    };
+                    state.overlay_engine.noteResize(state, fp, edge_name, core.compat.milliTimestamp());
+                }
             } else if (shared_sync != null) {
                 // The shared projection should mirror the terminal tree. If it
                 // could resize but the terminal presentation could not, throw
@@ -333,6 +344,11 @@ pub fn dispatchAction(state: *State, action: BindAction) bool {
             };
             if (state.getLayoutFloatByKey(fk)) |float_def| {
                 actions.setNamedFloat(state, float_def, want);
+                if (state.activeFloatingIndex()) |fi| {
+                    if (fi < state.view.float_views.items.len) {
+                        state.overlay_engine.noteFloatShow(state, state.view.float_views.items[fi], core.compat.milliTimestamp());
+                    }
+                }
                 state.needs_render = true;
                 return true;
             }
@@ -420,6 +436,7 @@ pub fn performConfigReload(state: *State) void {
     var new_config = core.Config.load(state.allocator);
     if (new_config.status == .@"error") {
         state.notifications.showFor("Config reload failed — kept current config", 1800);
+        state.overlay_engine.noteConfigReload(state, false, core.compat.milliTimestamp());
         new_config.deinit();
         state.needs_render = true;
         return;
@@ -468,6 +485,7 @@ pub fn performConfigReload(state: *State) void {
     state.force_full_render = true;
     state.needs_render = true;
     state.notifications.showFor("Config reloaded", 1200);
+    state.overlay_engine.noteConfigReload(state, true, core.compat.milliTimestamp());
 }
 
 fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAction) bool {
@@ -604,6 +622,7 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
             const pane = focusedPane(state) orelse return true;
             const direction: prompt_navigation.Direction = if (action == .prompt_previous) .previous else .next;
             if (prompt_navigation.jump(&pane.vt, direction)) {
+                state.overlay_engine.notePromptJump(state, pane, if (action == .prompt_previous) -1 else 1, core.compat.milliTimestamp());
                 state.needs_render = true;
                 state.force_full_render = true;
             }

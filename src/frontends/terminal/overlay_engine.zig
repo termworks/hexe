@@ -35,12 +35,24 @@ pub const CellPatch = struct {
     }
 };
 
+pub const BorderMode = enum(u8) {
+    solid,
+    chase,
+    progress,
+    sweep,
+    edge,
+};
+
 pub const Layer = struct {
     name: []u8,
     pane_uuid: [32]u8 = @splat(0),
     has_pane: bool = false,
     border: ?core.palette.RGB = null,
     border_alpha: u8 = 0,
+    border_mode: BorderMode = .solid,
+    border_pos: u16 = 0,
+    border_span: u16 = 180,
+    border_dir: i8 = 1,
     cells: std.ArrayList(CellPatch) = .empty,
 
     fn deinit(self: *Layer, allocator: std.mem.Allocator) void {
@@ -109,6 +121,7 @@ pub const OverlayEngine = struct {
     last_password: bool = false,
     last_scrolled: bool = false,
     last_html_active: bool = false,
+    last_capture_uuid: ?[32]u8 = null,
 
     pub fn init(allocator: std.mem.Allocator) OverlayEngine {
         return .{ .allocator = allocator };
@@ -205,6 +218,53 @@ pub const OverlayEngine = struct {
         if (std.fmt.bufPrint(&buf, "{{\"action\":\"yank\",\"bytes\":{d}}}", .{byte_len})) |js| {
             self.pushPaneEvent(pane, "pane", true, js, now_ms);
         } else |_| {}
+    }
+
+    pub fn noteSplit(self: *OverlayEngine, state: *State, pane: *Pane, axis: []const u8, now_ms: i64) void {
+        self.configure(state.config.tabs.status.exec);
+        var buf: [64]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{{\"action\":\"split\",\"axis\":\"{s}\"}}", .{axis})) |js| {
+            self.pushPaneEvent(pane, "pane", true, js, now_ms);
+        } else |_| {}
+    }
+
+    pub fn noteResize(self: *OverlayEngine, state: *State, pane: *Pane, edge: []const u8, now_ms: i64) void {
+        self.configure(state.config.tabs.status.exec);
+        var buf: [64]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{{\"action\":\"resize\",\"edge\":\"{s}\"}}", .{edge})) |js| {
+            self.pushPaneEvent(pane, "pane", true, js, now_ms);
+        } else |_| {}
+    }
+
+    pub fn noteFloatShow(self: *OverlayEngine, state: *State, pane: *Pane, now_ms: i64) void {
+        self.configure(state.config.tabs.status.exec);
+        self.pushPaneEvent(pane, "pane", true, "{\"action\":\"float_show\"}", now_ms);
+    }
+
+    pub fn notePromptJump(self: *OverlayEngine, state: *State, pane: *Pane, dir: i8, now_ms: i64) void {
+        self.configure(state.config.tabs.status.exec);
+        var buf: [64]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{{\"action\":\"prompt_jump\",\"dir\":{d}}}", .{dir})) |js| {
+            self.pushPaneEvent(pane, "pane", true, js, now_ms);
+        } else |_| {}
+    }
+
+    pub fn noteConfigReload(self: *OverlayEngine, state: *State, ok: bool, now_ms: i64) void {
+        self.configure(state.config.tabs.status.exec);
+        if (self.exec_cmd == null) return;
+        const js = if (ok) "{\"action\":\"config_reload\",\"ok\":true}" else "{\"action\":\"config_reload\",\"ok\":false}";
+        const cur_tab = state.activeTabIndex();
+        if (cur_tab < state.view.tab_views.items.len) {
+            var it = state.view.tab_views.items[cur_tab].layout.splitIterator();
+            while (it.next()) |pane_ptr| {
+                self.pushPaneEvent(pane_ptr.*, "mux", true, js, now_ms);
+            }
+        }
+        if (state.activeFloatingIndex()) |fi| {
+            if (fi < state.view.float_views.items.len) {
+                self.pushPaneEvent(state.view.float_views.items[fi], "mux", true, js, now_ms);
+            }
+        }
     }
 
     /// Observe edge-triggered multiplexer and pane state transitions.
@@ -340,6 +400,29 @@ pub const OverlayEngine = struct {
             self.last_html_active = html_on;
             const js = if (html_on) "{\"action\":\"html\",\"active\":true}" else "{\"action\":\"html\",\"active\":false}";
             self.pushEvent(fp.uuid, "mux", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
+        }
+
+        // 7. Capture / recording indicator transition.
+        const cap_now: ?[32]u8 = if (state.capture.active(now_ms)) state.capture.pane else null;
+        const cap_changed = blk: {
+            if (self.last_capture_uuid == null and cap_now == null) break :blk false;
+            if (self.last_capture_uuid != null and cap_now != null) {
+                break :blk !std.mem.eql(u8, &self.last_capture_uuid.?, &cap_now.?);
+            }
+            break :blk true;
+        };
+        if (cap_changed) {
+            if (self.last_capture_uuid) |old_c| {
+                if (state.findPaneByUuid(old_c)) |op| {
+                    self.pushPaneEvent(op, "pane", std.mem.eql(u8, &old_c, &fp.uuid), "{\"action\":\"capture\",\"active\":false}", now_ms);
+                }
+            }
+            if (cap_now) |new_c| {
+                if (state.findPaneByUuid(new_c)) |np| {
+                    self.pushPaneEvent(np, "pane", std.mem.eql(u8, &new_c, &fp.uuid), "{\"action\":\"capture\",\"active\":true}", now_ms);
+                }
+            }
+            self.last_capture_uuid = cap_now;
         }
     }
 
@@ -588,6 +671,10 @@ pub const OverlayEngine = struct {
 
         var border: ?core.palette.RGB = null;
         var border_alpha: u8 = 0;
+        var border_mode: BorderMode = .solid;
+        var border_pos: u16 = 0;
+        var border_span: u16 = 180;
+        var border_dir: i8 = 1;
         if (obj.get("border")) |bv| {
             if (bv == .string) {
                 border = parseHexRgb(bv.string);
@@ -597,6 +684,29 @@ pub const OverlayEngine = struct {
         if (obj.get("border_alpha")) |ba| {
             if (ba == .integer) {
                 border_alpha = @intCast(std.math.clamp(ba.integer, 0, 100));
+            }
+        }
+        if (obj.get("border_mode")) |bm| {
+            if (bm == .string) {
+                if (std.mem.eql(u8, bm.string, "chase")) border_mode = .chase
+                else if (std.mem.eql(u8, bm.string, "progress")) border_mode = .progress
+                else if (std.mem.eql(u8, bm.string, "sweep")) border_mode = .sweep
+                else if (std.mem.eql(u8, bm.string, "edge")) border_mode = .edge;
+            }
+        }
+        if (obj.get("border_pos")) |bp| {
+            if (bp == .integer) {
+                border_pos = @intCast(std.math.clamp(bp.integer, 0, 1000));
+            }
+        }
+        if (obj.get("border_span")) |bs| {
+            if (bs == .integer) {
+                border_span = @intCast(std.math.clamp(bs.integer, 1, 1000));
+            }
+        }
+        if (obj.get("border_dir")) |bd| {
+            if (bd == .integer) {
+                border_dir = @intCast(std.math.clamp(bd.integer, -2, 2));
             }
         }
         if (border_alpha == 0) border = null;
@@ -611,6 +721,10 @@ pub const OverlayEngine = struct {
             .name = self.allocator.dupe(u8, name_str) catch return,
             .border = border,
             .border_alpha = border_alpha,
+            .border_mode = border_mode,
+            .border_pos = border_pos,
+            .border_span = border_span,
+            .border_dir = border_dir,
         };
         errdefer layer.deinit(self.allocator);
 
@@ -739,7 +853,7 @@ pub fn composite(state: *State, renderer: *Renderer) void {
 
             if (layer.border) |border_rgb| {
                 if (layer.border_alpha > 0) {
-                    tintPaneBorder(state, renderer, pane, is_float, active_tab, border_rgb, layer.border_alpha, default_fg);
+                    tintPaneBorder(state, renderer, pane, is_float, active_tab, border_rgb, layer, default_fg);
                 }
             }
             if (pane.vt.inAltScreen()) continue;
@@ -837,6 +951,53 @@ fn tintBorderCell(
     renderer.setVaxisCell(x, y, cell);
 }
 
+fn borderAlphaAt(
+    mode: BorderMode,
+    base_alpha: u8,
+    pos: u16,
+    span: u16,
+    dir: i8,
+    edge_bit: u16,
+    perim_p: u16,
+    axis_x: u16,
+    axis_y: u16,
+) u8 {
+    if (base_alpha == 0) return 0;
+    return switch (mode) {
+        .solid => base_alpha,
+        .edge => if ((pos & edge_bit) != 0) base_alpha else 0,
+        .progress => if (perim_p <= pos) base_alpha else @max(base_alpha / 5, 1),
+        .chase => blk: {
+            const sp: u32 = @max(@as(u32, span), 40);
+            const p: u32 = perim_p;
+            const head: u32 = pos % 1000;
+            const dist: u32 = if (dir >= 0)
+                (if (head >= p) head - p else 1000 + head - p)
+            else
+                (if (p >= head) p - head else 1000 + p - head);
+            if (dist < sp) {
+                const remain = sp - dist;
+                const floor_a: u32 = @as(u32, base_alpha) / 4;
+                const boost = ((@as(u32, base_alpha) - floor_a) * remain) / sp;
+                break :blk @intCast(@min(floor_a + boost, 100));
+            }
+            break :blk @as(u8, @intCast(@as(u32, base_alpha) / 5));
+        },
+        .sweep => blk: {
+            const vertical = (dir == 2 or dir == -2);
+            const u: i32 = if (vertical) @as(i32, axis_y) else @as(i32, axis_x);
+            const sp: u32 = @max(@as(u32, span), 60);
+            const forward = (dir >= 0);
+            const behind: i32 = if (forward) @as(i32, pos) - u else u - @as(i32, pos);
+            if (behind >= 0 and @as(u32, @intCast(behind)) < sp) {
+                const remain = sp - @as(u32, @intCast(behind));
+                break :blk @intCast((@as(u32, base_alpha) * remain) / sp);
+            }
+            break :blk 0;
+        },
+    };
+}
+
 fn tintPaneBorder(
     state: *State,
     renderer: *Renderer,
@@ -844,7 +1005,7 @@ fn tintPaneBorder(
     is_float: bool,
     active_tab: usize,
     rgb: core.palette.RGB,
-    alpha: u8,
+    layer: *const Layer,
     default_fg: core.palette.RGB,
 ) void {
     const bx: i32 = if (is_float) @intCast(state.paneBorderX(pane)) else @as(i32, pane.x) - 1;
@@ -859,21 +1020,31 @@ fn tintPaneBorder(
     const x1 = bx + bw - 1;
     const y0 = by;
     const y1 = by + bh - 1;
+    const perim: u32 = @intCast(@max(2 * (bw - 1) + 2 * (bh - 1), 1));
+    const w_span: u32 = @intCast(@max(bw - 1, 1));
+    const h_span: u32 = @intCast(@max(bh - 1, 1));
 
     var x = x0;
     while (x <= x1) : (x += 1) {
         if (x >= 0 and x < max_x) {
             const ux: u16 = @intCast(x);
+            const dx: u32 = @intCast(x - x0);
+            const ax: u16 = @intCast((dx * 1000) / w_span);
             if (y0 >= 0 and y0 < max_y) {
                 const uy: u16 = @intCast(y0);
                 if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
-                    tintBorderCell(renderer, ux, uy, rgb, alpha, default_fg);
+                    const pp: u16 = @intCast((dx * 1000) / perim);
+                    const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 1, pp, ax, 0);
+                    if (a > 0) tintBorderCell(renderer, ux, uy, rgb, a, default_fg);
                 }
             }
             if (y1 >= 0 and y1 < max_y) {
                 const uy: u16 = @intCast(y1);
                 if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
-                    tintBorderCell(renderer, ux, uy, rgb, alpha, default_fg);
+                    const step: u32 = w_span + h_span + (w_span - dx);
+                    const pp: u16 = @intCast((step * 1000) / perim);
+                    const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 2, pp, ax, 1000);
+                    if (a > 0) tintBorderCell(renderer, ux, uy, rgb, a, default_fg);
                 }
             }
         }
@@ -883,16 +1054,24 @@ fn tintPaneBorder(
     while (y < y1) : (y += 1) {
         if (y >= 0 and y < max_y) {
             const uy: u16 = @intCast(y);
+            const dy: u32 = @intCast(y - y0);
+            const ay: u16 = @intCast((dy * 1000) / h_span);
             if (x0 >= 0 and x0 < max_x) {
                 const ux: u16 = @intCast(x0);
                 if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
-                    tintBorderCell(renderer, ux, uy, rgb, alpha, default_fg);
+                    const step: u32 = 2 * w_span + h_span + (h_span - dy);
+                    const pp: u16 = @intCast((step * 1000) / perim);
+                    const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 4, pp, 0, ay);
+                    if (a > 0) tintBorderCell(renderer, ux, uy, rgb, a, default_fg);
                 }
             }
             if (x1 >= 0 and x1 < max_x) {
                 const ux: u16 = @intCast(x1);
                 if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
-                    tintBorderCell(renderer, ux, uy, rgb, alpha, default_fg);
+                    const step: u32 = w_span + dy;
+                    const pp: u16 = @intCast((step * 1000) / perim);
+                    const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 8, pp, 1000, ay);
+                    if (a > 0) tintBorderCell(renderer, ux, uy, rgb, a, default_fg);
                 }
             }
         }
@@ -1070,4 +1249,32 @@ test "parseHexRgb and sparse layer response decoding" {
     try std.testing.expect(isBoxDrawing("─"));
     try std.testing.expect(isBoxDrawing("╭"));
     try std.testing.expect(!isBoxDrawing("a"));
+}
+
+test "border modes decode and compute per-edge alpha" {
+    var eng = OverlayEngine.init(std.testing.allocator);
+    defer eng.deinit();
+    const reply =
+        "{\"ok\":true,\"version\":1,\"active\":true,\"next_frame_ms\":16,\"layers\":[" ++
+        "{\"name\":\"spark\",\"pane\":\"0123456789abcdef0123456789abcdef\"," ++
+        "\"border\":\"#50d8ff\",\"border_alpha\":90,\"border_mode\":\"chase\"," ++
+        "\"border_pos\":250,\"border_span\":200,\"border_dir\":1,\"cells\":[]}" ++
+        "]}";
+    eng.applyResponse(reply, 1000);
+    try std.testing.expectEqual(@as(usize, 1), eng.layers.items.len);
+    const layer = eng.layers.items[0];
+    try std.testing.expectEqual(BorderMode.chase, layer.border_mode);
+    try std.testing.expectEqual(@as(u16, 250), layer.border_pos);
+    try std.testing.expectEqual(@as(u16, 200), layer.border_span);
+    try std.testing.expectEqual(@as(i8, 1), layer.border_dir);
+
+    try std.testing.expectEqual(@as(u8, 90), borderAlphaAt(.solid, 90, 0, 0, 1, 1, 500, 500, 0));
+    try std.testing.expectEqual(@as(u8, 90), borderAlphaAt(.edge, 90, 1, 0, 1, 1, 0, 0, 0));
+    try std.testing.expectEqual(@as(u8, 0), borderAlphaAt(.edge, 90, 1, 0, 1, 2, 0, 0, 0));
+    try std.testing.expectEqual(@as(u8, 90), borderAlphaAt(.progress, 90, 500, 0, 1, 1, 400, 0, 0));
+    try std.testing.expect(borderAlphaAt(.progress, 90, 500, 0, 1, 1, 800, 0, 0) < 30);
+    try std.testing.expectEqual(@as(u8, 90), borderAlphaAt(.chase, 90, 250, 200, 1, 1, 250, 0, 0));
+    try std.testing.expect(borderAlphaAt(.chase, 90, 250, 200, 1, 1, 700, 0, 0) < 30);
+    try std.testing.expectEqual(@as(u8, 90), borderAlphaAt(.sweep, 90, 500, 200, 1, 1, 0, 500, 0));
+    try std.testing.expectEqual(@as(u8, 0), borderAlphaAt(.sweep, 90, 500, 200, 1, 1, 0, 900, 0));
 }
