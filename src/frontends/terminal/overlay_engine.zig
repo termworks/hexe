@@ -434,31 +434,43 @@ pub const OverlayEngine = struct {
             .is_float = isFloatPane(state, fp),
         };
 
-        // 1. Focus & float family chip transitions.
+        const chip_changed = blk: {
+            if (state.familyRootOf(fp)) |root| {
+                const idx: u8 = if (state.paneFloatState(fp)) |fs| fs.family_index else 0;
+                if (self.last_family_root) |prev_root| {
+                    break :blk std.mem.eql(u8, &prev_root, &root) and idx != self.last_family_idx;
+                }
+            }
+            break :blk false;
+        };
+
+        // 1. Focus & float family chip transitions (skip focus event on tab/chip switch).
         const focus_changed = if (self.last_focused_uuid) |prev|
             !std.mem.eql(u8, &prev, &fp.uuid)
         else
             false;
         if (focus_changed) {
             self.last_focused_uuid = fp.uuid;
-            if (!tab_changed and self.last_focused_rect != null and !self.last_focused_rect.?.is_float and !cur_rect.is_float) {
-                const pr = self.last_focused_rect.?;
-                if (std.fmt.bufPrint(&buf, "{{\"action\":\"focus\",\"prev_x\":{d},\"prev_y\":{d},\"prev_w\":{d},\"prev_h\":{d},\"next_x\":{d},\"next_y\":{d},\"next_w\":{d},\"next_h\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
-                    pr.x,
-                    pr.y,
-                    pr.w,
-                    pr.h,
-                    cur_rect.x,
-                    cur_rect.y,
-                    cur_rect.w,
-                    cur_rect.h,
-                    state.term_width,
-                    state.term_height,
-                })) |js| {
-                    self.pushEvent(fp.uuid, "pane", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
-                } else |_| {}
-            } else {
-                self.pushEvent(fp.uuid, "pane", cur.x, cur.y, fp.width, fp.height, alt, true, "{\"action\":\"focus\"}", now_ms);
+            if (!tab_changed and !count_changed and !chip_changed) {
+                if (self.last_focused_rect != null and !self.last_focused_rect.?.is_float and !cur_rect.is_float) {
+                    const pr = self.last_focused_rect.?;
+                    if (std.fmt.bufPrint(&buf, "{{\"action\":\"focus\",\"prev_x\":{d},\"prev_y\":{d},\"prev_w\":{d},\"prev_h\":{d},\"next_x\":{d},\"next_y\":{d},\"next_w\":{d},\"next_h\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
+                        pr.x,
+                        pr.y,
+                        pr.w,
+                        pr.h,
+                        cur_rect.x,
+                        cur_rect.y,
+                        cur_rect.w,
+                        cur_rect.h,
+                        state.term_width,
+                        state.term_height,
+                    })) |js| {
+                        self.pushEvent(fp.uuid, "pane", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
+                    } else |_| {}
+                } else {
+                    self.pushEvent(fp.uuid, "pane", cur.x, cur.y, fp.width, fp.height, alt, true, "{\"action\":\"focus\"}", now_ms);
+                }
             }
         } else if (self.last_focused_uuid == null) {
             self.last_focused_uuid = fp.uuid;
