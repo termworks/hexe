@@ -106,6 +106,8 @@ pub const Pane = struct {
 
     // Is this pane focused?
     focused: bool = false,
+    focus_reported: ?bool = null,
+    focus_sync_needed: bool = false,
     // Tracks whether we saw a clear-screen sequence in the last output.
     did_clear: bool = false,
     did_full_clear: bool = false,
@@ -359,6 +361,8 @@ pub const Pane = struct {
 
         self.did_clear = false;
         self.did_full_clear = false;
+        self.focus_reported = null;
+        self.focus_sync_needed = false;
         self.esc_tail = .{ 0, 0, 0 };
         self.esc_tail_len = 0;
         self.osc_in_progress = false;
@@ -392,6 +396,8 @@ pub const Pane = struct {
     pub fn feedPodOutput(self: *Pane, data: []const u8) void {
         self.did_clear = false;
         self.did_full_clear = false;
+        self.focus_reported = null;
+        self.focus_sync_needed = false;
         pane_output.feedOutput(self, data);
     }
 
@@ -420,6 +426,12 @@ pub const Pane = struct {
 
     pub fn syncBackendSize(self: *Pane) void {
         self.sendResizeToPod(self.width, self.height);
+    }
+
+    pub fn takeFocusSyncNeeded(self: *Pane) bool {
+        if (!self.focus_sync_needed) return false;
+        self.focus_sync_needed = false;
+        return true;
     }
 
     pub fn takeFullClear(self: *Pane) ?struct { x: u16, y: u16 } {

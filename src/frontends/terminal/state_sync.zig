@@ -136,11 +136,16 @@ pub fn syncPaneAux(self: anytype, pane: *Pane, created_from: ?[32]u8) void {
 pub fn sendFocusEventToPane(self: anytype, pane: *Pane, event: core.vt.ghostty.input.FocusEvent) void {
     const gained = event == .gained;
     pane.vt.terminal.flags.focused = gained;
-    if (!pane.vt.terminal.modes.get(.focus_event)) return;
+    if (!pane.vt.terminal.modes.get(.focus_event)) {
+        pane.focus_reported = null;
+        return;
+    }
+    if (pane.focus_reported == gained) return;
     var buf: [core.vt.ghostty.input.max_focus_encode_size]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buf);
     core.vt.ghostty.input.encodeFocus(&writer, event) catch return;
     self.writePaneInput(pane, writer.buffered());
+    pane.focus_reported = gained;
 }
 
 pub fn unfocusAllPanes(self: anytype) void {
@@ -155,9 +160,8 @@ fn unfocusAllPanesExcept(self: anytype, keep: ?*const Pane) void {
         while (pane_it.next()) |p| {
             if (keep != null and p.* == keep.?) continue;
             if (p.*.uuid[0] != 0) {
-                const was_focused = p.*.focused;
                 p.*.focused = false;
-                if (was_focused) sendFocusEventToPane(self, p.*, .lost);
+                sendFocusEventToPane(self, p.*, .lost);
                 const pane_type: FrontendRuntime.PaneType = if (self.paneIsFloating(p.*)) .float else .split;
                 const cursor = p.*.getCursorPos();
                 const cursor_style = p.*.vt.getCursorStyle();
@@ -192,9 +196,8 @@ fn unfocusAllPanesExcept(self: anytype, keep: ?*const Pane) void {
     for (self.view.float_views.items) |fp| {
         if (keep != null and fp == keep.?) continue;
         if (fp.uuid[0] != 0) {
-            const was_focused = fp.focused;
             fp.focused = false;
-            if (was_focused) sendFocusEventToPane(self, fp, .lost);
+            sendFocusEventToPane(self, fp, .lost);
             const cursor = fp.getCursorPos();
             const cursor_style = fp.vt.getCursorStyle();
             const cursor_visible = fp.vt.isCursorVisible();
@@ -254,11 +257,10 @@ pub fn syncPaneFocus(self: anytype, pane: *Pane, focused_from: ?[32]u8) void {
     if (!self.runtime.isConnected()) return;
     if (pane.uuid[0] == 0) return;
 
-    const was_focused = pane.focused;
     unfocusAllPanesExcept(self, pane);
 
     pane.focused = true;
-    if (!was_focused) sendFocusEventToPane(self, pane, .gained);
+    sendFocusEventToPane(self, pane, if (self.host_focused) .gained else .lost);
     const pane_type: FrontendRuntime.PaneType = if (self.paneIsFloating(pane)) .float else .split;
     const cursor = pane.getCursorPos();
     const cursor_style = pane.vt.getCursorStyle();

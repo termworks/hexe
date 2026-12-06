@@ -10,6 +10,7 @@ const host_colors = @import("host_colors.zig");
 const HostHooks = @import("loop_host_hooks.zig").HostHooks;
 const terminal_main = @import("main.zig");
 const loop_ipc = @import("loop_ipc.zig");
+const state_sync = @import("state_sync.zig");
 
 // SES fd watchers use heap-allocated per-connection nodes (the same model as
 // the SES daemon's watchers). The completion handed to io_uring must stay
@@ -149,6 +150,17 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
                 core.compat.milliTimestamp(),
             );
             if (state.overlay_engine.takeChanged()) state.needs_render = true;
+        }
+    }
+
+    if (pane.takeFocusSyncNeeded()) {
+        if (!pane.backlog_replaying) {
+            const focused = if (state.getCurrentFocusedUuid()) |fu|
+                std.mem.eql(u8, &fu, &pane.uuid)
+            else
+                pane.focused;
+            pane.focus_reported = null;
+            state_sync.sendFocusEventToPane(state, pane, if (focused and state.host_focused) .gained else .lost);
         }
     }
 

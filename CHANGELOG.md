@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.13] - 2026-12-06
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Sync DECSET 1004 focus reliably
+- Passive native kitty block cursor
+
 ## [0.8.12] - 2026-12-06
 
 ### <!-- 1 -->🐛 Bug Fixes

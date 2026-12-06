@@ -48,10 +48,14 @@ fn feedVtOutput(self: *Pane, data: []const u8, pre_x: u16, pre_y: u16) void {
 
 fn feedVtSegments(self: *Pane, data: []const u8, pre_x: u16, pre_y: u16) void {
     if (data.len == 0) return;
+    const prev_focus_ev = self.vt.terminal.modes.get(.focus_event);
     self.vt.feed(data) catch |err| {
         core.logging.logError("terminal", "pane VT feed failed", err);
         return;
     };
+    if (!prev_focus_ev and self.vt.terminal.modes.get(.focus_event) and !self.backlog_replaying) {
+        self.focus_sync_needed = true;
+    }
     processVtOutput(self, data, pre_x, pre_y);
     sendPtyResponses(self);
 }
