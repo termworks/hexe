@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.8] - 2026-12-06
+
+### <!-- 0 -->⛰️  Features
+
+- Emit float show and hide events
+
 ## [0.8.7] - 2026-12-06
 
 ### <!-- 1 -->🐛 Bug Fixes
