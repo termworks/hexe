@@ -167,6 +167,9 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
             switch (ev) {
                 .bell => {
                     state.overlay_engine.pushPaneEvent(pane, "pane", focused, "{\"action\":\"bell\"}", now_vt_ms);
+                    if (!focused) {
+                        state.overlay_engine.noteTabBell(state, pane, now_vt_ms);
+                    }
                     if (state.config._lua_runtime) |rt| {
                         if (has_subs or lua_events.hasHandlers(rt, "pane_bell")) {
                             lua_events.emit(state, rt, "pane_bell", &.{

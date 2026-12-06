@@ -218,7 +218,9 @@ pub fn moveTabLeft(state: *State) void {
     if (n <= 1) return;
     const cur = state.activeTabIndex();
     if (cur == 0) return;
-    _ = state.moveTab(cur, cur - 1);
+    if (state.moveTab(cur, cur - 1)) {
+        state.overlay_engine.noteTabMove(state, -1, core.compat.milliTimestamp());
+    }
 }
 
 /// Move the active tab one slot right.
@@ -227,7 +229,9 @@ pub fn moveTabRight(state: *State) void {
     if (n <= 1) return;
     const cur = state.activeTabIndex();
     if (cur + 1 >= n) return;
-    _ = state.moveTab(cur, cur + 1);
+    if (state.moveTab(cur, cur + 1)) {
+        state.overlay_engine.noteTabMove(state, 1, core.compat.milliTimestamp());
+    }
 }
 
 fn getCurrentFocusedPane(state: *State) ?*Pane {

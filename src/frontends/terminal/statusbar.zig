@@ -404,7 +404,7 @@ fn currentHits(state: *State, config: *const core.Config, term_width: u16, tabs:
     return iter;
 }
 
-const TabSpan = struct {
+pub const TabSpan = struct {
     x: u16 = 0,
     w: u16 = 0,
 };
@@ -432,6 +432,91 @@ fn matchTabRunSpans(
         rx +|= run_w;
     }
     return matched == tab_names.len;
+}
+
+/// Resolve the screen column span of `target_tab` in the drawn status bar.
+pub fn tabSpan(
+    state: *State,
+    config: *const core.Config,
+    tabs: anytype,
+    active_tab: usize,
+    session_name: []const u8,
+    target_tab: usize,
+) ?TabSpan {
+    if (!config.tabs.status.enabled or target_tab >= tabs.items.len) return null;
+
+    var hits = currentHits(state, config, state.term_width, tabs, active_tab, session_name);
+    while (hits.next()) |hit| {
+        const action = hit.actionFor(0);
+        if (!std.mem.startsWith(u8, action, TAB_SELECT_PREFIX)) continue;
+        const n = std.fmt.parseInt(usize, action[TAB_SELECT_PREFIX.len..], 10) catch continue;
+        if (n == target_tab + 1 and hit.width > 0) {
+            return .{ .x = hit.x, .w = hit.width };
+        }
+    }
+
+    const registry = regions.active orelse return fallbackTabSpan(state, tabs.items.len, target_tab);
+    const cfg = &config.tabs.status;
+    var tab_names: [16][]const u8 = undefined;
+    var tab_name_bufs: [16][96]u8 = undefined;
+    var tab_indices: [16]usize = undefined;
+    var count: usize = 0;
+    for (tabs.items, 0..) |*tab, ti| {
+        if (count < tab_names.len) {
+            tab_names[count] = tabTitleForDisplay(state, ti, tab, true, &tab_name_bufs[count]);
+            tab_indices[count] = ti;
+            count += 1;
+        } else if (ti == active_tab) {
+            tab_names[tab_names.len - 1] = tabTitleForDisplay(state, ti, tab, true, &tab_name_bufs[tab_names.len - 1]);
+            tab_indices[tab_indices.len - 1] = ti;
+        }
+    }
+    if (count == 0) return null;
+
+    var ctx_tabs: [16][]const u8 = undefined;
+    var ctx_tab_bufs: [16][96]u8 = undefined;
+    const ctx = buildContext(state, tabs, active_tab, session_name, &ctx_tabs, &ctx_tab_bufs);
+
+    const bar_x = state.statusBarX();
+    const bar_w = state.statusBarWidth();
+    var spans: [16]TabSpan = undefined;
+    if (!cfg.zonesEnabled()) {
+        const snap = registry.snapshot(specFor(cfg, cfg.view, bar_w, 1), ctx);
+        if (snap.done and snap.runs.len > 0 and matchTabRunSpans(snap.runs, bar_x, bar_w, tab_names[0..count], spans[0..count])) {
+            for (0..count) |k| {
+                if (tab_indices[k] == target_tab) return spans[k];
+            }
+        }
+        return fallbackTabSpan(state, tabs.items.len, target_tab);
+    }
+
+    const order = [_]usize{ 1, 0, 2 };
+    for (order) |zi| {
+        const slot = drawn_slots[zi];
+        if (!slot.drawn or slot.width == 0) continue;
+        const zone: layout.Zone = @enumFromInt(zi);
+        const view = zoneView(cfg, zone) orelse continue;
+        const snap = registry.snapshot(zoneSpec(cfg, zone, view, bar_w), ctx);
+        if (!snap.done or snap.runs.len == 0) continue;
+        if (!matchTabRunSpans(snap.runs, slot.x, slot.width, tab_names[0..count], spans[0..count])) continue;
+        for (0..count) |k| {
+            if (tab_indices[k] == target_tab) return spans[k];
+        }
+        break;
+    }
+    return fallbackTabSpan(state, tabs.items.len, target_tab);
+}
+
+fn fallbackTabSpan(state: *const State, tab_count: usize, target_tab: usize) TabSpan {
+    const slot = drawn_slots[1];
+    const origin: u16 = if (slot.drawn and slot.width > 0) slot.x else state.statusBarX();
+    const width: u16 = if (slot.drawn and slot.width > 0) slot.width else state.statusBarWidth();
+    const n: u16 = @intCast(@max(tab_count, 1));
+    const pill_w: u16 = @max(@min(width / n, 12), 4);
+    const total_w: u16 = @min(pill_w *| n, width);
+    const start_x: u16 = origin +| ((width -| total_w) / 2);
+    const idx: u16 = @intCast(@min(target_tab, tab_count -| 1));
+    return .{ .x = start_x +| (idx *| pill_w), .w = pill_w };
 }
 
 fn hitTestTabByRuns(

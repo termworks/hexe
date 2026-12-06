@@ -14,6 +14,22 @@ const State = @import("state.zig").State;
 const Pane = @import("pane.zig").Pane;
 const Renderer = @import("render_core.zig").Renderer;
 const float_util = @import("float_util.zig");
+const host_colors_mod = @import("host_colors.zig");
+const statusbar = @import("statusbar.zig");
+
+const PaneRect = struct {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    is_float: bool,
+};
+
+const TabCoords = struct {
+    x: u16,
+    w: u16,
+    y: u16,
+};
 
 const MAX_FRAME: usize = 512 * 1024;
 const MAX_QUEUED_EVENTS: usize = 32;
@@ -108,7 +124,11 @@ pub const OverlayEngine = struct {
     next_tick_ms: i64 = 0,
     changed: bool = false,
     last_focused_uuid: ?[32]u8 = null,
+    last_focused_rect: ?PaneRect = null,
     last_tab: ?usize = null,
+    last_tab_count: usize = 0,
+    last_palette_gen: u64 = 0,
+    palette_sent: bool = false,
     last_family_root: ?[32]u8 = null,
     last_family_idx: u8 = 0,
     last_zoomed_uuid: ?[32]u8 = null,
@@ -222,23 +242,146 @@ pub const OverlayEngine = struct {
 
     pub fn noteSplit(self: *OverlayEngine, state: *State, pane: *Pane, axis: []const u8, now_ms: i64) void {
         self.configure(state.config.tabs.status.exec);
-        var buf: [64]u8 = undefined;
-        if (std.fmt.bufPrint(&buf, "{{\"action\":\"split\",\"axis\":\"{s}\"}}", .{axis})) |js| {
+        const is_h = std.mem.eql(u8, axis, "h");
+        const div_x: u16 = if (is_h) pane.x -| 1 else pane.x;
+        const div_y: u16 = if (is_h) pane.y else pane.y -| 1;
+        const div_len: u16 = if (is_h) pane.height else pane.width;
+        var buf: [192]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{{\"action\":\"split\",\"axis\":\"{s}\",\"div_x\":{d},\"div_y\":{d},\"div_len\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
+            axis,
+            div_x,
+            div_y,
+            div_len,
+            state.term_width,
+            state.term_height,
+        })) |js| {
             self.pushPaneEvent(pane, "pane", true, js, now_ms);
         } else |_| {}
     }
 
     pub fn noteResize(self: *OverlayEngine, state: *State, pane: *Pane, edge: []const u8, now_ms: i64) void {
         self.configure(state.config.tabs.status.exec);
-        var buf: [64]u8 = undefined;
-        if (std.fmt.bufPrint(&buf, "{{\"action\":\"resize\",\"edge\":\"{s}\"}}", .{edge})) |js| {
+        const is_left = std.mem.eql(u8, edge, "left");
+        const is_right = std.mem.eql(u8, edge, "right");
+        const is_up = std.mem.eql(u8, edge, "up");
+        const axis: []const u8 = if (is_left or is_right) "h" else "v";
+        const div_x: u16 = if (is_left) pane.x -| 1 else if (is_right) pane.x +| pane.width else pane.x;
+        const div_y: u16 = if (is_up) pane.y -| 1 else if (!is_left and !is_right) pane.y +| pane.height else pane.y;
+        const div_len: u16 = if (is_left or is_right) pane.height else pane.width;
+        var buf: [200]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{{\"action\":\"resize\",\"edge\":\"{s}\",\"axis\":\"{s}\",\"div_x\":{d},\"div_y\":{d},\"div_len\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
+            edge,
+            axis,
+            div_x,
+            div_y,
+            div_len,
+            state.term_width,
+            state.term_height,
+        })) |js| {
             self.pushPaneEvent(pane, "pane", true, js, now_ms);
         } else |_| {}
     }
 
     pub fn noteFloatShow(self: *OverlayEngine, state: *State, pane: *Pane, now_ms: i64) void {
         self.configure(state.config.tabs.status.exec);
-        self.pushPaneEvent(pane, "pane", true, "{\"action\":\"float_show\"}", now_ms);
+        var buf: [160]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{{\"action\":\"float_show\",\"fx\":{d},\"fy\":{d},\"fw\":{d},\"fh\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
+            state.paneBorderX(pane),
+            state.paneBorderY(pane),
+            state.paneBorderW(pane),
+            state.paneBorderH(pane),
+            state.term_width,
+            state.term_height,
+        })) |js| {
+            self.pushPaneEvent(pane, "pane", true, js, now_ms);
+        } else |_| {}
+    }
+
+    pub fn noteTabMove(self: *OverlayEngine, state: *State, dir: i8, now_ms: i64) void {
+        self.configure(state.config.tabs.status.exec);
+        if (self.exec_cmd == null) return;
+        const fu = state.getCurrentFocusedUuid() orelse return;
+        const fp = state.findPaneByUuid(fu) orelse return;
+        const cur_tab = state.activeTabIndex();
+        const count = state.view.tab_views.items.len;
+        const tc = tabCoordsFor(state, cur_tab);
+        const cur = fp.vt.getCursor();
+        var buf: [224]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{{\"action\":\"tab\",\"kind\":\"move\",\"dir\":{d},\"tab\":{d},\"count\":{d},\"tab_x\":{d},\"tab_w\":{d},\"tab_y\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
+            dir,
+            cur_tab + 1,
+            count,
+            tc.x,
+            tc.w,
+            tc.y,
+            state.term_width,
+            state.term_height,
+        })) |js| {
+            self.pushEvent(fp.uuid, "mux", cur.x, cur.y, fp.width, fp.height, fp.vt.inAltScreen(), true, js, now_ms);
+        } else |_| {}
+        self.last_tab = cur_tab;
+        self.last_tab_count = count;
+    }
+
+    pub fn noteBarClick(self: *OverlayEngine, state: *State, x: u16, y: u16, now_ms: i64) void {
+        self.configure(state.config.tabs.status.exec);
+        if (self.exec_cmd == null) return;
+        const fu = state.getCurrentFocusedUuid() orelse return;
+        const fp = state.findPaneByUuid(fu) orelse return;
+        const cur = fp.vt.getCursor();
+        var buf: [160]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{{\"action\":\"bar_click\",\"x\":{d},\"y\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
+            x,
+            y,
+            state.term_width,
+            state.term_height,
+        })) |js| {
+            self.pushEvent(fp.uuid, "mux", cur.x, cur.y, fp.width, fp.height, fp.vt.inAltScreen(), true, js, now_ms);
+        } else |_| {}
+    }
+
+    pub fn noteTabBell(self: *OverlayEngine, state: *State, pane: *Pane, now_ms: i64) void {
+        self.configure(state.config.tabs.status.exec);
+        if (self.exec_cmd == null) return;
+        const active_tab = state.activeTabIndex();
+        var owner_tab: ?usize = null;
+        for (state.view.tab_views.items, 0..) |*tv, ti| {
+            var it = tv.layout.splitIterator();
+            while (it.next()) |pane_ptr| {
+                if (std.mem.eql(u8, &pane_ptr.*.uuid, &pane.uuid)) {
+                    owner_tab = ti;
+                    break;
+                }
+            }
+            if (owner_tab != null) break;
+        }
+        const ti = owner_tab orelse return;
+        if (ti == active_tab) return;
+        const tc = tabCoordsFor(state, ti);
+        const cur = pane.vt.getCursor();
+        var buf: [224]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{{\"action\":\"tab\",\"kind\":\"bell\",\"dir\":0,\"tab\":{d},\"count\":{d},\"tab_x\":{d},\"tab_w\":{d},\"tab_y\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
+            ti + 1,
+            state.view.tab_views.items.len,
+            tc.x,
+            tc.w,
+            tc.y,
+            state.term_width,
+            state.term_height,
+        })) |js| {
+            self.pushEvent(pane.uuid, "mux", cur.x, cur.y, pane.width, pane.height, pane.vt.inAltScreen(), false, js, now_ms);
+        } else |_| {}
+    }
+
+    /// Push live host terminal palette colors to the overlay engine on attach or theme change.
+    pub fn syncPalette(self: *OverlayEngine, state: *State, now_ms: i64) void {
+        if (self.exec_cmd == null) return;
+        if (self.palette_sent and self.last_palette_gen == state.host_colors.generation) return;
+        const frame = buildPaletteFrame(self.allocator, &state.host_colors) catch return orelse return;
+        self.enqueueFrame(frame);
+        self.palette_sent = true;
+        self.last_palette_gen = state.host_colors.generation;
+        self.poll(now_ms);
     }
 
     pub fn notePromptJump(self: *OverlayEngine, state: *State, pane: *Pane, dir: i8, now_ms: i64) void {
@@ -271,26 +414,72 @@ pub const OverlayEngine = struct {
     pub fn syncState(self: *OverlayEngine, state: *State, now_ms: i64) void {
         self.configure(state.config.tabs.status.exec);
         if (self.exec_cmd == null) return;
+        self.syncPalette(state, now_ms);
 
         const fu = state.getCurrentFocusedUuid() orelse return;
         const fp = state.findPaneByUuid(fu) orelse return;
         const cur = fp.vt.getCursor();
         const alt = fp.vt.inAltScreen();
-        var buf: [256]u8 = undefined;
+        var buf: [288]u8 = undefined;
+
+        const cur_tab = state.activeTabIndex();
+        const cur_count = state.view.tab_views.items.len;
+        const tab_changed = if (self.last_tab) |prev_tab| prev_tab != cur_tab else false;
+        const count_changed = self.last_tab != null and cur_count != self.last_tab_count;
+        const cur_rect: PaneRect = .{
+            .x = fp.x,
+            .y = fp.y,
+            .w = fp.width,
+            .h = fp.height,
+            .is_float = isFloatPane(state, fp),
+        };
 
         // 1. Focus & float family chip transitions.
         const focus_changed = if (self.last_focused_uuid) |prev|
             !std.mem.eql(u8, &prev, &fp.uuid)
         else
             false;
-        self.noteFocus(fp.uuid, cur.x, cur.y, fp.width, fp.height, alt, now_ms);
+        if (focus_changed) {
+            self.last_focused_uuid = fp.uuid;
+            if (!tab_changed and self.last_focused_rect != null and !self.last_focused_rect.?.is_float and !cur_rect.is_float) {
+                const pr = self.last_focused_rect.?;
+                if (std.fmt.bufPrint(&buf, "{{\"action\":\"focus\",\"prev_x\":{d},\"prev_y\":{d},\"prev_w\":{d},\"prev_h\":{d},\"next_x\":{d},\"next_y\":{d},\"next_w\":{d},\"next_h\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
+                    pr.x,
+                    pr.y,
+                    pr.w,
+                    pr.h,
+                    cur_rect.x,
+                    cur_rect.y,
+                    cur_rect.w,
+                    cur_rect.h,
+                    state.term_width,
+                    state.term_height,
+                })) |js| {
+                    self.pushEvent(fp.uuid, "pane", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
+                } else |_| {}
+            } else {
+                self.pushEvent(fp.uuid, "pane", cur.x, cur.y, fp.width, fp.height, alt, true, "{\"action\":\"focus\"}", now_ms);
+            }
+        } else if (self.last_focused_uuid == null) {
+            self.last_focused_uuid = fp.uuid;
+        }
+        self.last_focused_rect = cur_rect;
 
         if (state.familyRootOf(fp)) |root| {
             const idx: u8 = if (state.paneFloatState(fp)) |fs| fs.family_index else 0;
             if (self.last_family_root) |prev_root| {
                 if (std.mem.eql(u8, &prev_root, &root) and idx != self.last_family_idx) {
                     const dir: i8 = if (idx > self.last_family_idx) 1 else -1;
-                    if (std.fmt.bufPrint(&buf, "{{\"action\":\"chip\",\"dir\":{d},\"index\":{d}}}", .{ dir, idx })) |js| {
+                    if (std.fmt.bufPrint(&buf, "{{\"action\":\"chip\",\"dir\":{d},\"index\":{d},\"fx\":{d},\"fy\":{d},\"fw\":{d},\"fh\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
+                        dir,
+                        idx,
+                        state.paneBorderX(fp),
+                        state.paneBorderY(fp),
+                        state.paneBorderW(fp),
+                        state.paneBorderH(fp),
+                        state.term_width,
+                        state.term_height,
+                    })) |js| {
                         self.pushEvent(fp.uuid, "mux", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
                     } else |_| {}
                 }
@@ -303,16 +492,34 @@ pub const OverlayEngine = struct {
         }
 
         // 2. Active tab transition.
-        const cur_tab = state.activeTabIndex();
-        const tab_changed = if (self.last_tab) |prev_tab| prev_tab != cur_tab else false;
-        if (tab_changed) {
-            const dir: i8 = if (cur_tab > self.last_tab.?) 1 else -1;
-            const count = state.view.tab_views.items.len;
-            if (std.fmt.bufPrint(&buf, "{{\"action\":\"tab\",\"dir\":{d},\"tab\":{d},\"count\":{d}}}", .{ dir, cur_tab + 1, count })) |js| {
+        if (tab_changed or count_changed) {
+            const dir: i8 = if (self.last_tab) |prev_tab|
+                (if (cur_tab > prev_tab) @as(i8, 1) else if (cur_tab < prev_tab) @as(i8, -1) else @as(i8, 0))
+            else
+                0;
+            const kind: []const u8 = if (cur_count > self.last_tab_count)
+                "new"
+            else if (cur_count < self.last_tab_count)
+                "close"
+            else
+                "switch";
+            const tc = tabCoordsFor(state, cur_tab);
+            if (std.fmt.bufPrint(&buf, "{{\"action\":\"tab\",\"kind\":\"{s}\",\"dir\":{d},\"tab\":{d},\"count\":{d},\"tab_x\":{d},\"tab_w\":{d},\"tab_y\":{d},\"screen_w\":{d},\"screen_h\":{d}}}", .{
+                kind,
+                dir,
+                cur_tab + 1,
+                cur_count,
+                tc.x,
+                tc.w,
+                tc.y,
+                state.term_width,
+                state.term_height,
+            })) |js| {
                 self.pushEvent(fp.uuid, "mux", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
             } else |_| {}
         }
         self.last_tab = cur_tab;
+        self.last_tab_count = cur_count;
 
         // 3. Pane zoom transition.
         const zoom_changed = blk: {
@@ -634,6 +841,7 @@ pub const OverlayEngine = struct {
         const root = parsed.value.object;
         const ok_v = root.get("ok") orelse return;
         if (ok_v != .bool or !ok_v.bool) return;
+        if (root.get("layers") == null and root.get("active") == null) return;
 
         const was_nonempty = self.layers.items.len > 0;
         self.clearLayers();
@@ -829,6 +1037,7 @@ pub const OverlayEngine = struct {
     }
 
     fn killChild(self: *OverlayEngine) void {
+        self.palette_sent = false;
         const io = self.child orelse return;
         self.child = null;
         core.compat.closeFd(io.stdin);
@@ -840,6 +1049,9 @@ pub const OverlayEngine = struct {
 
 /// Composite all active sparse overlay layers onto `renderer`'s vaxis grid.
 pub fn composite(state: *State, renderer: *Renderer) void {
+    if (state.overlay_engine.exec_cmd != null) {
+        markUsedPalette(&state.host_colors);
+    }
     if (!state.overlay_engine.hasLayers()) return;
     const active_tab = state.activeTabIndex();
     const arena = renderer.frame_arena.allocator();
@@ -868,7 +1080,7 @@ pub fn composite(state: *State, renderer: *Renderer) void {
             }
         } else {
             for (layer.cells.items) |*patch| {
-                if (patch.x >= state.term_width or patch.y >= state.layout_height) continue;
+                if (patch.x >= state.term_width or patch.y >= state.term_height) continue;
                 compositeCell(renderer, arena, patch.x, patch.y, patch, default_fg, default_bg);
             }
         }
@@ -1202,6 +1414,68 @@ fn buildTickFrame(allocator: std.mem.Allocator, now_ms: i64) ![]u8 {
     return frame;
 }
 
+fn tabCoordsFor(state: *State, tab_idx: usize) TabCoords {
+    const bar_y = state.statusBarRow();
+    if (statusbar.tabSpan(state, &state.config, state.view.tab_views, state.activeTabIndex(), state.runtime.sessionName(), tab_idx)) |sp| {
+        return .{ .x = sp.x, .w = @max(sp.w, 1), .y = bar_y };
+    }
+    const bar_x = state.statusBarX();
+    const bar_w = @max(state.statusBarWidth(), 1);
+    const w: u16 = @min(bar_w, 8);
+    return .{ .x = bar_x +| ((bar_w -| w) / 2), .w = w, .y = bar_y };
+}
+
+fn markUsedPalette(hc: *host_colors_mod.HostColors) void {
+    _ = hc.resolveForeground();
+    _ = hc.resolveBackground();
+    for (0..40) |i| _ = hc.resolvePalette(@intCast(i));
+    for (232..256) |i| _ = hc.resolvePalette(@intCast(i));
+}
+
+fn buildPaletteFrame(allocator: std.mem.Allocator, hc: *const host_colors_mod.HostColors) !?[]u8 {
+    var has_any = hc.foreground != null or hc.background != null;
+    if (!has_any) {
+        for (0..40) |i| {
+            if (hc.palette[i] != null) {
+                has_any = true;
+                break;
+            }
+        }
+    }
+    if (!has_any) return null;
+
+    var buf: std.ArrayList(u8) = .empty;
+    errdefer buf.deinit(allocator);
+    try buf.appendSlice(allocator, "\x00\x00\x00\x00{\"op\":\"palette\"");
+    var tmp: [32]u8 = undefined;
+    if (hc.foreground) |fg| {
+        const s = try std.fmt.bufPrint(&tmp, ",\"fg\":\"#{x:0>2}{x:0>2}{x:0>2}\"", .{ fg.r, fg.g, fg.b });
+        try buf.appendSlice(allocator, s);
+    }
+    if (hc.background) |bg| {
+        const s = try std.fmt.bufPrint(&tmp, ",\"bg\":\"#{x:0>2}{x:0>2}{x:0>2}\"", .{ bg.r, bg.g, bg.b });
+        try buf.appendSlice(allocator, s);
+    }
+    try buf.appendSlice(allocator, ",\"colors\":{");
+    var first = true;
+    const ranges = [_][2]usize{ .{ 0, 40 }, .{ 232, 256 } };
+    for (ranges) |r| {
+        for (r[0]..r[1]) |i| {
+            const rgb = hc.palette[i] orelse continue;
+            if (!first) try buf.append(allocator, ',');
+            first = false;
+            const s = try std.fmt.bufPrint(&tmp, "\"{d}\":\"#{x:0>2}{x:0>2}{x:0>2}\"", .{ i, rgb.r, rgb.g, rgb.b });
+            try buf.appendSlice(allocator, s);
+        }
+    }
+    try buf.appendSlice(allocator, "}}");
+
+    const owned = try buf.toOwnedSlice(allocator);
+    const payload_len: u32 = @intCast(owned.len - 4);
+    std.mem.writeInt(u32, owned[0..4], payload_len, .big);
+    return owned;
+}
+
 fn parseHexRgb(s: []const u8) ?core.palette.RGB {
     const hex = if (s.len == 7 and s[0] == '#') s[1..] else if (s.len == 6) s else return null;
     const r = std.fmt.parseUnsigned(u8, hex[0..2], 16) catch return null;
@@ -1324,4 +1598,31 @@ test "border modes decode and compute per-edge alpha" {
     try std.testing.expectEqual(@as(u16, 2), kept.left);
     const collapsed = State.computeEffectiveMargin(cfg, 18, 6, 1);
     try std.testing.expect(collapsed.isZero());
+}
+
+test "palette frame encoding and ack preserves active layers" {
+    var hc: host_colors_mod.HostColors = .{};
+    try std.testing.expect((try buildPaletteFrame(std.testing.allocator, &hc)) == null);
+    hc.foreground = .{ .r = 0xe8, .g = 0xf2, .b = 0xe6 };
+    hc.background = .{ .r = 0x10, .g = 0x16, .b = 0x10 };
+    hc.palette[1] = .{ .r = 0x93, .g = 0xe1, .b = 0x89 };
+    hc.palette[37] = .{ .r = 0xff, .g = 0x54, .b = 0x54 };
+    hc.palette[244] = .{ .r = 0x7a, .g = 0xc8, .b = 0x72 };
+    const frame = (try buildPaletteFrame(std.testing.allocator, &hc)).?;
+    defer std.testing.allocator.free(frame);
+    const payload = frame[4..];
+    try std.testing.expectEqual(@as(u32, @intCast(payload.len)), std.mem.readInt(u32, frame[0..4], .big));
+    try std.testing.expect(std.mem.indexOf(u8, payload, "\"op\":\"palette\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, payload, "\"fg\":\"#e8f2e6\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, payload, "\"1\":\"#93e189\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, payload, "\"37\":\"#ff5454\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, payload, "\"244\":\"#7ac872\"") != null);
+
+    var eng = OverlayEngine.init(std.testing.allocator);
+    defer eng.deinit();
+    eng.applyResponse("{\"ok\":true,\"version\":1,\"active\":true,\"next_frame_ms\":16,\"layers\":[{\"name\":\"spark\",\"cells\":[[5,23,\"⠐\",\"#93e189\",80]]}]}", 1000);
+    try std.testing.expectEqual(@as(usize, 1), eng.layers.items.len);
+    eng.applyResponse("{\"ok\":true,\"version\":1}", 1005);
+    try std.testing.expect(eng.active);
+    try std.testing.expectEqual(@as(usize, 1), eng.layers.items.len);
 }
