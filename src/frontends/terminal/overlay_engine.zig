@@ -96,6 +96,19 @@ pub const OverlayEngine = struct {
     next_tick_ms: i64 = 0,
     changed: bool = false,
     last_focused_uuid: ?[32]u8 = null,
+    last_tab: ?usize = null,
+    last_family_root: ?[32]u8 = null,
+    last_family_idx: u8 = 0,
+    last_zoomed_uuid: ?[32]u8 = null,
+    last_sync_input: bool = false,
+    last_copy_active: bool = false,
+    last_copy_selecting: bool = false,
+    last_search_active: bool = false,
+    last_search_matches: usize = 0,
+    last_search_current: usize = 0,
+    last_password: bool = false,
+    last_scrolled: bool = false,
+    last_html_active: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) OverlayEngine {
         return .{ .allocator = allocator };
@@ -158,6 +171,176 @@ pub const OverlayEngine = struct {
         const c = self.changed;
         self.changed = false;
         return c;
+    }
+
+    /// Emit a pane-scoped event using pane-local cursor coordinates.
+    pub fn pushPaneEvent(
+        self: *OverlayEngine,
+        pane: *Pane,
+        topic: []const u8,
+        focused: bool,
+        data_json: []const u8,
+        now_ms: i64,
+    ) void {
+        if (self.exec_cmd == null) return;
+        const cur = pane.vt.getCursor();
+        self.pushEvent(
+            pane.uuid,
+            topic,
+            cur.x,
+            cur.y,
+            pane.width,
+            pane.height,
+            pane.vt.inAltScreen(),
+            focused,
+            data_json,
+            now_ms,
+        );
+    }
+
+    /// Emit a pane yank notification for clipboard copy actions.
+    pub fn noteYank(self: *OverlayEngine, state: *State, pane: *Pane, byte_len: usize, now_ms: i64) void {
+        self.configure(state.config.tabs.status.exec);
+        var buf: [64]u8 = undefined;
+        if (std.fmt.bufPrint(&buf, "{{\"action\":\"yank\",\"bytes\":{d}}}", .{byte_len})) |js| {
+            self.pushPaneEvent(pane, "pane", true, js, now_ms);
+        } else |_| {}
+    }
+
+    /// Observe edge-triggered multiplexer and pane state transitions.
+    pub fn syncState(self: *OverlayEngine, state: *State, now_ms: i64) void {
+        self.configure(state.config.tabs.status.exec);
+        if (self.exec_cmd == null) return;
+
+        const fu = state.getCurrentFocusedUuid() orelse return;
+        const fp = state.findPaneByUuid(fu) orelse return;
+        const cur = fp.vt.getCursor();
+        const alt = fp.vt.inAltScreen();
+        var buf: [256]u8 = undefined;
+
+        // 1. Focus & float family chip transitions.
+        const focus_changed = if (self.last_focused_uuid) |prev|
+            !std.mem.eql(u8, &prev, &fp.uuid)
+        else
+            false;
+        self.noteFocus(fp.uuid, cur.x, cur.y, fp.width, fp.height, alt, now_ms);
+
+        if (state.familyRootOf(fp)) |root| {
+            const idx: u8 = if (state.paneFloatState(fp)) |fs| fs.family_index else 0;
+            if (self.last_family_root) |prev_root| {
+                if (std.mem.eql(u8, &prev_root, &root) and idx != self.last_family_idx) {
+                    const dir: i8 = if (idx > self.last_family_idx) 1 else -1;
+                    if (std.fmt.bufPrint(&buf, "{{\"action\":\"chip\",\"dir\":{d},\"index\":{d}}}", .{ dir, idx })) |js| {
+                        self.pushEvent(fp.uuid, "mux", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
+                    } else |_| {}
+                }
+            }
+            self.last_family_root = root;
+            self.last_family_idx = idx;
+        } else {
+            self.last_family_root = null;
+            self.last_family_idx = 0;
+        }
+
+        // 2. Active tab transition.
+        const cur_tab = state.activeTabIndex();
+        const tab_changed = if (self.last_tab) |prev_tab| prev_tab != cur_tab else false;
+        if (tab_changed) {
+            const dir: i8 = if (cur_tab > self.last_tab.?) 1 else -1;
+            const count = state.view.tab_views.items.len;
+            if (std.fmt.bufPrint(&buf, "{{\"action\":\"tab\",\"dir\":{d},\"tab\":{d},\"count\":{d}}}", .{ dir, cur_tab + 1, count })) |js| {
+                self.pushEvent(fp.uuid, "mux", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
+            } else |_| {}
+        }
+        self.last_tab = cur_tab;
+
+        // 3. Pane zoom transition.
+        const zoom_changed = blk: {
+            if (self.last_zoomed_uuid == null and state.zoomed_pane_uuid == null) break :blk false;
+            if (self.last_zoomed_uuid != null and state.zoomed_pane_uuid != null) {
+                break :blk !std.mem.eql(u8, &self.last_zoomed_uuid.?, &state.zoomed_pane_uuid.?);
+            }
+            break :blk true;
+        };
+        if (zoom_changed) {
+            if (self.last_zoomed_uuid) |old_z| {
+                if (state.findPaneByUuid(old_z)) |op| {
+                    self.pushPaneEvent(op, "pane", std.mem.eql(u8, &old_z, &fp.uuid), "{\"action\":\"zoom\",\"active\":false}", now_ms);
+                }
+            }
+            if (state.zoomed_pane_uuid) |new_z| {
+                if (state.findPaneByUuid(new_z)) |np| {
+                    self.pushPaneEvent(np, "pane", std.mem.eql(u8, &new_z, &fp.uuid), "{\"action\":\"zoom\",\"active\":true}", now_ms);
+                }
+            }
+            self.last_zoomed_uuid = state.zoomed_pane_uuid;
+        }
+
+        // 4. Input broadcast / sync mode across visible tiled panes.
+        if (state.sync_input != self.last_sync_input or (state.sync_input and tab_changed)) {
+            self.last_sync_input = state.sync_input;
+            const js = if (state.sync_input) "{\"action\":\"sync\",\"active\":true}" else "{\"action\":\"sync\",\"active\":false}";
+            if (cur_tab < state.view.tab_views.items.len) {
+                var it = state.view.tab_views.items[cur_tab].layout.splitIterator();
+                while (it.next()) |pane_ptr| {
+                    const p = pane_ptr.*;
+                    self.pushPaneEvent(p, "mux", std.mem.eql(u8, &p.uuid, &fp.uuid), js, now_ms);
+                }
+            }
+        }
+
+        // 5. Copy mode & scrollback search mode transitions.
+        if (state.copy_mode.active != self.last_copy_active or
+            (state.copy_mode.active and state.copy_mode.selecting != self.last_copy_selecting))
+        {
+            self.last_copy_active = state.copy_mode.active;
+            self.last_copy_selecting = state.copy_mode.selecting;
+            if (std.fmt.bufPrint(&buf, "{{\"action\":\"copy\",\"active\":{s},\"selecting\":{s}}}", .{
+                if (state.copy_mode.active) "true" else "false",
+                if (state.copy_mode.selecting) "true" else "false",
+            })) |js| {
+                self.pushEvent(fp.uuid, "mode", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
+            } else |_| {}
+        }
+
+        if (state.search_mode.active != self.last_search_active or
+            (state.search_mode.active and
+                (state.search_mode.match_count != self.last_search_matches or
+                    state.search_mode.current != self.last_search_current)))
+        {
+            self.last_search_active = state.search_mode.active;
+            self.last_search_matches = state.search_mode.match_count;
+            self.last_search_current = state.search_mode.current;
+            if (std.fmt.bufPrint(&buf, "{{\"action\":\"search\",\"active\":{s},\"matches\":{d},\"current\":{d}}}", .{
+                if (state.search_mode.active) "true" else "false",
+                state.search_mode.match_count,
+                state.search_mode.current,
+            })) |js| {
+                self.pushEvent(fp.uuid, "mode", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
+            } else |_| {}
+        }
+
+        // 6. Focused pane password-input, scrollback, and live HTML server states.
+        const pw = fp.vt.terminal.flags.password_input;
+        if (pw != self.last_password) {
+            self.last_password = pw;
+            const js = if (pw) "{\"action\":\"password\",\"active\":true}" else "{\"action\":\"password\",\"active\":false}";
+            self.pushEvent(fp.uuid, "pane", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
+        }
+
+        const sc = fp.isScrolled();
+        if (sc != self.last_scrolled) {
+            self.last_scrolled = sc;
+            const js = if (sc) "{\"action\":\"scrolled\",\"active\":true}" else "{\"action\":\"scrolled\",\"active\":false}";
+            self.pushEvent(fp.uuid, "pane", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
+        }
+
+        const html_on = state.html_serve_target != null;
+        if (html_on != self.last_html_active or (html_on and focus_changed)) {
+            self.last_html_active = html_on;
+            const js = if (html_on) "{\"action\":\"html\",\"active\":true}" else "{\"action\":\"html\",\"active\":false}";
+            self.pushEvent(fp.uuid, "mux", cur.x, cur.y, fp.width, fp.height, alt, true, js, now_ms);
+        }
     }
 
     /// Emit a pane focus transition event when the focused pane UUID changes.
@@ -552,7 +735,6 @@ pub fn composite(state: *State, renderer: *Renderer) void {
     for (state.overlay_engine.layers.items) |*layer| {
         if (layer.has_pane) {
             const pane = findVisiblePane(state, layer.pane_uuid, active_tab) orelse continue;
-            if (pane.vt.inAltScreen()) continue;
             const is_float = isFloatPane(state, pane);
 
             if (layer.border) |border_rgb| {
@@ -560,6 +742,7 @@ pub fn composite(state: *State, renderer: *Renderer) void {
                     tintPaneBorder(state, renderer, pane, is_float, active_tab, border_rgb, layer.border_alpha, default_fg);
                 }
             }
+            if (pane.vt.inAltScreen()) continue;
 
             for (layer.cells.items) |*patch| {
                 if (patch.x >= pane.width or patch.y >= pane.height) continue;

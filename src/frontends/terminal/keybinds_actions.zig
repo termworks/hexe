@@ -513,6 +513,7 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
             };
 
             state.notifications.showFor("Copied selection", 1200);
+            state.overlay_engine.noteYank(state, p, bytes.len, core.compat.milliTimestamp());
             state.needs_render = true;
             return true;
         },
@@ -626,6 +627,7 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
                 return true;
             };
             state.notifications.showFor("Copied command output", 1200);
+            state.overlay_engine.noteYank(state, pane, output.len, core.compat.milliTimestamp());
             state.needs_render = true;
             return true;
         },

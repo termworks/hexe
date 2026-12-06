@@ -103,7 +103,29 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
     if (pane.takeStatusChanged()) {
         attention.handleOscStatusChanged(state, pane, present);
     }
-    if (pane.takeOscProgressChanged()) state.needs_render = true;
+    if (pane.takeOscProgressChanged()) {
+        state.needs_render = true;
+        if (present) {
+            state.overlay_engine.configure(state.config.tabs.status.exec);
+            const focused = if (state.getCurrentFocusedUuid()) |fu|
+                std.mem.eql(u8, &fu, &pane.uuid)
+            else
+                pane.focused;
+            const st_name: []const u8 = switch (pane.osc_progress.state) {
+                .inactive => "inactive",
+                .in_progress => "in_progress",
+                .error_state => "error",
+                .indeterminate => "indeterminate",
+                .paused => "paused",
+            };
+            const pct: u8 = pane.osc_progress.percentage orelse 0;
+            var pbuf: [96]u8 = undefined;
+            if (std.fmt.bufPrint(&pbuf, "{{\"action\":\"progress\",\"state\":\"{s}\",\"pct\":{d}}}", .{ st_name, pct })) |js| {
+                state.overlay_engine.pushPaneEvent(pane, "pane", focused, js, core.compat.milliTimestamp());
+                if (state.overlay_engine.takeChanged()) state.needs_render = true;
+            } else |_| {}
+        }
+    }
 
     while (pane.takeOscEvent()) |ev_val| {
         var ev = ev_val;
@@ -139,9 +161,12 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
         else
             pane.focused;
         const has_subs = if (state.api_server) |*s| s.hasSubscribers() else false;
+        const now_vt_ms = core.compat.milliTimestamp();
+        state.overlay_engine.configure(state.config.tabs.status.exec);
         for (vt_evs) |ev| {
             switch (ev) {
                 .bell => {
+                    state.overlay_engine.pushPaneEvent(pane, "pane", focused, "{\"action\":\"bell\"}", now_vt_ms);
                     if (state.config._lua_runtime) |rt| {
                         if (has_subs or lua_events.hasHandlers(rt, "pane_bell")) {
                             lua_events.emit(state, rt, "pane_bell", &.{
@@ -152,7 +177,8 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
                     }
                 },
                 .reset => {
-                    if (pane.status_state.clear(core.compat.milliTimestamp())) {
+                    state.overlay_engine.pushPaneEvent(pane, "pane", focused, "{\"action\":\"reset\"}", now_vt_ms);
+                    if (pane.status_state.clear(now_vt_ms)) {
                         attention.emitStatusChanged(state, pane);
                     }
                     if (state.config._lua_runtime) |rt| {
@@ -174,6 +200,7 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
                 },
                 .input_start => {},
                 .output_start => |os| {
+                    state.overlay_engine.pushPaneEvent(pane, "pane", focused, "{\"action\":\"running\",\"active\":true}", now_vt_ms);
                     if (state.config._lua_runtime) |rt| {
                         if (has_subs or lua_events.hasHandlers(rt, "pane_command_start")) {
                             lua_events.emit(state, rt, "pane_command_start", &.{
@@ -184,6 +211,11 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
                     }
                 },
                 .command_end => |ce| {
+                    var cbuf: [80]u8 = undefined;
+                    const code_i: i32 = if (ce.exit_code) |code| @intCast(code) else 0;
+                    if (std.fmt.bufPrint(&cbuf, "{{\"action\":\"running\",\"active\":false,\"status\":{d}}}", .{code_i})) |js| {
+                        state.overlay_engine.pushPaneEvent(pane, "pane", focused, js, now_vt_ms);
+                    } else |_| {}
                     if (state.config._lua_runtime) |rt| {
                         if (has_subs or lua_events.hasHandlers(rt, "pane_command_end")) {
                             if (ce.exit_code) |code| {
@@ -203,6 +235,7 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
                 },
             }
         }
+        if (state.overlay_engine.takeChanged()) state.needs_render = true;
     }
 }
 
