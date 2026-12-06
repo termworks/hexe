@@ -1116,12 +1116,14 @@ fn handleParsedNonKeyEvent(state: *State, ev: vaxis.Event) bool {
         .key_press => |k| return isModifierOnlyKey(k.codepoint),
         .key_release => |k| return isModifierOnlyKey(k.codepoint),
         .focus_in => {
+            state.host_focused = true;
             if (resolveFocusedPaneForInput(state)) |pane| {
                 state_sync.sendFocusEventToPane(state, pane, .gained);
             }
             return true;
         },
         .focus_out => {
+            state.host_focused = false;
             if (resolveFocusedPaneForInput(state)) |pane| {
                 state_sync.sendFocusEventToPane(state, pane, .lost);
             }

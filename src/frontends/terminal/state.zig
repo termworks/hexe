@@ -316,6 +316,7 @@ pub const State = struct {
     /// Deep-owned backing slice for floats loaded from an explicit `--config` /
     /// `applyLayoutDef` call whose `LayoutDef` was freed after startup.
     owned_layout_floats: ?[]core.LayoutFloatDef = null,
+    host_focused: bool = true,
     view: TerminalViewState,
     float_ui: std.AutoHashMap([32]u8, FloatUiState),
 
