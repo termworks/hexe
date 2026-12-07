@@ -1127,10 +1127,10 @@ pub fn composite(state: *State, renderer: *Renderer) void {
             const pane = findVisiblePane(state, layer.pane_uuid, active_tab) orelse continue;
             const is_float = isFloatPane(state, pane);
 
-            if (!is_float) {
+            if (!is_float and pane.focused) {
                 if (layer.border) |border_rgb| {
                     if (layer.border_alpha > 0) {
-                        tintPaneBorder(state, renderer, pane, is_float, active_tab, border_rgb, layer, default_fg, default_bg);
+                        tintOuterFrame(state, renderer, active_tab, border_rgb, layer, default_fg, default_bg);
                     }
                 }
             }
@@ -1145,6 +1145,11 @@ pub fn composite(state: *State, renderer: *Renderer) void {
                 compositeCell(renderer, arena, cx, cy, patch, &state.host_colors, default_fg, default_bg);
             }
         } else {
+            if (layer.border) |border_rgb| {
+                if (layer.border_alpha > 0) {
+                    tintOuterFrame(state, renderer, active_tab, border_rgb, layer, default_fg, default_bg);
+                }
+            }
             for (layer.cells.items) |*patch| {
                 if (patch.x >= state.term_width or patch.y >= state.term_height) continue;
                 compositeCell(renderer, arena, patch.x, patch.y, patch, &state.host_colors, default_fg, default_bg);
@@ -1294,26 +1299,47 @@ fn borderAlphaAt(
     };
 }
 
-fn tintPaneBorder(
+const FrameBounds = struct { x: i32, y: i32, w: i32, h: i32 };
+
+fn outerFrameBounds(
+    layout_x: u16,
+    layout_y: u16,
+    layout_width: u16,
+    layout_height: u16,
+    status_height: u16,
+    margin_bottom: u16,
+) FrameBounds {
+    const wrap_status: i32 = if (status_height > 0 and margin_bottom > 0) @as(i32, status_height) else 0;
+    return .{
+        .x = @as(i32, layout_x) - 1,
+        .y = @as(i32, layout_y) - 1,
+        .w = @as(i32, layout_width) + 2,
+        .h = @as(i32, layout_height) + 2 + wrap_status,
+    };
+}
+
+// Draws an overlay border ring strictly around the outer mux window margin.
+fn tintOuterFrame(
     state: *State,
     renderer: *Renderer,
-    pane: *Pane,
-    is_float: bool,
     active_tab: usize,
     rgb: core.palette.RGB,
     layer: *const Layer,
     default_fg: core.palette.RGB,
     default_bg: core.palette.RGB,
 ) void {
-    const bx: i32 = if (is_float) @intCast(state.paneBorderX(pane)) else @as(i32, pane.x) - 1;
-    const by: i32 = if (is_float) @intCast(state.paneBorderY(pane)) else @as(i32, pane.y) - 1;
-    const bw: i32 = if (is_float) @intCast(state.paneBorderW(pane)) else @as(i32, pane.width) + 2;
-    const wrap_status: i32 = if (!is_float and state.status_height > 0 and state.margin_bottom > 0 and
-        pane.y + pane.height >= state.layout_y + state.layout_height)
-        @as(i32, state.status_height)
-    else
-        0;
-    const bh: i32 = if (is_float) @intCast(state.paneBorderH(pane)) else @as(i32, pane.height) + 2 + wrap_status;
+    const bounds = outerFrameBounds(
+        state.layout_x,
+        state.layout_y,
+        state.layout_width,
+        state.layout_height,
+        state.status_height,
+        state.margin_bottom,
+    );
+    const bx = bounds.x;
+    const by = bounds.y;
+    const bw = bounds.w;
+    const bh = bounds.h;
     if (bw < 2 or bh < 2) return;
 
     const max_x: i32 = @intCast(state.term_width);
@@ -1334,26 +1360,24 @@ fn tintPaneBorder(
             const ax: u16 = @intCast((dx * 1000) / w_span);
             if (y0 >= 0 and y0 < max_y) {
                 const uy: u16 = @intCast(y0);
-                if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
+                if (isInOuterMargin(state, ux, uy) and !occludedByFloat(state, ux, uy, active_tab)) {
                     const pp: u16 = @intCast((dx * 1000) / perim);
                     const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 1, pp, ax, 0);
                     if (a > 0) {
                         const g: []const u8 = if (x == x0) "╭" else if (x == x1) "╮" else "─";
-                        const allow = !is_float and isInOuterMargin(state, ux, uy);
-                        tintBorderCell(renderer, &state.host_colors, ux, uy, g, rgb, a, default_fg, default_bg, allow);
+                        tintBorderCell(renderer, &state.host_colors, ux, uy, g, rgb, a, default_fg, default_bg, true);
                     }
                 }
             }
             if (y1 >= 0 and y1 < max_y) {
                 const uy: u16 = @intCast(y1);
-                if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
+                if (isInOuterMargin(state, ux, uy) and !occludedByFloat(state, ux, uy, active_tab)) {
                     const step: u32 = w_span + h_span + (w_span - dx);
                     const pp: u16 = @intCast((step * 1000) / perim);
                     const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 2, pp, ax, 1000);
                     if (a > 0) {
                         const g: []const u8 = if (x == x0) "╰" else if (x == x1) "╯" else "─";
-                        const allow = !is_float and isInOuterMargin(state, ux, uy);
-                        tintBorderCell(renderer, &state.host_colors, ux, uy, g, rgb, a, default_fg, default_bg, allow);
+                        tintBorderCell(renderer, &state.host_colors, ux, uy, g, rgb, a, default_fg, default_bg, true);
                     }
                 }
             }
@@ -1368,25 +1392,23 @@ fn tintPaneBorder(
             const ay: u16 = @intCast((dy * 1000) / h_span);
             if (x0 >= 0 and x0 < max_x) {
                 const ux: u16 = @intCast(x0);
-                if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
+                if (isInOuterMargin(state, ux, uy) and !occludedByFloat(state, ux, uy, active_tab)) {
                     const step: u32 = 2 * w_span + h_span + (h_span - dy);
                     const pp: u16 = @intCast((step * 1000) / perim);
                     const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 4, pp, 0, ay);
                     if (a > 0) {
-                        const allow = !is_float and isInOuterMargin(state, ux, uy);
-                        tintBorderCell(renderer, &state.host_colors, ux, uy, "│", rgb, a, default_fg, default_bg, allow);
+                        tintBorderCell(renderer, &state.host_colors, ux, uy, "│", rgb, a, default_fg, default_bg, true);
                     }
                 }
             }
             if (x1 >= 0 and x1 < max_x) {
                 const ux: u16 = @intCast(x1);
-                if (is_float or !occludedByFloat(state, ux, uy, active_tab)) {
+                if (isInOuterMargin(state, ux, uy) and !occludedByFloat(state, ux, uy, active_tab)) {
                     const step: u32 = w_span + dy;
                     const pp: u16 = @intCast((step * 1000) / perim);
                     const a = borderAlphaAt(layer.border_mode, layer.border_alpha, layer.border_pos, layer.border_span, layer.border_dir, 8, pp, 1000, ay);
                     if (a > 0) {
-                        const allow = !is_float and isInOuterMargin(state, ux, uy);
-                        tintBorderCell(renderer, &state.host_colors, ux, uy, "│", rgb, a, default_fg, default_bg, allow);
+                        tintBorderCell(renderer, &state.host_colors, ux, uy, "│", rgb, a, default_fg, default_bg, true);
                     }
                 }
             }
@@ -1662,6 +1684,12 @@ test "border modes decode and compute per-edge alpha" {
     try std.testing.expectEqual(@as(u16, 2), kept.left);
     const collapsed = State.computeEffectiveMargin(cfg, 18, 6, 1);
     try std.testing.expect(collapsed.isZero());
+
+    const frame = outerFrameBounds(2, 1, 76, 21, 1, 1);
+    try std.testing.expectEqual(@as(i32, 1), frame.x);
+    try std.testing.expectEqual(@as(i32, 0), frame.y);
+    try std.testing.expectEqual(@as(i32, 78), frame.w);
+    try std.testing.expectEqual(@as(i32, 24), frame.h);
 }
 
 test "palette frame encoding and ack preserves active layers" {
