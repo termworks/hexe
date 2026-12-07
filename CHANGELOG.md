@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.16] - 2026-12-07
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Draw borders on outer frame only
+
 ## [0.8.15] - 2026-12-07
 
 ### <!-- 1 -->🐛 Bug Fixes
