@@ -403,7 +403,7 @@ fn ensureSplitPaneView(
             return false;
         };
 
-        pane.initWithPod(self.allocator, view_id, self.layout_x, self.layout_y, self.layout_width, self.layout_height, info.pane_id, vt_fd, pane_uuid) catch |err| {
+        pane.initWithPodDeferredResize(self.allocator, view_id, self.layout_x, self.layout_y, self.layout_width, self.layout_height, info.pane_id, vt_fd, pane_uuid) catch |err| {
             terminal_main.debugLogUuid(&pane_uuid, "ensureSplitPaneView: initWithPod failed: {s}", .{@errorName(err)});
             self.allocator.destroy(pane);
             return false;
@@ -598,7 +598,7 @@ fn restoreFloatPane(
         };
 
         const local_id: u16 = @intCast(100 + self.view.float_views.items.len);
-        pane.initWithPod(self.allocator, local_id, self.layout_x, self.layout_y, self.layout_width, self.layout_height, info.pane_id, vt_fd, float_state.pane_uuid) catch |err| {
+        pane.initWithPodDeferredResize(self.allocator, local_id, self.layout_x, self.layout_y, self.layout_width, self.layout_height, info.pane_id, vt_fd, float_state.pane_uuid) catch |err| {
             terminal_main.debugLogUuid(&float_state.pane_uuid, "restoreFloatPane: initWithPod failed: {s}", .{@errorName(err)});
             self.allocator.destroy(pane);
             return null;

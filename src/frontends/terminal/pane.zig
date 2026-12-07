@@ -274,6 +274,7 @@ pub const Pane = struct {
             self.vt.resize(self.width, self.height) catch {};
             const dropped = self.vt.takePtyResponses();
             if (dropped.len > 0) self.vt.allocator.free(dropped);
+            self.syncBackendSize();
         }
         self.vt.terminal.flags.focused = self.focused;
         self.vt.applyCellPixels();
@@ -284,6 +285,14 @@ pub const Pane = struct {
     /// Initialize a pane backed by a per-pane pod process.
     /// VT data is routed through the SES VT channel.
     pub fn initWithPod(self: *Pane, allocator: std.mem.Allocator, id: u16, x: u16, y: u16, width: u16, height: u16, pane_id: u16, vt_fd: posix.fd_t, uuid: [32]u8) !void {
+        try self.initWithPodImpl(allocator, id, x, y, width, height, pane_id, vt_fd, uuid, true);
+    }
+
+    pub fn initWithPodDeferredResize(self: *Pane, allocator: std.mem.Allocator, id: u16, x: u16, y: u16, width: u16, height: u16, pane_id: u16, vt_fd: posix.fd_t, uuid: [32]u8) !void {
+        try self.initWithPodImpl(allocator, id, x, y, width, height, pane_id, vt_fd, uuid, false);
+    }
+
+    fn initWithPodImpl(self: *Pane, allocator: std.mem.Allocator, id: u16, x: u16, y: u16, width: u16, height: u16, pane_id: u16, vt_fd: posix.fd_t, uuid: [32]u8, send_initial_resize: bool) !void {
         self.* = .{ .allocator = allocator, .id = id, .x = x, .y = y, .width = width, .height = height, .uuid = uuid };
 
         self.backend = .{ .pod = .{ .pane_id = pane_id, .vt_fd = vt_fd } };
@@ -301,8 +310,9 @@ pub const Pane = struct {
         self.pokemon_state = widgets.PokemonState.init(allocator);
         self.pokemon_initialized = true;
 
-        // Tell pod initial size via VT channel.
-        self.sendResizeToPod(width, height);
+        if (send_initial_resize) {
+            self.sendResizeToPod(width, height);
+        }
     }
 
     /// Rebind this pane object to a different pane.

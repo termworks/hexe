@@ -95,6 +95,8 @@ pub const Pane = struct {
     /// Back off instead: the healthy first attempt is unaffected.
     backlog_replay_attempts: u8 = 0,
     backlog_replay_next_ms: i64 = 0,
+    pending_resize: [12]u8 = undefined,
+    pending_resize_len: u8 = 0,
 
     sticky_pwd: ?[]const u8,
     sticky_key: ?u8,

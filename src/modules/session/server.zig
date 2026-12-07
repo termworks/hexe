@@ -2225,6 +2225,7 @@ pub const Server = struct {
         // depth) small. At the 1s cadence the same cap would have made attach
         // visibly slow.
         periodic.server.ses_state.processBacklogReplays();
+        periodic.server.flushPendingPodResizes();
 
         if (now_ms - periodic.last_cleanup >= 1000) {
             // Reap exited pods: they are direct children spawned without a
@@ -2970,7 +2971,14 @@ pub const Server = struct {
                 .frame => |frame| {
                     const mux_hdr = std.mem.bytesToValue(wire.MuxVtHeader, frame.hdr[0..@sizeOf(wire.MuxVtHeader)]);
                     const pod_vt_fd = self.ses_state.store.pane_id_to_pod_vt.get(mux_hdr.pane_id) orelse {
-                        core.logging.warn("ses", "MUX VT frame for unknown pane_id={d} fd={d}", .{ mux_hdr.pane_id, mux_vt_fd });
+                        if (mux_hdr.frame_type == @intFromEnum(core.pod_protocol.FrameType.resize) and
+                            frame.payload.len >= 4 and frame.payload.len <= 12 and
+                            self.muxVtFdOwnsPane(mux_vt_fd, mux_hdr.pane_id))
+                        {
+                            self.cachePendingPodResize(mux_hdr.pane_id, frame.payload);
+                        } else {
+                            core.logging.warn("ses", "MUX VT frame for unknown pane_id={d} fd={d}", .{ mux_hdr.pane_id, mux_vt_fd });
+                        }
                         continue;
                     };
                     // Ownership gate: only the pane's current owner may inject
@@ -2992,6 +3000,45 @@ pub const Server = struct {
             }
         }
         return true;
+    }
+
+    fn cachePendingPodResize(self: *Server, pane_id: u16, payload: []const u8) void {
+        const store = &self.ses_state.store;
+        if (store.pane_id_to_uuid.get(pane_id)) |uuid| {
+            if (store.panes.getPtr(uuid)) |pane| {
+                if (pane.pane_id == pane_id) {
+                    @memcpy(pane.pending_resize[0..payload.len], payload);
+                    pane.pending_resize_len = @intCast(payload.len);
+                    return;
+                }
+            }
+        }
+        var it = store.panes.valueIterator();
+        while (it.next()) |pane| {
+            if (pane.pane_id == pane_id) {
+                @memcpy(pane.pending_resize[0..payload.len], payload);
+                pane.pending_resize_len = @intCast(payload.len);
+                return;
+            }
+        }
+    }
+
+    fn flushPendingPodResizes(self: *Server) void {
+        const resize_type = @intFromEnum(core.pod_protocol.FrameType.resize);
+        var it = self.ses_state.store.panes.valueIterator();
+        while (it.next()) |pane| {
+            if (pane.pending_resize_len < 4) continue;
+            const pod_vt_fd = pane.pod_vt_fd orelse continue;
+            const payload = pane.pending_resize[0..pane.pending_resize_len];
+            pane.pending_resize_len = 0;
+            self.enqueuePodVtFrame(pod_vt_fd, resize_type, payload) catch {
+                self.queueVtClose(pod_vt_fd, null);
+                continue;
+            };
+            if (!self.flushPodVtQueue(pod_vt_fd)) {
+                self.queueVtClose(pod_vt_fd, null);
+            }
+        }
     }
 
     /// Find the MUX VT fd that should receive output for a given pane_id.

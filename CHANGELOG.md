@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.15] - 2026-12-07
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Sync pod resize and focus on detach
+
 ## [0.8.14] - 2026-12-06
 
 ### <!-- 1 -->🐛 Bug Fixes

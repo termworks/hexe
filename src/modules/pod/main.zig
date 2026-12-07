@@ -1254,11 +1254,15 @@ const Pod = struct {
     }
 
     fn dropClient(self: *Pod) void {
+        const had_client = self.client != null;
         if (self.client) |*conn| conn.close();
         self.client = null;
         self.client_wbuf.clearRetainingCapacity();
         self.client_woff = 0;
         self.client_stall_since_ms = 0;
+        if (had_client and self.vt.terminal.modes.get(.focus_event)) {
+            self.queuePtyWrite("\x1b[O");
+        }
     }
 
     fn enqueueClientFrame(self: *Pod, frame_type: pod_protocol.FrameType, payload: []const u8) bool {
