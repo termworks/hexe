@@ -7,6 +7,7 @@ const txlog = @import("txlog.zig");
 const persist = @import("persist.zig");
 const store_mod = @import("store.zig");
 const pane_spawn = @import("pane_spawn.zig");
+const client_env = @import("client_env.zig");
 
 /// Test helper: failing allocator that fails after N allocations
 const FailingAllocator = struct {
@@ -4215,4 +4216,59 @@ test "a selector matching two panes is ambiguous, not the first one" {
     );
     try testing.expect(pane_spawn.findPaneInScope(store, "deadbeef", true, null, false) == .none);
     try testing.expect(pane_spawn.findPaneInScope(store, "", true, null, false) == .none);
+}
+
+test "client_env formatSnapshot emits synced values and unsets" {
+    const blob =
+        "WAYPIPE_SOCK=/tmp/waypipe-a.sock\x00" ++
+        "SSH_AUTH_SOCK=/tmp/ssh-agent.sock\x00" ++
+        "SSH_CONNECTION=10.0.0.1 5555 10.0.0.2 22\x00" ++
+        "WAYLAND_DISPLAY=\x00" ++
+        "DISPLAY=bad\nvalue\x00" ++
+        "UNRELATED_SECRET=nope\x00" ++
+        "WAYPIPE_SOCK=/tmp/waypipe-b.sock\x00";
+
+    const formatted = try client_env.formatSnapshot(testing.allocator, blob);
+    defer testing.allocator.free(formatted);
+
+    try testing.expect(std.mem.indexOf(u8, formatted, "WAYPIPE_SOCK=/tmp/waypipe-b.sock\n") != null);
+    try testing.expect(std.mem.indexOf(u8, formatted, "SSH_AUTH_SOCK=/tmp/ssh-agent.sock\n") != null);
+    try testing.expect(std.mem.indexOf(u8, formatted, "SSH_CONNECTION=10.0.0.1 5555 10.0.0.2 22\n") != null);
+    try testing.expect(std.mem.indexOf(u8, formatted, "!WAYLAND_DISPLAY\n") != null);
+    try testing.expect(std.mem.indexOf(u8, formatted, "!DISPLAY\n") != null);
+    try testing.expect(std.mem.indexOf(u8, formatted, "UNRELATED_SECRET") == null);
+}
+
+test "client_env writeSnapshotToPath writes atomically with 0600 mode" {
+    var rand_bytes: [8]u8 = undefined;
+    compat.randomBytes(&rand_bytes);
+    const suffix = std.fmt.bytesToHex(&rand_bytes, .lower);
+    const path = try std.fmt.allocPrint(testing.allocator, "/tmp/hexe-client-env-test-{s}", .{suffix});
+    defer testing.allocator.free(path);
+    defer compat.deleteFile(path) catch {};
+
+    try client_env.writeSnapshotToPath(testing.allocator, path, "WAYPIPE_SOCK=/tmp/one.sock\x00WAYLAND_DISPLAY=wayland-1\x00");
+    const st1 = try compat.statPath(path);
+    try testing.expectEqual(@as(u32, 0o600), st1.mode & 0o777);
+
+    const data1 = try compat.readFileAlloc(testing.allocator, path, 4096);
+    defer testing.allocator.free(data1);
+    try testing.expect(std.mem.indexOf(u8, data1, "WAYPIPE_SOCK=/tmp/one.sock\n") != null);
+    try testing.expect(std.mem.indexOf(u8, data1, "WAYLAND_DISPLAY=wayland-1\n") != null);
+
+    try client_env.writeSnapshotToPath(testing.allocator, path, "WAYPIPE_SOCK=/tmp/two.sock\x00");
+    const st2 = try compat.statPath(path);
+    try testing.expect(st1.ino != st2.ino);
+
+    const data2 = try compat.readFileAlloc(testing.allocator, path, 4096);
+    defer testing.allocator.free(data2);
+    try testing.expect(std.mem.indexOf(u8, data2, "WAYPIPE_SOCK=/tmp/two.sock\n") != null);
+    try testing.expect(std.mem.indexOf(u8, data2, "!WAYLAND_DISPLAY\n") != null);
+}
+
+test "pane_spawn readFrontendEnv reads current process /proc environ" {
+    const pid: i32 = @intCast(std.os.linux.getpid());
+    const blob = pane_spawn.readFrontendEnv(testing.allocator, pid) orelse return error.TestUnexpectedResult;
+    defer testing.allocator.free(blob);
+    try testing.expect(blob.len > 0);
 }

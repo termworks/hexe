@@ -5,6 +5,7 @@ const compat = core.compat;
 const ses = @import("main.zig");
 const client_panes = @import("client_panes.zig");
 const detach_lifecycle = @import("detach_lifecycle.zig");
+const client_env = @import("client_env.zig");
 const store_mod = @import("store.zig");
 
 pub fn addClient(self: anytype, fd: posix.fd_t) !usize {
@@ -123,6 +124,11 @@ pub fn removeClient(self: anytype, client_id: usize) void {
                 killCollectedPanes(self, pane_uuids_list.items, "killPane failed in removeClient");
             }
 
+            if (client.session_id) |sid| {
+                if (!self.store.detached_sessions.contains(sid)) {
+                    client_env.removeSnapshot(self.allocator, sid);
+                }
+            }
             closeClientMuxFds(&self.store, client);
             self.releaseClientLocks(client.id);
             client.deinit();
@@ -187,6 +193,9 @@ pub fn shutdownClient(self: anytype, client_id: usize, preserve_sticky: bool) vo
                 };
             }
 
+            if (client.session_id) |sid| {
+                client_env.removeSnapshot(self.allocator, sid);
+            }
             closeClientMuxFds(&self.store, client);
             self.releaseClientLocks(client.id);
             client.deinit();

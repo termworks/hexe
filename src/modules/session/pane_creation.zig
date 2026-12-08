@@ -53,7 +53,7 @@ pub fn beginCreatePane(
     env: ?[]const []const u8,
     isolation_profile: ?[]const u8,
 ) !InFlightPane {
-    _ = self.getClient(client_id) orelse return error.ClientNotFound;
+    const client = self.getClient(client_id) orelse return error.ClientNotFound;
 
     const uuid = ipc.generateUuid();
     const name = try pickPaneName(self, client_id);
@@ -64,7 +64,13 @@ pub fn beginCreatePane(
     const owned_pwd: ?[]const u8 = if (sticky_pwd) |pwd| try self.allocator.dupe(u8, pwd) else null;
     errdefer if (owned_pwd) |pwd| self.allocator.free(pwd);
 
-    const spawn = try pane_spawn.startPodSpawn(self.allocator, uuid, name, pod_socket_path, shell, cwd, base_env, env, isolation_profile);
+    const client_env_path: ?[]const u8 = if (client.session_id) |sid| blk: {
+        const hex: [32]u8 = std.fmt.bytesToHex(&sid, .lower);
+        break :blk ipc.getSessionEnvPath(self.allocator, &hex) catch null;
+    } else null;
+    defer if (client_env_path) |p| self.allocator.free(p);
+
+    const spawn = try pane_spawn.startPodSpawn(self.allocator, uuid, name, pod_socket_path, shell, cwd, base_env, env, isolation_profile, client_env_path);
 
     return .{
         .client_id = client_id,
@@ -170,7 +176,7 @@ pub fn createPane(
     env: ?[]const []const u8,
     isolation_profile: ?[]const u8,
 ) !*store_mod.Pane {
-    _ = self.getClient(client_id) orelse return error.ClientNotFound;
+    const client_for_env = self.getClient(client_id) orelse return error.ClientNotFound;
 
     var pane_inserted = false;
     const uuid = ipc.generateUuid();
@@ -180,7 +186,13 @@ pub fn createPane(
     const pod_socket_path = try ipc.getPodSocketPath(self.allocator, &uuid);
     errdefer if (!pane_inserted) self.allocator.free(pod_socket_path);
 
-    const spawn = try pane_spawn.spawnPod(self.allocator, uuid, name, pod_socket_path, shell, cwd, base_env, env, isolation_profile);
+    const client_env_path: ?[]const u8 = if (client_for_env.session_id) |sid| blk: {
+        const hex: [32]u8 = std.fmt.bytesToHex(&sid, .lower);
+        break :blk ipc.getSessionEnvPath(self.allocator, &hex) catch null;
+    } else null;
+    defer if (client_env_path) |p| self.allocator.free(p);
+
+    const spawn = try pane_spawn.spawnPod(self.allocator, uuid, name, pod_socket_path, shell, cwd, base_env, env, isolation_profile, client_env_path);
     // spawnPod forked a real `hexe pod daemon`. If anything below fails before
     // the pane is in the store, that process is orphaned: it keeps its pty, its
     // shell child and its socket forever, with no record for any sweep to find.
