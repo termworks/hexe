@@ -8,6 +8,7 @@ const wire = core.wire;
 const ses = @import("main.zig");
 const server = @import("server.zig");
 const pane_spawn = @import("pane_spawn.zig");
+const client_env = @import("client_env.zig");
 const Server = server.Server;
 
 pub fn handleBinaryRegister(self: *Server, fd: posix.fd_t, payload_len: u32, buf: []u8) void {
@@ -85,6 +86,11 @@ pub fn handleBinaryRegister(self: *Server, fd: posix.fd_t, payload_len: u32, buf
     defer if (resolved_name) |rn| self.allocator.free(rn);
 
     if (self.ses_state.getClient(client_id)) |client| {
+        if (client.session_id) |old_sid| {
+            if (!std.mem.eql(u8, &old_sid, &session_id) and !self.ses_state.store.detached_sessions.contains(old_sid)) {
+                client_env.removeSnapshot(self.allocator, old_sid);
+            }
+        }
         client.keepalive = (reg.keepalive != 0);
         client.session_id = session_id;
         client.pending_reattach_session_id = null;
@@ -116,6 +122,7 @@ pub fn handleBinaryRegister(self: *Server, fd: posix.fd_t, payload_len: u32, buf
         if (pane_spawn.readFrontendEnv(client.allocator, reg.frontend_pid)) |env_blob| {
             if (client.session_env) |old| client.allocator.free(old);
             client.session_env = env_blob;
+            client_env.writeSnapshot(self.allocator, session_id, env_blob);
             ses.debugLog("register: session env captured from pid={d} ({d} bytes)", .{ reg.frontend_pid, env_blob.len });
         }
         // Store the resolved name (duplicated since resolved_name will be freed)

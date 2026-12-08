@@ -149,6 +149,7 @@ fn isPerProcessEnvKey(key: []const u8) bool {
         "HEXE_POD_NAME",
         "HEXE_POD_SOCKET",
         "HEXE_SESSION",
+        "HEXE_CLIENT_ENV",
         "HEXE_FLOAT",
         "HEXE_FLOAT_NAME",
         "HEXE_STRETCH",
@@ -261,6 +262,7 @@ pub fn startPodSpawn(
     base_env: ?[]const []const u8,
     env: ?[]const []const u8,
     isolation_profile: ?[]const u8,
+    client_env_path: ?[]const u8,
 ) !PendingPodSpawn {
     var args_list: std.ArrayList([]const u8) = .empty;
     defer args_list.deinit(allocator);
@@ -380,6 +382,10 @@ pub fn startPodSpawn(
             var fd_buf: [16]u8 = undefined;
             const text = std.fmt.bufPrint(&fd_buf, "{d}", .{fd}) catch "";
             if (text.len > 0) try env_map.put("HEXE_ENV_FD", text);
+        }
+
+        if (client_env_path) |path| {
+            if (path.len > 0) try env_map.put("HEXE_CLIENT_ENV", path);
         }
 
         // The hexe that owns this pane, by absolute path.
@@ -528,8 +534,9 @@ pub fn spawnPod(
     base_env: ?[]const []const u8,
     env: ?[]const []const u8,
     isolation_profile: ?[]const u8,
+    client_env_path: ?[]const u8,
 ) !SpawnResult {
-    var sp = try startPodSpawn(allocator, uuid, name, pod_socket_path, shell, cwd, base_env, env, isolation_profile);
+    var sp = try startPodSpawn(allocator, uuid, name, pod_socket_path, shell, cwd, base_env, env, isolation_profile, client_env_path);
     defer sp.deinit();
 
     while (true) {

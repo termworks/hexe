@@ -582,7 +582,23 @@ pub fn renamePath(old_path: []const u8, new_path: []const u8) !void {
 }
 
 pub fn readFileAlloc(allocator: std.mem.Allocator, path: []const u8, max_bytes: usize) ![]u8 {
-    return std.Io.Dir.cwd().readFileAlloc(io(), path, allocator, .limited(max_bytes));
+    const file = try openFile(path, .{});
+    defer file.close(io());
+
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    var buf: [4096]u8 = undefined;
+    while (true) {
+        const n = fileRead(file, &buf) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => return err,
+        };
+        if (n == 0) break;
+        if (out.items.len + n > max_bytes) return error.StreamTooLong;
+        try out.appendSlice(allocator, buf[0..n]);
+    }
+    return out.toOwnedSlice(allocator);
 }
 
 pub fn fileWriteAll(file: std.Io.File, bytes: []const u8) !void {

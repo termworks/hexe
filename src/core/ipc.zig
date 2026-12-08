@@ -524,6 +524,13 @@ pub fn getPodSocketPath(allocator: std.mem.Allocator, uuid: []const u8) ![]const
     return std.fmt.allocPrint(allocator, "{s}/pod-{s}.sock", .{ dir, uuid });
 }
 
+/// Get the per-session attaching-client environment snapshot path.
+pub fn getSessionEnvPath(allocator: std.mem.Allocator, session_hex: []const u8) ![]const u8 {
+    const dir = try getSocketDir(allocator);
+    defer allocator.free(dir);
+    return std.fmt.allocPrint(allocator, "{s}/env-{s}", .{ dir, session_hex });
+}
+
 /// Path for ses persisted state (atomic overwrite)
 pub fn getSesStatePath(allocator: std.mem.Allocator) ![]const u8 {
     const state_home_env = compat.getenv("XDG_STATE_HOME");

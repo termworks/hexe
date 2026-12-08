@@ -202,6 +202,7 @@ pub fn killDetachedSession(self: anytype, session_id: [16]u8) ?usize {
     }
 
     session_state.deinit();
+    @import("client_env.zig").removeSnapshot(self.allocator, session_id);
     self.store.dirty = true;
     return killed_panes;
 }

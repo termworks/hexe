@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.17] - 2026-12-08
+
+### <!-- 0 -->⛰️  Features
+
+- Sync client env snapshot on attach
+
 ## [0.8.16] - 2026-12-07
 
 ### <!-- 1 -->🐛 Bug Fixes
