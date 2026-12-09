@@ -899,7 +899,7 @@ pub fn main(init: std.process.Init) !void {
     try mux_float.addArg(Arg.booleanOption("isolated", null, "Run float inside default process isolation"));
     try mux_float.addArg(Arg.singleValueOption("isolation", null, "Isolation profile (none|minimal|default|balanced|sandbox|full)"));
     try mux_float.addArg(Arg.singleValueOption("size", null, "Geometry as width,height[,shift_x,shift_y] percentages"));
-    try mux_float.addArg(Arg.singleValueOption("key", null, "Key that dismisses the float (default: Esc)"));
+    try mux_float.addArg(Arg.singleValueOption("key", null, "Key that dismisses the float (default: Esc, or none with --sub)"));
     try mux_float.addArg(Arg.booleanOption("sub", null, "A sub-float of the pane this runs in: shares its key, dies with it"));
     try addProfileArgs(&mux_float);
 
@@ -1897,7 +1897,8 @@ pub fn main(init: std.process.Init) !void {
         if (mux_matches.subcommandMatches("float")) |m| {
             const instance = profileArg(m);
             if (instance.len > 0) setInstanceFromCli(instance);
-            const exit_key = m.getSingleValue("key") orelse "Esc";
+            const sub = m.containsArg("sub");
+            const exit_key = m.getSingleValue("key") orelse (if (sub) "" else "Esc");
             try cli_cmds.runMuxFloat(
                 allocator,
                 m.getSingleValue("command") orelse "",
@@ -1910,7 +1911,7 @@ pub fn main(init: std.process.Init) !void {
                 m.getSingleValue("isolation") orelse "",
                 m.getSingleValue("size") orelse "",
                 exit_key,
-                m.containsArg("sub"),
+                sub,
             );
             return;
         }
