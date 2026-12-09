@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.19] - 2026-12-09
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Drop default Esc exit key on --sub
+
 ## [0.8.18] - 2026-12-09
 
 ### <!-- 0 -->⛰️  Features
