@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.18] - 2026-12-09
+
+### <!-- 0 -->⛰️  Features
+
+- Allow alt-screen opt-in sparks
+
 ## [0.8.17] - 2026-12-08
 
 ### <!-- 0 -->⛰️  Features

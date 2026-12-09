@@ -63,6 +63,7 @@ pub const Layer = struct {
     name: []u8,
     pane_uuid: [32]u8 = @splat(0),
     has_pane: bool = false,
+    allow_alt_screen: bool = false,
     border: ?core.palette.RGB = null,
     border_alpha: u8 = 0,
     border_mode: BorderMode = .solid,
@@ -1006,6 +1007,9 @@ pub const OverlayEngine = struct {
                 layer.has_pane = true;
             }
         }
+        if (obj.get("alt_screen")) |av| {
+            if (av == .bool) layer.allow_alt_screen = av.bool;
+        }
 
         if (cells_arr) |items_all| {
             layer.cells.ensureTotalCapacity(self.allocator, items_all.len) catch return;
@@ -1134,7 +1138,7 @@ pub fn composite(state: *State, renderer: *Renderer) void {
                     }
                 }
             }
-            if (pane.vt.inAltScreen()) continue;
+            if (pane.vt.inAltScreen() and !layer.allow_alt_screen) continue;
 
             for (layer.cells.items) |*patch| {
                 if (patch.x >= pane.width or patch.y >= pane.height) continue;
