@@ -28,6 +28,11 @@ const PaneRect = struct {
     is_float: bool,
 };
 
+const VisibleFloat = struct {
+    uuid: [32]u8,
+    family_root: ?[32]u8,
+};
+
 const TabCoords = struct {
     x: u16,
     w: u16,
@@ -129,8 +134,8 @@ pub const OverlayEngine = struct {
     changed: bool = false,
     last_focused_uuid: ?[32]u8 = null,
     last_focused_rect: ?PaneRect = null,
-    last_float_uuid: ?[32]u8 = null,
-    last_float_rect: ?PaneRect = null,
+    last_visible_floats: std.ArrayList(VisibleFloat) = .empty,
+    visible_floats_ready: bool = false,
     last_tab: ?usize = null,
     last_tab_count: usize = 0,
     last_palette_gen: u64 = 0,
@@ -160,6 +165,7 @@ pub const OverlayEngine = struct {
     pub fn deinit(self: *OverlayEngine) void {
         self.killChild();
         self.float_matrix.deinit();
+        self.last_visible_floats.deinit(self.allocator);
         self.clearLayers();
         self.layers.deinit(self.allocator);
         for (self.pending_frames.items) |f| self.allocator.free(f);
@@ -206,7 +212,9 @@ pub const OverlayEngine = struct {
     }
 
     pub fn msUntilDue(self: *const OverlayEngine, now_ms: i64) ?i64 {
-        if (self.float_matrix.isActive(now_ms)) return 16;
+        if (self.float_matrix.isPending()) {
+            return if (self.float_matrix.isActive(now_ms)) 16 else 0;
+        }
         if (self.in_flight or self.pending_frames.items.len > 0) return 4;
         if (!self.active) return null;
         return @max(self.next_tick_ms - now_ms, 0);
@@ -471,44 +479,82 @@ pub const OverlayEngine = struct {
             break :blk false;
         };
 
-        const cur_float: ?*Pane = if (state.activeFloatingIndex()) |fi|
-            (if (fi < state.view.float_views.items.len) state.view.float_views.items[fi] else null)
-        else
-            null;
-        const float_toggled = blk: {
-            if (cur_float == null and self.last_float_uuid != null) break :blk true;
-            if (cur_float != null and self.last_float_uuid == null) break :blk true;
-            if (cur_float != null and self.last_float_uuid != null) {
-                break :blk !std.mem.eql(u8, &cur_float.?.uuid, &self.last_float_uuid.?);
-            }
-            break :blk false;
-        };
+        var cur_visible: std.ArrayList(VisibleFloat) = .empty;
+        defer cur_visible.deinit(self.allocator);
+        for (state.view.float_views.items) |vp| {
+            if (!float_util.isFloatRenderableOnTab(state, vp, cur_tab)) continue;
+            cur_visible.append(self.allocator, .{
+                .uuid = vp.uuid,
+                .family_root = state.familyRootOf(vp),
+            }) catch break;
+        }
 
-        if (tab_changed) {
+        var float_toggled = false;
+        if (!self.visible_floats_ready) {
+            self.visible_floats_ready = true;
+        } else if (tab_changed) {
             self.float_matrix.cancel();
-        }
-        if (float_toggled and !tab_changed and !chip_changed) {
-            if (cur_float) |cf| {
-                self.float_matrix.startShow(cf.uuid, now_ms);
-                self.changed = true;
-            } else if (self.last_float_rect != null) {
-                self.float_matrix.startHide(now_ms);
-                self.changed = true;
+        } else {
+            var shown_uuid: ?[32]u8 = null;
+            for (cur_visible.items) |vf| {
+                var existed = false;
+                for (self.last_visible_floats.items) |prev| {
+                    if (std.mem.eql(u8, &prev.uuid, &vf.uuid)) {
+                        existed = true;
+                        break;
+                    }
+                    if (vf.family_root) |fr| {
+                        if (prev.family_root) |pfr| {
+                            if (std.mem.eql(u8, &fr, &pfr)) {
+                                existed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!existed) {
+                    shown_uuid = vf.uuid;
+                    break;
+                }
+            }
+
+            var hidden_uuid: ?[32]u8 = null;
+            for (self.last_visible_floats.items) |prev| {
+                var still_there = false;
+                for (cur_visible.items) |vf| {
+                    if (std.mem.eql(u8, &vf.uuid, &prev.uuid)) {
+                        still_there = true;
+                        break;
+                    }
+                    if (prev.family_root) |pfr| {
+                        if (vf.family_root) |fr| {
+                            if (std.mem.eql(u8, &fr, &pfr)) {
+                                still_there = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!still_there) {
+                    hidden_uuid = prev.uuid;
+                    break;
+                }
+            }
+
+            if (!chip_changed) {
+                if (shown_uuid) |su| {
+                    float_toggled = true;
+                    self.float_matrix.startShow(su, now_ms);
+                    self.changed = true;
+                } else if (hidden_uuid) |hu| {
+                    float_toggled = true;
+                    self.float_matrix.startHide(hu, now_ms);
+                    self.changed = true;
+                }
             }
         }
-        if (cur_float) |cf| {
-            self.last_float_uuid = cf.uuid;
-            self.last_float_rect = .{
-                .x = state.paneBorderX(cf),
-                .y = state.paneBorderY(cf),
-                .w = state.paneBorderW(cf),
-                .h = state.paneBorderH(cf),
-                .is_float = true,
-            };
-        } else {
-            self.last_float_uuid = null;
-            self.last_float_rect = null;
-        }
+        self.last_visible_floats.clearRetainingCapacity();
+        self.last_visible_floats.appendSlice(self.allocator, cur_visible.items) catch {};
 
         // 1. Focus & float family chip transitions (skip focus event on tab/chip/float toggle).
         const focus_changed = if (self.last_focused_uuid) |prev|

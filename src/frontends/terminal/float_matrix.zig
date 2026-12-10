@@ -164,6 +164,16 @@ fn matrixPalette(hc: *const host_colors_mod.HostColors) MatrixPalette {
     };
 }
 
+const FloatSnap = struct {
+    uuid: [32]u8 = @splat(0),
+    rect: Rect = .{},
+    cells: std.ArrayList(SnapCell) = .empty,
+
+    fn deinit(self: *FloatSnap, allocator: std.mem.Allocator) void {
+        self.cells.deinit(allocator);
+    }
+};
+
 pub const FloatMatrix = struct {
     allocator: std.mem.Allocator,
     mode: Mode = .none,
@@ -177,11 +187,9 @@ pub const FloatMatrix = struct {
     bg_rect: Rect = .{},
     bg_cells: std.ArrayList(SnapCell) = .empty,
 
-    // Last rendered visible float captured so float_hide dissolves the real cells.
-    float_uuid: [32]u8 = @splat(0),
-    has_float_snap: bool = false,
-    float_rect: Rect = .{},
-    float_cells: std.ArrayList(SnapCell) = .empty,
+    // Snapshots of visible floats keyed by UUID so hiding any float dissolves its real cells.
+    snaps: std.ArrayList(FloatSnap) = .empty,
+    hide_snap: ?FloatSnap = null,
 
     pub fn init(allocator: std.mem.Allocator) FloatMatrix {
         return .{ .allocator = allocator };
@@ -189,7 +197,13 @@ pub const FloatMatrix = struct {
 
     pub fn deinit(self: *FloatMatrix) void {
         self.bg_cells.deinit(self.allocator);
-        self.float_cells.deinit(self.allocator);
+        for (self.snaps.items) |*s| s.deinit(self.allocator);
+        self.snaps.deinit(self.allocator);
+        if (self.hide_snap) |*hs| hs.deinit(self.allocator);
+    }
+
+    pub fn isPending(self: *const FloatMatrix) bool {
+        return self.mode != .none;
     }
 
     pub fn isActive(self: *const FloatMatrix, now_ms: i64) bool {
@@ -202,7 +216,7 @@ pub const FloatMatrix = struct {
     }
 
     pub fn isHiding(self: *const FloatMatrix, now_ms: i64) bool {
-        return self.mode == .hide and self.has_float_snap and now_ms < self.start_ms + self.duration_ms;
+        return self.mode == .hide and self.hide_snap != null and now_ms < self.start_ms + self.duration_ms;
     }
 
     pub fn startShow(self: *FloatMatrix, uuid: [32]u8, now_ms: i64) void {
@@ -214,13 +228,29 @@ pub const FloatMatrix = struct {
         self.seed = hashU32(self.seq ^ @as(u32, @truncate(@as(u64, @bitCast(now_ms)))));
     }
 
-    pub fn startHide(self: *FloatMatrix, now_ms: i64) void {
-        if (!self.has_float_snap or self.float_rect.w < 2 or self.float_rect.h < 2) {
+    pub fn startHide(self: *FloatMatrix, uuid: [32]u8, now_ms: i64) void {
+        var found_idx: ?usize = null;
+        for (self.snaps.items, 0..) |s, i| {
+            if (std.mem.eql(u8, &s.uuid, &uuid)) {
+                found_idx = i;
+                break;
+            }
+        }
+        const idx = found_idx orelse {
+            self.mode = .none;
+            return;
+        };
+        var picked = self.snaps.swapRemove(idx);
+        if (picked.rect.w < 2 or picked.rect.h < 2) {
+            picked.deinit(self.allocator);
             self.mode = .none;
             return;
         }
+        if (self.hide_snap) |*prev| prev.deinit(self.allocator);
+        self.hide_snap = picked;
         self.seq +%= 1;
         self.mode = .hide;
+        self.target_uuid = uuid;
         self.start_ms = now_ms;
         self.duration_ms = HIDE_DURATION_MS;
         self.seed = hashU32(self.seq ^ @as(u32, @truncate(@as(u64, @bitCast(now_ms)))));
@@ -282,7 +312,7 @@ pub const FloatMatrix = struct {
         }
     }
 
-    /// Snapshot the settled active float so float_hide can melt its real cells.
+    /// Snapshot a visible float by UUID so hiding it melts its real cells.
     pub fn captureFloat(self: *FloatMatrix, renderer: *const Renderer, uuid: [32]u8, rect: Rect) void {
         const sw = renderer.screenWidth();
         const sh = renderer.screenHeight();
@@ -293,10 +323,25 @@ pub const FloatMatrix = struct {
             .w = @min(rect.w, sw - rect.x),
             .h = @min(rect.h, sh - rect.y),
         };
-        if (self.captureRect(&self.float_cells, renderer, clipped)) {
-            self.float_uuid = uuid;
-            self.float_rect = clipped;
-            self.has_float_snap = true;
+        for (self.snaps.items) |*s| {
+            if (std.mem.eql(u8, &s.uuid, &uuid)) {
+                if (self.captureRect(&s.cells, renderer, clipped)) {
+                    s.rect = clipped;
+                }
+                return;
+            }
+        }
+        if (self.snaps.items.len >= 8) {
+            var oldest = self.snaps.orderedRemove(0);
+            oldest.deinit(self.allocator);
+        }
+        var fresh: FloatSnap = .{ .uuid = uuid, .rect = clipped };
+        if (self.captureRect(&fresh.cells, renderer, clipped)) {
+            self.snaps.append(self.allocator, fresh) catch {
+                fresh.deinit(self.allocator);
+            };
+        } else {
+            fresh.deinit(self.allocator);
         }
     }
 
@@ -398,11 +443,12 @@ pub const FloatMatrix = struct {
         hc: *const host_colors_mod.HostColors,
         now_ms: i64,
     ) void {
-        if (self.mode != .hide or !self.has_float_snap) return;
-        const rect = self.float_rect;
+        if (self.mode != .hide) return;
+        const hs = &(self.hide_snap orelse return);
+        const rect = hs.rect;
         if (rect.w < 2 or rect.h < 2) return;
         const total: usize = @as(usize, rect.w) * @as(usize, rect.h);
-        if (self.float_cells.items.len < total) return;
+        if (hs.cells.items.len < total) return;
 
         const elapsed = @max(now_ms - self.start_ms, 0);
         const t = clamp01(@as(f64, @floatFromInt(elapsed)) / @as(f64, @floatFromInt(self.duration_ms)));
@@ -426,7 +472,7 @@ pub const FloatMatrix = struct {
                 if (dist >= cp.trail) continue;
 
                 const idx: usize = @as(usize, row) * @as(usize, rect.w) + col;
-                const snap = &self.float_cells.items[idx];
+                const snap = &hs.cells.items[idx];
 
                 if (dist < 0.0) {
                     var out = snap.toVaxis();
