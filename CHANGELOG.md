@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.21] - 2026-12-10
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Matrix only on visibility changes
+
 ## [0.8.20] - 2026-12-10
 
 ### <!-- 0 -->⛰️  Features

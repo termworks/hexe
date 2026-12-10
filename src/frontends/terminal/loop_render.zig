@@ -492,6 +492,19 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             if (parent != state.activeTabIndex()) continue;
         }
 
+        const fm_inact_now = core.compat.milliTimestamp();
+        const fm_inact_shadow: u16 = if (state.paneFloatHasShadow(pane)) 1 else 0;
+        const fm_inact_rect: overlay_engine_mod.FloatMatrixRect = .{
+            .x = state.paneBorderX(pane),
+            .y = state.paneBorderY(pane),
+            .w = state.paneBorderW(pane) +| fm_inact_shadow,
+            .h = state.paneBorderH(pane) +| fm_inact_shadow,
+        };
+        const fm_inact_showing = state.overlay_engine.float_matrix.isShowingUuid(pane.uuid, fm_inact_now);
+        if (fm_inact_showing) {
+            state.overlay_engine.float_matrix.captureBackground(renderer, fm_inact_rect);
+        }
+
         const header = composeFloatBorderHeader(state, pane);
         var float_label_buf: [128]u8 = undefined;
         const float_label = sanitizeLabelUtf8(header.title, &float_label_buf);
@@ -531,6 +544,11 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         }
 
         decor.draw(state, renderer, pane, stdout);
+
+        state.overlay_engine.float_matrix.captureFloat(renderer, pane.uuid, fm_inact_rect);
+        if (fm_inact_showing) {
+            state.overlay_engine.float_matrix.applyShow(renderer, &state.host_colors, fm_inact_now);
+        }
     }
 
     // Draw active float last so it's on top.
