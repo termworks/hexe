@@ -11,6 +11,8 @@ const LayoutNode = layout_mod.LayoutNode;
 
 const Pane = @import("pane.zig").Pane;
 const float_util = @import("float_util.zig");
+const float_completion = @import("float_completion.zig");
+const state_sync = @import("state_sync.zig");
 const OrphanedPaneInfo = core.FrontendOrphanedPaneInfo;
 
 const SessionSnapshot = session_model.SessionSnapshot;
@@ -124,6 +126,7 @@ fn clearStateForRestore(self: anytype) void {
     while (self.view.float_views.items.len > 0) {
         const p_opt = self.view.float_views.pop();
         if (p_opt) |p| {
+            float_completion.handleBlockingFloatCompletion(self, p);
             self.clearTransientPaneState(p);
             self.clearFloatUi(p.uuid);
             p.deinit();
@@ -196,6 +199,7 @@ fn clearPaneAuxCaches(self: anytype, uuid: [32]u8) void {
 fn destroyUnusedPaneViews(self: anytype, existing_views: *ExistingPaneViews) void {
     var it = existing_views.iterator();
     while (it.next()) |entry| {
+        float_completion.handleBlockingFloatCompletion(self, entry.value_ptr.*);
         self.clearTransientPaneState(entry.value_ptr.*);
         clearPaneAuxCaches(self, entry.key_ptr.*);
         entry.value_ptr.*.deinit();
@@ -1217,11 +1221,15 @@ pub fn reattachSessionDetailed(self: anytype, session_id_prefix: []const u8) Rea
         }
     }
     if (self.activeFloatingIndex()) |idx| {
-        self.rememberFloatingFocus(self.view.float_views.items[idx]);
+        const target = self.view.float_views.items[idx];
+        self.rememberFloatingFocus(target);
+        state_sync.sendFocusEventToPane(self, target, if (self.host_focused) .gained else .lost);
     } else if (self.view.tab_views.items.len > 0) {
+        self.cursor_needs_restore = true;
         if (self.currentLayout().getFocusedPane()) |tiled| {
             tiled.focused = true;
             self.runtime.setFocusedPaneUuid(tiled.uuid);
+            state_sync.sendFocusEventToPane(self, tiled, if (self.host_focused) .gained else .lost);
         } else {
             self.runtime.setFocusedPaneUuid(null);
         }
@@ -1432,11 +1440,15 @@ pub fn applySessionSnapshot(self: anytype) bool {
         }
     }
     if (self.activeFloatingIndex()) |idx| {
-        self.rememberFloatingFocus(self.view.float_views.items[idx]);
+        const target = self.view.float_views.items[idx];
+        self.rememberFloatingFocus(target);
+        state_sync.sendFocusEventToPane(self, target, if (self.host_focused) .gained else .lost);
     } else if (self.view.tab_views.items.len > 0) {
+        self.cursor_needs_restore = true;
         if (self.currentLayout().getFocusedPane()) |tiled| {
             tiled.focused = true;
             self.runtime.setFocusedPaneUuid(tiled.uuid);
+            state_sync.sendFocusEventToPane(self, tiled, if (self.host_focused) .gained else .lost);
         } else {
             self.runtime.setFocusedPaneUuid(null);
         }
