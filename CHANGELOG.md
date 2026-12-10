@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.23] - 2026-12-10
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Migrate .muros.lua to .cast.lua
+
 ## [0.8.22] - 2026-12-10
 
 ### <!-- 1 -->🐛 Bug Fixes
