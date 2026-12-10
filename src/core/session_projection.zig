@@ -307,6 +307,14 @@ pub const SessionProjection = struct {
         return floatVisibleOnTab(float_state, tab);
     }
 
+    fn firstVisibleFloatOnTab(snapshot: *const session_model.SessionSnapshot, tab: usize) ?[32]u8 {
+        for (snapshot.floats.items) |f| {
+            if (!snapshot.panes.contains(f.pane_uuid)) continue;
+            if (floatVisibleOnTab(f, tab)) return f.pane_uuid;
+        }
+        return null;
+    }
+
     fn findOldTabIndexByUuid(self: *const SessionProjection, tab_uuid: [32]u8) ?usize {
         for (self.tabs.items, 0..) |old_tab, old_idx| {
             if (std.mem.eql(u8, &old_tab.uuid, &tab_uuid)) return old_idx;
@@ -322,12 +330,27 @@ pub const SessionProjection = struct {
         errdefer next_floating.deinit(self.allocator);
 
         for (snapshot.tabs.items, 0..) |snap_tab, idx| {
-            const old_idx = self.findOldTabIndexByUuid(snap_tab.uuid) orelse continue;
-            if (old_idx >= self.tab_last_floating_uuid.items.len) continue;
-            const uuid = self.tab_last_floating_uuid.items[old_idx] orelse continue;
-            if (!snapshot.panes.contains(uuid)) continue;
-            if (!snapshotFloatVisibleOnTab(snapshot, uuid, idx)) continue;
-            next_floating.items[idx] = uuid;
+            if (snap_tab.focused_float_uuid) |uuid| {
+                if (snapshot.panes.contains(uuid) and snapshotFloatVisibleOnTab(snapshot, uuid, idx)) {
+                    next_floating.items[idx] = uuid;
+                    continue;
+                }
+            }
+            if (self.findOldTabIndexByUuid(snap_tab.uuid)) |old_idx| {
+                if (old_idx < self.tab_last_floating_uuid.items.len) {
+                    if (self.tab_last_floating_uuid.items[old_idx]) |uuid| {
+                        if (snapshot.panes.contains(uuid) and snapshotFloatVisibleOnTab(snapshot, uuid, idx)) {
+                            next_floating.items[idx] = uuid;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if (snap_tab.last_focus_kind == null) {
+                if (firstVisibleFloatOnTab(snapshot, idx)) |uuid| {
+                    next_floating.items[idx] = uuid;
+                }
+            }
         }
 
         if (snapshot.active_tab < next_floating.items.len) {
@@ -350,9 +373,23 @@ pub const SessionProjection = struct {
         errdefer next_kind.deinit(self.allocator);
 
         for (snapshot.tabs.items, 0..) |snap_tab, idx| {
-            const old_idx = self.findOldTabIndexByUuid(snap_tab.uuid) orelse continue;
-            if (old_idx >= self.tab_last_focus_kind.items.len) continue;
-            if (self.tab_last_focus_kind.items[old_idx] == .float and next_floating[idx] != null) {
+            if (snap_tab.last_focus_kind) |kind| {
+                if (kind == .float and next_floating[idx] != null) {
+                    next_kind.items[idx] = .float;
+                } else {
+                    next_kind.items[idx] = .split;
+                }
+                continue;
+            }
+            if (self.findOldTabIndexByUuid(snap_tab.uuid)) |old_idx| {
+                if (old_idx < self.tab_last_focus_kind.items.len) {
+                    if (self.tab_last_focus_kind.items[old_idx] == .float and next_floating[idx] != null) {
+                        next_kind.items[idx] = .float;
+                    }
+                    continue;
+                }
+            }
+            if (next_floating[idx] != null) {
                 next_kind.items[idx] = .float;
             }
         }
@@ -925,11 +962,22 @@ pub const SessionProjection = struct {
         if (active_tab < self.tab_last_focus_kind.items.len) {
             self.tab_last_focus_kind.items[active_tab] = .float;
         }
+        if (self.attached_snapshot) |*snapshot| {
+            if (active_tab < snapshot.tabs.items.len) {
+                snapshot.tabs.items[active_tab].focused_float_uuid = pane_uuid;
+                snapshot.tabs.items[active_tab].last_focus_kind = .float;
+            }
+        }
     }
 
     pub fn rememberSplitFocus(self: *SessionProjection, active_tab: usize) void {
         if (active_tab < self.tab_last_focus_kind.items.len) {
             self.tab_last_focus_kind.items[active_tab] = .split;
+        }
+        if (self.attached_snapshot) |*snapshot| {
+            if (active_tab < snapshot.tabs.items.len) {
+                snapshot.tabs.items[active_tab].last_focus_kind = .split;
+            }
         }
     }
 

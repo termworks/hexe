@@ -112,6 +112,14 @@ pub fn removePaneFromSessionSnapshot(
                 snapshot.active_float_uuid = null;
             }
         }
+        for (snapshot.tabs.items) |*tab| {
+            if (tab.focused_float_uuid) |fu| {
+                if (std.mem.eql(u8, &fu, &pane_uuid)) {
+                    tab.focused_float_uuid = null;
+                    if (tab.last_focus_kind == .float) tab.last_focus_kind = .split;
+                }
+            }
+        }
         if (snapshot.focused_pane_uuid) |focused_pane_uuid| {
             if (std.mem.eql(u8, &focused_pane_uuid, &pane_uuid)) {
                 snapshot.focused_pane_uuid = null;
@@ -165,6 +173,21 @@ pub fn removePaneFromSessionSnapshot(
                     if (best_uuid) |survivor| {
                         snapshot.active_float_uuid = survivor;
                         snapshot.focused_pane_uuid = survivor;
+                        for (snapshot.tabs.items) |*tab| {
+                            if (tab.focused_float_uuid) |fu| {
+                                if (std.mem.eql(u8, &fu, &pane_uuid)) {
+                                    tab.focused_float_uuid = survivor;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (snapshot.tabs.items) |*tab| {
+                if (tab.focused_float_uuid) |fu| {
+                    if (!snapshot.panes.contains(fu)) {
+                        tab.focused_float_uuid = null;
+                        if (tab.last_focus_kind == .float) tab.last_focus_kind = .split;
                     }
                 }
             }

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.22] - 2026-12-10
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Persist per-tab float focus on reattach
+
 ## [0.8.21] - 2026-12-10
 
 ### <!-- 1 -->🐛 Bug Fixes
