@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.24] - 2026-12-10
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Complete waiters before snapshot drop
+
 ## [0.8.23] - 2026-12-10
 
 ### <!-- 7 -->⚙️ Miscellaneous Tasks
