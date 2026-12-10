@@ -341,6 +341,7 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         pollRegions(state);
         maybeReconnectSes(state, &reconnect_state);
         runtime_events.applyDeferredPaneExits(state);
+        if (!state.startup_choice_pending) dead_panes.cleanupDeadFloats(state);
         runtime_events.applyDeferredCwdResponse(state);
         runtime_events.applyDeferredPaneInfoResponse(state);
         runtime_events.applyDeferredSessionSnapshots(state);
@@ -391,6 +392,7 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         if (!state.running) break;
         runtime_events.applyDeferredCwdResponse(state);
         runtime_events.applyDeferredPaneInfoResponse(state);
+        if (!state.startup_choice_pending) dead_panes.cleanupDeadFloats(state);
         runtime_events.applyDeferredSessionSnapshots(state);
         runtime_events.applyDeferredSessionStolen(state);
         // The bare-`hexe` startup chooser runs with no tab on purpose: its
