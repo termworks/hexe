@@ -16,6 +16,9 @@ const Renderer = @import("render_core.zig").Renderer;
 const float_util = @import("float_util.zig");
 const host_colors_mod = @import("host_colors.zig");
 const statusbar = @import("statusbar.zig");
+const float_matrix_mod = @import("float_matrix.zig");
+pub const FloatMatrix = float_matrix_mod.FloatMatrix;
+pub const FloatMatrixRect = float_matrix_mod.Rect;
 
 const PaneRect = struct {
     x: u16,
@@ -145,13 +148,18 @@ pub const OverlayEngine = struct {
     last_scrolled: bool = false,
     last_html_active: bool = false,
     last_capture_uuid: ?[32]u8 = null,
+    float_matrix: FloatMatrix,
 
     pub fn init(allocator: std.mem.Allocator) OverlayEngine {
-        return .{ .allocator = allocator };
+        return .{
+            .allocator = allocator,
+            .float_matrix = FloatMatrix.init(allocator),
+        };
     }
 
     pub fn deinit(self: *OverlayEngine) void {
         self.killChild();
+        self.float_matrix.deinit();
         self.clearLayers();
         self.layers.deinit(self.allocator);
         for (self.pending_frames.items) |f| self.allocator.free(f);
@@ -198,6 +206,7 @@ pub const OverlayEngine = struct {
     }
 
     pub fn msUntilDue(self: *const OverlayEngine, now_ms: i64) ?i64 {
+        if (self.float_matrix.isActive(now_ms)) return 16;
         if (self.in_flight or self.pending_frames.items.len > 0) return 4;
         if (!self.active) return null;
         return @max(self.next_tick_ms - now_ms, 0);
@@ -475,12 +484,16 @@ pub const OverlayEngine = struct {
             break :blk false;
         };
 
+        if (tab_changed) {
+            self.float_matrix.cancel();
+        }
         if (float_toggled and !tab_changed and !chip_changed) {
-            if (self.last_float_rect) |old_fr| {
-                self.noteFloatHide(state, fp, old_fr, now_ms);
-            }
             if (cur_float) |cf| {
-                self.noteFloatShow(state, cf, now_ms);
+                self.float_matrix.startShow(cf.uuid, now_ms);
+                self.changed = true;
+            } else if (self.last_float_rect != null) {
+                self.float_matrix.startHide(now_ms);
+                self.changed = true;
             }
         }
         if (cur_float) |cf| {
@@ -773,6 +786,9 @@ pub const OverlayEngine = struct {
 
     /// Advance non-blocking I/O and schedule ticks while animations are active.
     pub fn poll(self: *OverlayEngine, now_ms: i64) void {
+        if (self.float_matrix.tick(now_ms)) {
+            self.changed = true;
+        }
         if (self.exec_cmd == null) return;
 
         // Schedule a tick when active and nothing is already queued or in flight.

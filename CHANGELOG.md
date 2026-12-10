@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.20] - 2026-12-10
+
+### <!-- 0 -->⛰️  Features
+
+- Native cmatrix appear and dissolve
+
 ## [0.8.19] - 2026-12-09
 
 ### <!-- 1 -->🐛 Bug Fixes

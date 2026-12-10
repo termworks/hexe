@@ -544,6 +544,19 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         if (state.paneVisibleOnTab(pane, state.activeTabIndex()) and can_render and
             state.isCurrentFamilyMember(pane))
         {
+            const fm_now = core.compat.milliTimestamp();
+            const fm_shadow: u16 = if (state.paneFloatHasShadow(pane)) 1 else 0;
+            const fm_rect: overlay_engine_mod.FloatMatrixRect = .{
+                .x = state.paneBorderX(pane),
+                .y = state.paneBorderY(pane),
+                .w = state.paneBorderW(pane) +| fm_shadow,
+                .h = state.paneBorderH(pane) +| fm_shadow,
+            };
+            const fm_showing = state.overlay_engine.float_matrix.isShowingUuid(pane.uuid, fm_now);
+            if (fm_showing) {
+                state.overlay_engine.float_matrix.captureBackground(renderer, fm_rect);
+            }
+
             const active_header = composeFloatBorderHeader(state, pane);
             var active_float_label_buf: [128]u8 = undefined;
             const active_float_label = sanitizeLabelUtf8(active_header.title, &active_float_label_buf);
@@ -578,7 +591,17 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             }
 
             decor.draw(state, renderer, pane, stdout);
+
+            state.overlay_engine.float_matrix.captureFloat(renderer, pane.uuid, fm_rect);
+            if (fm_showing) {
+                state.overlay_engine.float_matrix.applyShow(renderer, &state.host_colors, fm_now);
+            }
         }
+    }
+
+    const fm_hide_now = core.compat.milliTimestamp();
+    if (state.overlay_engine.float_matrix.isHiding(fm_hide_now)) {
+        state.overlay_engine.float_matrix.applyHide(renderer, &state.host_colors, fm_hide_now);
     }
 
     // Draw status bar if enabled.
@@ -682,7 +705,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         cursor.x = stretchedCursorX(pane, pos.x, pos.y);
         cursor.y = pos.y;
         cursor.style = pane.getCursorStyle();
-        cursor.visible = pane.isCursorVisible();
+        cursor.visible = pane.isCursorVisible() and !state.overlay_engine.float_matrix.isActive(fm_hide_now);
         cursor_palette = pane.vt.ns_table.cursorFor(pane.vt.cursorNamespace()) orelse blk: {
             const osc12 = pane.vt.terminal.colors.cursor.get() orelse break :blk null;
             break :blk .{ .r = osc12.r, .g = osc12.g, .b = osc12.b };

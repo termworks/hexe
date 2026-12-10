@@ -126,6 +126,10 @@ pub const Renderer = struct {
         return self.vx.screen.width;
     }
 
+    pub fn screenHeight(self: *const Renderer) u16 {
+        return self.vx.screen.height;
+    }
+
     pub fn invalidate(self: *Renderer) void {
         self.vx.screen.clear();
         self.vx.refresh = true;
