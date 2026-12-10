@@ -278,11 +278,18 @@ pub fn setSplitRatioByAnchors(
     }
 }
 
+pub const SessionTabFocusKind = enum {
+    split,
+    float,
+};
+
 pub const SessionTab = struct {
     uuid: [32]u8,
     name: []u8,
     root: ?*SessionLayoutNode = null,
     focused_pane_uuid: ?[32]u8 = null,
+    focused_float_uuid: ?[32]u8 = null,
+    last_focus_kind: ?SessionTabFocusKind = null,
     allocator: std.mem.Allocator,
 
     pub fn deinit(self: *SessionTab) void {
@@ -299,6 +306,8 @@ pub const SessionTab = struct {
             .name = try allocator.dupe(u8, self.name),
             .root = if (self.root) |root| try root.clone(allocator) else null,
             .focused_pane_uuid = self.focused_pane_uuid,
+            .focused_float_uuid = self.focused_float_uuid,
+            .last_focus_kind = self.last_focus_kind,
             .allocator = allocator,
         };
     }
@@ -555,6 +564,18 @@ pub const SessionSnapshot = struct {
             } else {
                 try writer.writeAll("null");
             }
+            try writer.writeAll(",\"focused_float_uuid\":");
+            if (tab.focused_float_uuid) |uuid| {
+                try writeJsonString(writer, uuid[0..]);
+            } else {
+                try writer.writeAll("null");
+            }
+            try writer.writeAll(",\"last_focus_kind\":");
+            if (tab.last_focus_kind) |kind| {
+                try writeJsonString(writer, @tagName(kind));
+            } else {
+                try writer.writeAll("null");
+            }
             try writer.writeAll(",\"root\":");
             if (tab.root) |root| {
                 try serializeLayoutNode(writer, root);
@@ -801,10 +822,18 @@ fn fromCanonicalRoot(allocator: std.mem.Allocator, root: std.json.ObjectMap) !Se
             .object => |obj| obj,
             else => return error.InvalidStateJson,
         };
+        const parsed_focus_kind: ?SessionTabFocusKind = blk: {
+            const ks = stringField(tab_obj, "last_focus_kind") orelse break :blk null;
+            if (std.mem.eql(u8, ks, "float")) break :blk .float;
+            if (std.mem.eql(u8, ks, "split")) break :blk .split;
+            break :blk null;
+        };
         var tab = SessionTab{
             .uuid = try parseUuid(stringField(tab_obj, "uuid") orelse return error.InvalidStateJson),
             .name = try allocator.dupe(u8, stringField(tab_obj, "name") orelse return error.InvalidStateJson),
             .focused_pane_uuid = if (nullableUuidField(tab_obj, "focused_pane_uuid")) |uuid| uuid else null,
+            .focused_float_uuid = if (nullableUuidField(tab_obj, "focused_float_uuid")) |uuid| uuid else null,
+            .last_focus_kind = parsed_focus_kind,
             .allocator = allocator,
         };
         errdefer tab.deinit();
@@ -1111,6 +1140,8 @@ fn expectSnapshotEq(a: *const SessionSnapshot, b: *const SessionSnapshot) !void 
         try testing.expectEqualSlices(u8, &ta.uuid, &tb.uuid);
         try testing.expectEqualStrings(ta.name, tb.name);
         try expectOptUuidEq(ta.focused_pane_uuid, tb.focused_pane_uuid);
+        try expectOptUuidEq(ta.focused_float_uuid, tb.focused_float_uuid);
+        try testing.expectEqual(ta.last_focus_kind, tb.last_focus_kind);
         try expectLayoutEq(ta.root, tb.root);
     }
 

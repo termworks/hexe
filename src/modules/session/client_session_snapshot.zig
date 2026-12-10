@@ -74,10 +74,15 @@ pub fn updateFocus(
                 active_tab;
             if (split_tab) |idx| {
                 snapshot.tabs.items[idx].focused_pane_uuid = pane_uuid;
+                snapshot.tabs.items[idx].last_focus_kind = .split;
             }
         },
         .float => {
             snapshot.active_float_uuid = pane_uuid;
+            if (active_tab) |idx| {
+                snapshot.tabs.items[idx].focused_float_uuid = pane_uuid;
+                snapshot.tabs.items[idx].last_focus_kind = .float;
+            }
         },
     }
     // Attached-session crash recovery persists this snapshot, so a change must
@@ -91,7 +96,11 @@ fn focusFingerprint(snapshot: *const session_model.SessionSnapshot) u64 {
     std.hash.autoHash(&h, snapshot.focused_pane_uuid);
     std.hash.autoHash(&h, snapshot.active_tab);
     std.hash.autoHash(&h, snapshot.active_float_uuid);
-    for (snapshot.tabs.items) |tab| std.hash.autoHash(&h, tab.focused_pane_uuid);
+    for (snapshot.tabs.items) |tab| {
+        std.hash.autoHash(&h, tab.focused_pane_uuid);
+        std.hash.autoHash(&h, tab.focused_float_uuid);
+        std.hash.autoHash(&h, tab.last_focus_kind);
+    }
     return h.final();
 }
 
@@ -137,6 +146,7 @@ pub fn addTab(
         .name = try snapshot.allocator.dupe(u8, name),
         .root = root,
         .focused_pane_uuid = pane_uuid,
+        .last_focus_kind = .split,
         .allocator = snapshot.allocator,
     };
     errdefer tab.deinit();
@@ -357,6 +367,7 @@ fn setSnapshotSplitFocus(
 ) void {
     if (tab_index < snapshot.tabs.items.len) {
         snapshot.tabs.items[tab_index].focused_pane_uuid = focused_pane_uuid;
+        snapshot.tabs.items[tab_index].last_focus_kind = .split;
     }
     snapshot.active_float_uuid = null;
     snapshot.focused_pane_uuid = focused_pane_uuid;
@@ -539,12 +550,33 @@ pub fn syncFloat(
     else
         false;
 
+    for (snapshot.tabs.items, 0..) |*tab, ti| {
+        const visible_on_ti = if (parent_tab) |pt|
+            pt == ti and visible
+        else if (ti < 64)
+            (tab_visible & (@as(u64, 1) << @intCast(ti))) != 0
+        else
+            false;
+        if (!visible_on_ti) {
+            if (tab.focused_float_uuid) |fu| {
+                if (std.mem.eql(u8, &fu, &pane_uuid)) {
+                    tab.focused_float_uuid = null;
+                    if (tab.last_focus_kind == .float) tab.last_focus_kind = .split;
+                }
+            }
+        }
+    }
+
     if (active and visible_on_active_tab) {
         if (active_tab_hint) |hint| {
             const tab_idx: usize = @intCast(hint);
             if (tab_idx < snapshot.tabs.items.len) {
                 snapshot.active_tab = tab_idx;
             }
+        }
+        if (effective_tab < snapshot.tabs.items.len) {
+            snapshot.tabs.items[effective_tab].focused_float_uuid = pane_uuid;
+            snapshot.tabs.items[effective_tab].last_focus_kind = .float;
         }
         snapshot.active_float_uuid = pane_uuid;
         snapshot.focused_pane_uuid = pane_uuid;
@@ -553,6 +585,7 @@ pub fn syncFloat(
             if (std.mem.eql(u8, &active_float_uuid, &pane_uuid)) {
                 snapshot.active_float_uuid = null;
                 if (effective_tab < snapshot.tabs.items.len) {
+                    snapshot.tabs.items[effective_tab].last_focus_kind = .split;
                     snapshot.focused_pane_uuid = snapshot.tabs.items[effective_tab].focused_pane_uuid;
                 } else {
                     snapshot.focused_pane_uuid = null;
@@ -586,6 +619,14 @@ pub fn removeFloat(self: anytype, client_id: usize, pane_uuid: [32]u8) void {
         if (snapshot.panes.get(drop_uuid)) |pane| {
             if (pane.kind == .float) _ = snapshot.panes.remove(drop_uuid);
         }
+        for (snapshot.tabs.items) |*tab| {
+            if (tab.focused_float_uuid) |fu| {
+                if (std.mem.eql(u8, &fu, &drop_uuid)) {
+                    tab.focused_float_uuid = null;
+                    if (tab.last_focus_kind == .float) tab.last_focus_kind = .split;
+                }
+            }
+        }
         if (snapshot.active_float_uuid) |af| {
             if (std.mem.eql(u8, &af, &drop_uuid)) snapshot.active_float_uuid = null;
         }
@@ -601,6 +642,14 @@ pub fn removeFloat(self: anytype, client_id: usize, pane_uuid: [32]u8) void {
     if (snapshot.panes.get(pane_uuid)) |pane| {
         if (pane.kind == .float) {
             _ = snapshot.panes.remove(pane_uuid);
+        }
+    }
+    for (snapshot.tabs.items) |*tab| {
+        if (tab.focused_float_uuid) |fu| {
+            if (std.mem.eql(u8, &fu, &pane_uuid)) {
+                tab.focused_float_uuid = null;
+                if (tab.last_focus_kind == .float) tab.last_focus_kind = .split;
+            }
         }
     }
     if (snapshot.active_float_uuid) |active_float_uuid| {

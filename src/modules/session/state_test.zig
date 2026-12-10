@@ -414,6 +414,73 @@ test "SessionProjection: snapshot replacement preserves per-tab float focus memo
     try testing.expectEqual(float_b, projection.lastFloatingUuid(1).?);
 }
 
+test "SessionProjection: fresh reattach restores per-tab float and split focus from JSON" {
+    const tab_0 = @as([32]u8, @splat('1'));
+    const tab_1 = @as([32]u8, @splat('2'));
+    const tab_2 = @as([32]u8, @splat('3'));
+    const split_0 = @as([32]u8, @splat('a'));
+    const split_1 = @as([32]u8, @splat('b'));
+    const split_2 = @as([32]u8, @splat('c'));
+    const float_0 = @as([32]u8, @splat('x'));
+    const float_1 = @as([32]u8, @splat('y'));
+    const float_2 = @as([32]u8, @splat('z'));
+
+    var src = try core.session_model.SessionSnapshot.initMinimal(testing.allocator, @as([32]u8, @splat('9')), "reattach-focus");
+    defer src.deinit();
+
+    try src.tabs.append(testing.allocator, .{
+        .uuid = tab_0,
+        .name = try testing.allocator.dupe(u8, "t0"),
+        .focused_pane_uuid = split_0,
+        .focused_float_uuid = float_0,
+        .last_focus_kind = .float,
+        .allocator = testing.allocator,
+    });
+    try src.tabs.append(testing.allocator, .{
+        .uuid = tab_1,
+        .name = try testing.allocator.dupe(u8, "t1"),
+        .focused_pane_uuid = split_1,
+        .focused_float_uuid = float_1,
+        .last_focus_kind = .split,
+        .allocator = testing.allocator,
+    });
+    try src.tabs.append(testing.allocator, .{
+        .uuid = tab_2,
+        .name = try testing.allocator.dupe(u8, "t2"),
+        .focused_pane_uuid = split_2,
+        .focused_float_uuid = null,
+        .last_focus_kind = null,
+        .allocator = testing.allocator,
+    });
+
+    try src.panes.put(split_0, .{ .uuid = split_0, .kind = .split, .parent_tab = 0 });
+    try src.panes.put(split_1, .{ .uuid = split_1, .kind = .split, .parent_tab = 1 });
+    try src.panes.put(split_2, .{ .uuid = split_2, .kind = .split, .parent_tab = 2 });
+    try src.panes.put(float_0, .{ .uuid = float_0, .kind = .float, .parent_tab = null });
+    try src.panes.put(float_1, .{ .uuid = float_1, .kind = .float, .parent_tab = null });
+    try src.panes.put(float_2, .{ .uuid = float_2, .kind = .float, .parent_tab = null });
+    try src.floats.append(testing.allocator, .{ .pane_uuid = float_0, .tab_visible = 1 << 0 });
+    try src.floats.append(testing.allocator, .{ .pane_uuid = float_1, .tab_visible = 1 << 1 });
+    try src.floats.append(testing.allocator, .{ .pane_uuid = float_2, .tab_visible = 1 << 2 });
+    src.active_tab = 1;
+    src.active_float_uuid = null;
+    src.focused_pane_uuid = split_1;
+
+    const json = try src.toJson(testing.allocator);
+    defer testing.allocator.free(json);
+    const parsed = try core.session_model.SessionSnapshot.fromJson(testing.allocator, json);
+
+    var fresh = try core.SessionProjection.init(testing.allocator, @as([32]u8, @splat('9')), "reattach-focus", "");
+    defer fresh.deinit();
+    try fresh.replaceAttachedSnapshotOwned(parsed);
+
+    try testing.expectEqual(core.SessionProjectionTabFocusKind.float, fresh.lastFocusKind(0).?);
+    try testing.expectEqual(float_0, fresh.lastFloatingUuid(0).?);
+    try testing.expectEqual(core.SessionProjectionTabFocusKind.split, fresh.lastFocusKind(1).?);
+    try testing.expectEqual(core.SessionProjectionTabFocusKind.float, fresh.lastFocusKind(2).?);
+    try testing.expectEqual(float_2, fresh.lastFloatingUuid(2).?);
+}
+
 test "reattachSession: returns snapshot borrowed from detached session map" {
     var ses_state = state.SesState.init(testing.allocator);
     defer ses_state.deinit();

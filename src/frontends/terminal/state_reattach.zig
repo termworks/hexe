@@ -10,6 +10,7 @@ const layout_mod = @import("layout.zig");
 const LayoutNode = layout_mod.LayoutNode;
 
 const Pane = @import("pane.zig").Pane;
+const float_util = @import("float_util.zig");
 const OrphanedPaneInfo = core.FrontendOrphanedPaneInfo;
 
 const SessionSnapshot = session_model.SessionSnapshot;
@@ -819,24 +820,32 @@ fn applySnapshotIncrementally(self: anytype, snapshot: *const SessionSnapshot) b
     } else {
         self.setActiveTabIndex(0);
     }
-    const wanted_active_float = snapshot.active_float_uuid;
+    const active_tab = self.activeTabIndex();
+    const wanted_active_float = snapshot.active_float_uuid orelse blk: {
+        if (self.runtime.lastFocusKind(active_tab) == .float) {
+            break :blk self.runtime.lastFloatingUuid(active_tab);
+        }
+        break :blk null;
+    };
     const wanted_focused_pane = snapshot.focused_pane_uuid;
     const restored_active_float: ?[32]u8 = blk: {
         const active_uuid = wanted_active_float orelse break :blk null;
         const active_pane = self.findPaneByUuid(active_uuid) orelse break :blk null;
-        const tab = self.activeTabIndex();
-        if (!self.paneVisibleOnTab(active_pane, tab)) break :blk null;
-        if (self.paneParentTab(active_pane)) |pt| {
-            if (pt != tab) break :blk null;
-        }
-        break :blk active_uuid;
+        const target = if (self.familyCurrentIndex(active_pane)) |fi|
+            self.view.float_views.items[fi]
+        else
+            active_pane;
+        if (!float_util.isFloatRenderableOnTab(self, target, active_tab)) break :blk null;
+        break :blk target.uuid;
     };
     self.setActiveFloatingUuid(restored_active_float);
     const rejected_hidden_float = wanted_active_float != null and restored_active_float == null;
-    self.runtime.setFocusedPaneUuid(if (rejected_hidden_float) null else wanted_focused_pane);
+    self.runtime.setFocusedPaneUuid(if (restored_active_float) |fu| fu else if (rejected_hidden_float) null else wanted_focused_pane);
 
     if (self.activeFloatingIndex()) |idx| {
-        self.rememberFloatingFocus(self.view.float_views.items[idx]);
+        const target = self.view.float_views.items[idx];
+        target.focused = true;
+        self.rememberFloatingFocus(target);
     } else if (self.view.tab_views.items.len > 0) {
         self.rememberSplitFocus();
         if (self.currentLayout().getFocusedPane()) |tiled| {
@@ -1187,18 +1196,23 @@ pub fn reattachSessionDetailed(self: anytype, session_id_prefix: []const u8) Rea
     // Snapshot the desired active float UUID BEFORE calling setActiveFloatingIndex(null),
     // because `snapshot` aliases `self.runtime`'s attached snapshot and clearing
     // active float mutates `snapshot.active_float_uuid` in place.
-    const wanted_active_float = snapshot.active_float_uuid;
+    const active_tab = self.activeTabIndex();
+    const wanted_active_float = snapshot.active_float_uuid orelse blk: {
+        if (self.runtime.lastFocusKind(active_tab) == .float) {
+            break :blk self.runtime.lastFloatingUuid(active_tab);
+        }
+        break :blk null;
+    };
     self.setActiveFloatingIndex(null);
     if (wanted_active_float) |active_float_uuid| {
-        const tab = self.activeTabIndex();
         for (self.view.float_views.items, 0..) |pane, idx| {
             if (!std.mem.eql(u8, &pane.uuid, &active_float_uuid)) continue;
-            if (!self.paneVisibleOnTab(pane, tab)) break;
-            if (self.paneParentTab(pane)) |pt| {
-                if (pt != tab) break;
-            }
-            self.setActiveFloatingIndex(idx);
-            self.runtime.setFocusedPaneUuid(active_float_uuid);
+            const fi = self.familyCurrentIndex(pane) orelse idx;
+            const target = self.view.float_views.items[fi];
+            if (!float_util.isFloatRenderableOnTab(self, target, active_tab)) break;
+            self.setActiveFloatingIndex(fi);
+            self.runtime.setFocusedPaneUuid(target.uuid);
+            target.focused = true;
             break;
         }
     }
@@ -1206,6 +1220,7 @@ pub fn reattachSessionDetailed(self: anytype, session_id_prefix: []const u8) Rea
         self.rememberFloatingFocus(self.view.float_views.items[idx]);
     } else if (self.view.tab_views.items.len > 0) {
         if (self.currentLayout().getFocusedPane()) |tiled| {
+            tiled.focused = true;
             self.runtime.setFocusedPaneUuid(tiled.uuid);
         } else {
             self.runtime.setFocusedPaneUuid(null);
@@ -1396,18 +1411,23 @@ pub fn applySessionSnapshot(self: anytype) bool {
     // Snapshot the desired active float UUID BEFORE calling setActiveFloatingIndex(null),
     // because `snapshot` aliases `self.runtime`'s attached snapshot and clearing
     // active float mutates `snapshot.active_float_uuid` in place.
-    const wanted_active_float = snapshot.active_float_uuid;
+    const active_tab = self.activeTabIndex();
+    const wanted_active_float = snapshot.active_float_uuid orelse blk: {
+        if (self.runtime.lastFocusKind(active_tab) == .float) {
+            break :blk self.runtime.lastFloatingUuid(active_tab);
+        }
+        break :blk null;
+    };
     self.setActiveFloatingIndex(null);
     if (wanted_active_float) |active_float_uuid| {
-        const tab = self.activeTabIndex();
         for (self.view.float_views.items, 0..) |pane, idx| {
             if (!std.mem.eql(u8, &pane.uuid, &active_float_uuid)) continue;
-            if (!self.paneVisibleOnTab(pane, tab)) break;
-            if (self.paneParentTab(pane)) |pt| {
-                if (pt != tab) break;
-            }
-            self.setActiveFloatingIndex(idx);
-            self.runtime.setFocusedPaneUuid(active_float_uuid);
+            const fi = self.familyCurrentIndex(pane) orelse idx;
+            const target = self.view.float_views.items[fi];
+            if (!float_util.isFloatRenderableOnTab(self, target, active_tab)) break;
+            self.setActiveFloatingIndex(fi);
+            self.runtime.setFocusedPaneUuid(target.uuid);
+            target.focused = true;
             break;
         }
     }
@@ -1415,6 +1435,7 @@ pub fn applySessionSnapshot(self: anytype) bool {
         self.rememberFloatingFocus(self.view.float_views.items[idx]);
     } else if (self.view.tab_views.items.len > 0) {
         if (self.currentLayout().getFocusedPane()) |tiled| {
+            tiled.focused = true;
             self.runtime.setFocusedPaneUuid(tiled.uuid);
         } else {
             self.runtime.setFocusedPaneUuid(null);
