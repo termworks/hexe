@@ -13,7 +13,7 @@
 #   OSC 4        the base palette, index 0..255. hexe forwards it to the real
 #                terminal untouched, so this is what recolours ordinary cells,
 #                in hexe or out of it. Always send it.
-#   OSC 1330     hexe's palette namespaces: per-zone overrides on top of the
+#   OSC 44100     hexe's palette namespaces: per-zone overrides on top of the
 #                base. Only meaningful inside hexe, and only for the zones you
 #                name. Skipped entirely elsewhere.
 set -eu

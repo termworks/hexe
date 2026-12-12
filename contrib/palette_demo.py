@@ -30,11 +30,11 @@ BANDS = [(2, "slot 2"), (3, "slot 3"), (4, "slot 4")]
 # changes colour changed because of its namespace and nothing else.
 INDEXES = [1, 2, 3, 4, 5, 6]
 
-OSC = 1330
+OSC = 44100
 
 
 def osc(*parts):
-    """Emit one OSC 1330 sequence."""
+    """Emit one OSC 44100 sequence."""
     sys.stdout.write(f"\033]{OSC};" + ";".join(parts) + "\033\\")
     sys.stdout.flush()
 

@@ -1,11 +1,11 @@
 # Stretch lines
 
-OSC 1332 lets a program mark where a line may stretch, and hexe fills that
+OSC 44102 lets a program mark where a line may stretch, and hexe fills that
 space so the line always spans the pane — when it is printed, after every
 resize, and for lines already in scrollback.
 
 ```sh
-printf '\033]1332;begin\033\\---[ ls ]\033]1332;fill;-\033\\[ 18:50:59 ]---\033]1332;end\033\\\n'
+printf '\033]44102;begin\033\\---[ ls ]\033]44102;fill;-\033\\[ 18:50:59 ]---\033]44102;end\033\\\n'
 ```
 
 ```
@@ -13,22 +13,22 @@ printf '\033]1332;begin\033\\---[ ls ]\033]1332;fill;-\033\\[ 18:50:59 ]---\033]
 ```
 
 A program that repeats its rule to `tput cols` freezes the line at that width:
-widen or shrink the pane and every old rule is wrong. With OSC 1332 the program
+widen or shrink the pane and every old rule is wrong. With OSC 44102 the program
 says where the fill goes and hexe owns the width.
 
 ## Protocol
 
-OSC 1332 is a Hexe-private protocol. Both ST (`ESC \`) and BEL terminate a
+OSC 44102 is a Hexe-private protocol. Both ST (`ESC \`) and BEL terminate a
 request. Hexe emits ST in replies. Verbs are ASCII case-insensitive; a
 malformed request or an unknown verb is ignored without changing state.
 
 | Sequence | Meaning |
 |---|---|
-| `OSC 1332;ask ST` | ask whether version 1 is supported |
-| `OSC 1332;have;1 ST` | Hexe's capability reply |
-| `OSC 1332;begin ST` | the cursor row is a stretch line |
-| `OSC 1332;fill;G ST` | a stretch point, filled by repeating `G` |
-| `OSC 1332;end ST` | end of the stretch line |
+| `OSC 44102;ask ST` | ask whether version 1 is supported |
+| `OSC 44102;have;1 ST` | Hexe's capability reply |
+| `OSC 44102;begin ST` | the cursor row is a stretch line |
+| `OSC 44102;fill;G ST` | a stretch point, filled by repeating `G` |
+| `OSC 44102;end ST` | end of the stretch line |
 
 Between `begin` and `end` the program prints ordinary text with any SGR. Each
 `fill` takes the SGR in effect where it appears, so a fill can be coloured
@@ -78,19 +78,19 @@ mid-line cannot leave the pane without autowrap.
 ## Fallback
 
 A program that gets no `have` within its own timeout prints its ordinary
-fixed-width line. A terminal that does not know OSC 1332 ignores the whole
+fixed-width line. A terminal that does not know OSC 44102 ignores the whole
 sequence: the content still prints, only the fills are lost.
 
 ## Programs that cannot ask
 
 A program that cannot write `ask` and read the reply — a prompt renderer run
 as a short-lived child, say — can read the environment instead: hexe sets
-`HEXE_STRETCH=1332` in every pane it starts, and only a hexe that draws OSC
-1332 does. pixy's `--stretch auto` works this way.
+`HEXE_STRETCH=44102` in every pane it starts, and only a hexe that draws OSC
+44102 does. pixy's `--stretch auto` works this way.
 
 ## Reserved number
 
-1332 is reserved: `palette.osc` cannot move OSC 1330 onto it.
+44102 is reserved: `palette.osc` cannot move OSC 44100 onto it.
 
 ## Limits
 

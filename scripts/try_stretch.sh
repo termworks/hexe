@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Try OSC 1332 stretch lines in a throwaway hexe, without touching your sessions.
+# Try OSC 44102 stretch lines in a throwaway hexe, without touching your sessions.
 #
 #   scripts/try_stretch.sh              build, then open a test hexe on the demo
 #   scripts/try_stretch.sh --no-build   use the binary already in zig-out/

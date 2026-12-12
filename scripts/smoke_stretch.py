@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OSC 1332 stretch lines, checked on the screen a user would see.
+"""OSC 44102 stretch lines, checked on the screen a user would see.
 
 A stretch line is stored at its minimum width and drawn at the pane's width,
 so it has to come out full width when printed, after the terminal is resized
@@ -34,10 +34,10 @@ Screen = _ns["Screen"]
 
 # Markers are written as octal escapes so the shell's echo of the command can
 # never be mistaken for the line it prints.
-STRETCH = r"printf '\033]1332;begin\033\\\123TL\033]1332;fill;-\033\\\123TR\033]1332;end\033\\\n'"
-TWO = r"printf '\033]1332;begin\033\\\124LA\033]1332;fill;-\033\\\124MB\033]1332;fill;=\033\\\124RC\033]1332;end\033\\\n'"
-TOO_WIDE = (r"printf '\033]1332;begin\033\\\116CUT" + "a" * 60 +
-            r"\033]1332;fill;-\033\\" + "b" * 20 + r"\132\033]1332;end\033\\\n'")
+STRETCH = r"printf '\033]44102;begin\033\\\123TL\033]44102;fill;-\033\\\123TR\033]44102;end\033\\\n'"
+TWO = r"printf '\033]44102;begin\033\\\124LA\033]44102;fill;-\033\\\124MB\033]44102;fill;=\033\\\124RC\033]44102;end\033\\\n'"
+TOO_WIDE = (r"printf '\033]44102;begin\033\\\116CUT" + "a" * 60 +
+            r"\033]44102;fill;-\033\\" + "b" * 20 + r"\132\033]44102;end\033\\\n'")
 
 
 class Term:
@@ -180,8 +180,8 @@ term.type(r"printf '\123TART\n'" + "\r")
 wait_for(lambda: any("START" in r for r in term.lines()), 30, "the shell never became ready")
 
 term.type(f"python3 {REPO}/scripts/demo_stretch.py\r")
-wait_for(lambda: any("OSC 1332 supported" in r for r in term.lines()), 15,
-         "hexe did not answer OSC 1332 ask with have")
+wait_for(lambda: any("OSC 44102 supported" in r for r in term.lines()), 15,
+         "hexe did not answer OSC 44102 ask with have")
 print("ask: hexe answers have;1")
 
 # ---- printed at 80, re-laid out at 120 and at 50 ---------------------------

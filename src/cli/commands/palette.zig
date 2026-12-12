@@ -1,6 +1,6 @@
 //! `hexe palette` — per-pane palette namespaces (PLAN.md M4).
 //!
-//! Every subcommand is a front door onto the OSC 1330 protocol: it builds the
+//! Every subcommand is a front door onto the OSC 44100 protocol: it builds the
 //! sequence an application would emit and injects it into the target pane's
 //! output stream through the pod. One code path serves CLI-driven and
 //! app-driven changes, and because the bytes land in the pod's backlog, a

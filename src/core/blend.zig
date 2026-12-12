@@ -3,7 +3,7 @@ const std = @import("std");
 const palette = @import("palette.zig");
 
 pub const RGB = palette.RGB;
-pub const OSC: u32 = 1331;
+pub const OSC: u32 = 44101;
 pub const VERSION: u8 = 1;
 pub const STACK_DEPTH: usize = 16;
 pub const OPAQUE_PERCENT: u8 = 100;

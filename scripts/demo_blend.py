@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live OSC 1331 colour-mixing demonstration."""
+"""Live OSC 44101 colour-mixing demonstration."""
 
 import argparse
 import re
@@ -7,10 +7,10 @@ import sys
 import time
 from pathlib import Path
 
-OSC = "\x1b]1331;"
+OSC = "\x1b]44101;"
 ST = "\x1b\\"
 RESET = f"{OSC}reset{ST}\x1b[0m"
-DEFAULT_STATE = Path("/tmp/hexe-osc1331-demo.state")
+DEFAULT_STATE = Path("/tmp/hexe-osc44101-demo.state")
 
 ANSI = {
     "black": 30,
@@ -88,7 +88,7 @@ def main():
     args = parser.parse_args()
 
     write_initial_state(args.state)
-    print("OSC 1331 live demo")
+    print("OSC 44101 live demo")
     print("Run this inside a Hexe pane.")
     print(f"Watching: {args.state}")
     print("State format: PERCENT COLOR, for example: 30 1 or 65 #ff8800")

@@ -84,87 +84,87 @@ def corpus():
     add = out.extend
 
     # Structurally broken frames.
-    add(osc(b"1330"))                      # verb missing entirely
-    add(osc(b"1330;"))                     # empty verb
-    add(osc(b"1330;;;;;;"))                # nothing but separators
-    add(osc(b"1330;nosuchverb;a;b"))       # unknown verb
-    add(osc(b"1330;USE;prompt"))           # wrong case
-    add(osc(b"1330;use"))                  # use with no name
-    add(osc(b"1330;set"))                  # set with no name and no pairs
-    add(osc(b"1330;set;prompt"))           # name but no pairs
-    add(osc(b"1330;drop"))
-    add(osc(b"1330;reset"))
-    add(b"\x1b]1330;use;never-terminated")  # no ST at all, then more data follows
+    add(osc(b"44100"))                      # verb missing entirely
+    add(osc(b"44100;"))                     # empty verb
+    add(osc(b"44100;;;;;;"))                # nothing but separators
+    add(osc(b"44100;nosuchverb;a;b"))       # unknown verb
+    add(osc(b"44100;USE;prompt"))           # wrong case
+    add(osc(b"44100;use"))                  # use with no name
+    add(osc(b"44100;set"))                  # set with no name and no pairs
+    add(osc(b"44100;set;prompt"))           # name but no pairs
+    add(osc(b"44100;drop"))
+    add(osc(b"44100;reset"))
+    add(b"\x1b]44100;use;never-terminated")  # no ST at all, then more data follows
     add(b"\n")
-    add(osc(b"1330;use;afterbroken"))
-    add(osc(b"1330;end", term=BEL))         # BEL terminator instead of ST
-    add(osc(b"1330;end", intro=b"\x9d"))    # C1 OSC introducer
+    add(osc(b"44100;use;afterbroken"))
+    add(osc(b"44100;end", term=BEL))         # BEL terminator instead of ST
+    add(osc(b"44100;end", intro=b"\x9d"))    # C1 OSC introducer
 
     # Names that are not names.
-    add(osc(b"1330;use;" + b"N" * 65536))               # 64 KiB name
-    add(osc(b"1330;use;has\x00nul"))
-    add(osc(b"1330;use;\xff\xfe\xfd invalid utf8"))
-    add(osc(b"1330;use;" + b"\x1b" * 32))               # ESC inside the payload
-    add(osc(b"1330;use;"))                              # empty name
-    add(osc(b"1330;set;" + b"M" * 65536 + b";1=#ff0000"))
+    add(osc(b"44100;use;" + b"N" * 65536))               # 64 KiB name
+    add(osc(b"44100;use;has\x00nul"))
+    add(osc(b"44100;use;\xff\xfe\xfd invalid utf8"))
+    add(osc(b"44100;use;" + b"\x1b" * 32))               # ESC inside the payload
+    add(osc(b"44100;use;"))                              # empty name
+    add(osc(b"44100;set;" + b"M" * 65536 + b";1=#ff0000"))
 
     # Values that do not fit where they land.
     for bad in (b"999999999999999999999", b"-1", b"256", b"0x1f", b"1e9", b"",
                 b"+7", b" 7 ", b"7.5", b"NaN", b"\x00"):
-        add(osc(b"1330;set;fz;" + bad + b"=#ff0000"))
-        add(osc(b"1330;set;fz;1=" + bad))
+        add(osc(b"44100;set;fz;" + bad + b"=#ff0000"))
+        add(osc(b"44100;set;fz;1=" + bad))
     for bad in (b"#", b"#f", b"#ff", b"#fffff", b"#gggggg", b"##ffffff",
                 b"#ffffffffffffffff", b"rgb:1/2/3", b"red", b"#-10000"):
-        add(osc(b"1330;set;fz;1=" + bad))
+        add(osc(b"44100;set;fz;1=" + bad))
 
     # Pairs that are not pairs.
-    add(osc(b"1330;set;fz;noequalssign"))
-    add(osc(b"1330;set;fz;=#ff0000"))
-    add(osc(b"1330;set;fz;1==#ff0000"))
-    add(osc(b"1330;set;fz;1=#ff0000=#00ff00"))
+    add(osc(b"44100;set;fz;noequalssign"))
+    add(osc(b"44100;set;fz;=#ff0000"))
+    add(osc(b"44100;set;fz;1==#ff0000"))
+    add(osc(b"44100;set;fz;1=#ff0000=#00ff00"))
 
     # One frame carrying far more pairs than any real caller sends.
-    add(osc(b"1330;set;wide;" + b";".join(b"%d=#0a0b0c" % (i % 256) for i in range(4000))))
+    add(osc(b"44100;set;wide;" + b";".join(b"%d=#0a0b0c" % (i % 256) for i in range(4000))))
 
     # Unbalanced stack in both directions.
     for i in range(1000):
-        add(osc(b"1330;use;deep%d" % i))
+        add(osc(b"44100;use;deep%d" % i))
     for _ in range(1000):
-        add(osc(b"1330;end"))
+        add(osc(b"44100;end"))
     for _ in range(200):
-        add(osc(b"1330;end"))               # popping an already empty stack
+        add(osc(b"44100;end"))               # popping an already empty stack
 
     # Far more namespaces than the table can be expected to hold.
     for i in range(10000):
-        add(osc(b"1330;set;ns%d;1=#010203" % i))
+        add(osc(b"44100;set;ns%d;1=#010203" % i))
 
     # Verbs against namespaces that never existed, and re-dropping.
     for verb in (b"drop", b"reset", b"use"):
-        add(osc(b"1330;" + verb + b";ghost"))
-        add(osc(b"1330;" + verb + b";ghost"))
+        add(osc(b"44100;" + verb + b";ghost"))
+        add(osc(b"44100;" + verb + b";ghost"))
 
     # Capability query spam, and a reply forged by the pane (term->app direction).
     for _ in range(200):
-        add(osc(b"1330;ask"))
-    add(osc(b"1330;have;1330;200"))
+        add(osc(b"44100;ask"))
+    add(osc(b"44100;have;44100;200"))
 
     # Foreground-mix scopes share the same bounded OSC ingest path.
     for bad in (b"", b"-1", b"101", b"1.5", b"1e2", b" 30", b"999999999999999999"):
-        add(osc(b"1331;use;fg=" + bad))
-    add(osc(b"1331;use;future=value"))
-    add(osc(b"1331;use;fg=20;fg=30"))
-    add(osc(b"1331;unknown;fg=30"))
-    add(osc(b"1331;use;fg=" + b"3" * 65536))
+        add(osc(b"44101;use;fg=" + bad))
+    add(osc(b"44101;use;future=value"))
+    add(osc(b"44101;use;fg=20;fg=30"))
+    add(osc(b"44101;unknown;fg=30"))
+    add(osc(b"44101;use;fg=" + b"3" * 65536))
     for _ in range(1000):
-        add(osc(b"1331;use;fg=30"))
+        add(osc(b"44101;use;fg=30"))
     for _ in range(1200):
-        add(osc(b"1331;end"))
+        add(osc(b"44101;end"))
     for _ in range(200):
-        add(osc(b"1331;ask"))
-    add(osc(b"1331;reset", term=BEL))
+        add(osc(b"44101;ask"))
+    add(osc(b"44101;reset", term=BEL))
 
     # Neighbouring OSC numbers must not be swallowed as palette traffic.
-    for n in (b"1329", b"1333", b"133", b"13300", b"4", b"104", b"11", b"12"):
+    for n in (b"44099", b"44103", b"133", b"441000", b"4", b"104", b"11", b"12"):
         add(osc(n + b";0;?"))
 
     return bytes(out)
@@ -254,7 +254,7 @@ time.sleep(12.0)
 
 if fe.poll() is not None:
     fail(f"frontend died while parsing the corpus (rc={fe.returncode}) — a pane can "
-         f"kill the multiplexer with malformed OSC 1330")
+         f"kill the multiplexer with malformed OSC 44100")
 
 if not responsive("FUZZALIVE", timeout=15.0, clear=True):
     fail("the pane never recovered after the corpus — a malformed sequence left the "

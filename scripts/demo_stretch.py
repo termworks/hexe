@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""OSC 1332 stretch-line demonstration.
+"""OSC 44102 stretch-line demonstration.
 
-Asks the terminal whether it speaks OSC 1332, then draws every shape the
+Asks the terminal whether it speaks OSC 44102, then draws every shape the
 protocol supports. Resize the pane afterwards: every line stays full width.
 Without a `have` reply the same lines are drawn at a fixed width instead.
 """
@@ -13,7 +13,7 @@ import sys
 import termios
 import tty
 
-OSC = "\x1b]1332;"
+OSC = "\x1b]44102;"
 ST = "\x1b\\"
 
 
@@ -31,7 +31,7 @@ def supported(timeout=0.3):
             reply += os.read(fd, 64)
             if reply.endswith(b"\x1b\\"):
                 break
-        return b"1332;have;1" in reply
+        return b"44102;have;1" in reply
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
@@ -75,7 +75,7 @@ SHAPES = [
 def main():
     live = supported()
     width = shutil.get_terminal_size().columns
-    print(f"OSC 1332 {'supported: lines follow the pane width' if live else 'not supported: fixed width'}")
+    print(f"OSC 44102 {'supported: lines follow the pane width' if live else 'not supported: fixed width'}")
     for label, parts in SHAPES:
         print(f"\n{label}")
         print(stretch(*parts) if live else fixed(*parts, width=width))

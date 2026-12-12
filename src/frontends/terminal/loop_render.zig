@@ -79,7 +79,7 @@ fn stretchRow(pane: *Pane, y: u16) ?struct { raw: []const ghostty.page.Cell, inf
     return .{ .raw = raw, .info = info };
 }
 
-/// A cursor on an OSC 1332 stretch row sits where the row is drawn, not where
+/// A cursor on an OSC 44102 stretch row sits where the row is drawn, not where
 /// its cells are stored.
 fn stretchedCursorX(pane: *Pane, abs_x: u16, abs_y: u16) u16 {
     const row = stretchRow(pane, abs_y -| pane.y) orelse return abs_x;

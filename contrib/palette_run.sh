@@ -24,7 +24,7 @@ fi
 slot="$1"
 shift
 
-osc() { printf '\033]1330;%s\033\\' "$1"; }
+osc() { printf '\033]44100;%s\033\\' "$1"; }
 
 # Released even if the program crashes or is killed. hexe deliberately does not
 # guess when a region ended, so a namespace left selected would be inherited by

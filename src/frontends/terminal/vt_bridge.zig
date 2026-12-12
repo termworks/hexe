@@ -160,7 +160,7 @@ pub fn drawRenderState(
     syncKittyImages(vt, vx, stdout, arena);
 
     const ns_table = &vt.ns_table;
-    // Rows are only scanned for stretch fills once the pane has used OSC 1332.
+    // Rows are only scanned for stretch fills once the pane has used OSC 44102.
     const may_stretch = vt.stretch.count > 0;
     const reverse_screen = vt.terminal.modes.get(.reverse_colors);
 
@@ -271,7 +271,7 @@ fn drawCell(row: RowCtx, src: usize, dst: usize) usize {
     return cell_width;
 }
 
-/// Layout of an OSC 1332 stretch row.
+/// Layout of an OSC 44102 stretch row.
 pub const StretchInfo = struct {
     /// Fill cells on the row.
     fills: usize,

@@ -981,13 +981,13 @@ test "SessionController headless GUI host: independent per-pane resize, VT frame
     ctrl.clearDirtyFlags();
     try std.testing.expectEqual(@as(usize, 0), ctrl.countDirtyPanes());
 
-    // Feed VT output + OSC 1333 blocked status into floating window pane.
+    // Feed VT output + OSC 44400 blocked status into floating window pane.
     _ = try ctrl.feedVtFrame(.{
         .pane_id = 3,
         .raw_frame_type = @intFromEnum(pod_protocol.FrameType.output),
         .kind = .output,
         .payload_len = 0,
-    }, "\x1b]1333;blocked;needs input\x07GUI float ready\r\n");
+    }, "\x1b]44400;blocked;needs input\x07GUI float ready\r\n");
 
     const dirty = try ctrl.dirtyPanesAlloc(alloc);
     defer alloc.free(dirty);

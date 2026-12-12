@@ -26,9 +26,9 @@ The terminal holds the colours and resolves the indexes. It never decides which
 cells belong to which namespace — the program says so, explicitly:
 
 ```
-ESC ] 1330 ; use ; 4 ST         program claims slot 4
+ESC ] 44100 ; use ; 4 ST         program claims slot 4
 ...printing...                  every cell written now carries it
-ESC ] 1330 ; end ST             program releases it
+ESC ] 44100 ; end ST             program releases it
 ```
 
 Three consequences worth internalising before you write a client:
@@ -56,8 +56,8 @@ nothing is reserved.
 ## 2. Capability negotiation — and why you can skip it
 
 ```
-ESC ] 1330 ; ask ST                     →  program asks
-ESC ] 1330 ; have ; <osc> ; <max> ST    ←  terminal answers
+ESC ] 44100 ; ask ST                     →  program asks
+ESC ] 44100 ; have ; <osc> ; <max> ST    ←  terminal answers
 ```
 
 `<osc>` is the OSC number in use, `<max>` the highest addressable slot (31).
@@ -81,16 +81,16 @@ choosing between namespaced colours and an `OSC 4` fallback.
 
 ## 3. Wire protocol
 
-One OSC number, verb first. Default **1330**.
+One OSC number, verb first. Default **44100**.
 
 | Sequence | Direction | Meaning |
 |---|---|---|
-| `OSC 1330 ; set ; <slot> ; <k>=<colour> [; …] ST` | app→term | Patch entries. Does **not** select the slot |
-| `OSC 1330 ; use ; <slot> ST` | app→term | Push `<slot>` as current |
-| `OSC 1330 ; end ST` | app→term | Pop. An empty stack is a no-op, not an error |
-| `OSC 1330 ; reset ; <slot> ST` | app→term | Forget its colours |
-| `OSC 1330 ; ask ST` | app→term | Capability query |
-| `OSC 1330 ; have ; <osc> ; <max> ST` | term→app | The only reply. `<max>` is the highest addressable slot |
+| `OSC 44100 ; set ; <slot> ; <k>=<colour> [; …] ST` | app→term | Patch entries. Does **not** select the slot |
+| `OSC 44100 ; use ; <slot> ST` | app→term | Push `<slot>` as current |
+| `OSC 44100 ; end ST` | app→term | Pop. An empty stack is a no-op, not an error |
+| `OSC 44100 ; reset ; <slot> ST` | app→term | Forget its colours |
+| `OSC 44100 ; ask ST` | app→term | Capability query |
+| `OSC 44100 ; have ; <osc> ; <max> ST` | term→app | The only reply. `<max>` is the highest addressable slot |
 
 ### Grammar
 
@@ -198,26 +198,26 @@ Straight from a shell:
 
 ```sh
 # define once -- pick a slot and stick to it
-printf '\033]1330;set;4;1=#ff5555;2=#50fa7b;bg=#0a0a0a\033\\'
+printf '\033]44100;set;4;1=#ff5555;2=#50fa7b;bg=#0a0a0a\033\\'
 
 # claim, print, release
-printf '\033]1330;use;4\033\\'
+printf '\033]44100;use;4\033\\'
 printf 'index 1 resolves through slot 4 \033[38;5;1mhere\033[0m\n'
-printf '\033]1330;end\033\\'
+printf '\033]44100;end\033\\'
 
 # every slot already in use, at once
-printf '\033]1330;set;*;33=#ff00aa\033\\'
+printf '\033]44100;set;*;33=#ff00aa\033\\'
 
 # slot 0: the ordinary palette, for everything that selected nothing
-printf '\033]1330;set;0;1=#c04040\033\\'
+printf '\033]44100;set;0;1=#c04040\033\\'
 ```
 
 A prompt (bash/zsh) — define at startup, wrap each prompt:
 
 ```sh
-printf '\033]1330;set;1;1=#89b4fa;bg=#11111b\033\\'   # once, in your rc
+printf '\033]44100;set;1;1=#89b4fa;bg=#11111b\033\\'   # once, in your rc
 
-PS1='\[\033]1330;use;1\033\\\]…your prompt…\[\033]1330;end\033\\\]'
+PS1='\[\033]44100;use;1\033\\\]…your prompt…\[\033]44100;end\033\\\]'
 ```
 
 Keep the sequences inside `\[ … \]` (bash) or `%{ … %}` (zsh) so the shell does
@@ -229,7 +229,7 @@ A full-screen application:
 import sys
 
 def osc(*parts):
-    sys.stdout.write("\033]1330;" + ";".join(parts) + "\033\\")
+    sys.stdout.write("\033]44100;" + ";".join(parts) + "\033\\")
     sys.stdout.flush()
 
 SLOT = "4"          # this app's slot, agreed with whatever else runs here
@@ -244,11 +244,11 @@ finally:
 Re-theming live — no redraw, the existing cells repaint themselves:
 
 ```sh
-printf '\033]1330;set;4;1=#00ff88\033\\'
+printf '\033]44100;set;4;1=#00ff88\033\\'
 ```
 
 **Two layers, and it matters which is which.** `OSC 4` sets the base palette for
-*all* cells and is forwarded to the real terminal. `OSC 1330` adds per-namespace
+*all* cells and is forwarded to the real terminal. `OSC 44100` adds per-namespace
 overrides on top, applying only to cells written while that namespace was
 selected. A hook that sets colours but never sends `use` changes nothing.
 
@@ -262,12 +262,12 @@ driven.
 ```lua
 palette = {
   namespaces = true,   -- default; false restores pre-namespace behaviour
-  osc = 1330,          -- the OSC number applications speak
+  osc = 44100,          -- the OSC number applications speak
 },
 ```
 
 `osc` refuses numbers hexe already forwards or consumes — 0–2, 4, 5, 7, 9,
-10–19, 50–59, 99, 104, 105, 110–119, 133 and 777 — falling back to 1330 with a
+10–19, 50–59, 99, 104, 105, 110–119, 133, 777, 44101, 44102, 44400 and 44401 — falling back to 44100 with a
 warning. If you move it, hexe exports `HEXE_PALETTE_OSC` into every pane so
 anything running there can build sequences on the right number.
 

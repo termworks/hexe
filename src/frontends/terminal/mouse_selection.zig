@@ -6,7 +6,7 @@ const Renderer = @import("render_core.zig").Renderer;
 const core = @import("core");
 const vt_bridge = @import("vt_bridge.zig");
 
-/// On an OSC 1332 stretch row the drawn column is not the stored one.
+/// On an OSC 44102 stretch row the drawn column is not the stored one.
 fn sourceColumn(pane: *Pane, local_x: u16, local_y: u16) u16 {
     if (pane.vt.stretch.count == 0) return local_x;
     const rs = pane.getRenderState() catch return local_x;

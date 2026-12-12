@@ -573,9 +573,9 @@ const Pod = struct {
             .{ "HEXE_POD_NAME", pod_name orelse "" },
             .{ "HEXE_POD_SOCKET", socket_path },
             .{ "HEXE_PANE_API_SOCKET", pane_api },
-            // For programs that cannot send OSC 1332 `ask` and read the reply.
-            .{ "HEXE_STRETCH", "1332" },
-            .{ "HEXE_EVENTS", "1334" },
+            // For programs that cannot send OSC 44102 `ask` and read the reply.
+            .{ "HEXE_STRETCH", "44102" },
+            .{ "HEXE_EVENTS", "44401" },
         };
         var pty = try core.Pty.spawnWithEnv(shell, cwd, &extra_env);
         errdefer pty.close();

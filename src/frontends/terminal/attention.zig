@@ -233,7 +233,7 @@ fn notifyStatusAttention(state: *State, pane: *Pane) void {
     }
 }
 
-/// Handle a status change that arrived via OSC 1333 from inside a pane.
+/// Handle a status change that arrived via OSC 44400 from inside a pane.
 pub fn handleOscStatusChanged(state: *State, pane: *Pane, present: bool) void {
     const focused = paneIsCurrentlyFocused(state, pane);
     // Keep attention consistent with live focus state (pane.focused can lag on floats).

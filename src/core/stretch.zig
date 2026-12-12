@@ -1,4 +1,4 @@
-//! OSC 1332 — stretch lines.
+//! OSC 44102 — stretch lines.
 //!
 //! A program marks points on a line where it may stretch, and hexe fills the
 //! space so the line spans the pane at whatever width the pane has now. The
@@ -9,7 +9,7 @@
 
 const std = @import("std");
 
-pub const OSC: u32 = 1332;
+pub const OSC: u32 = 44102;
 pub const VERSION: u8 = 1;
 
 /// Fill placeholders are `BASE + pattern id`, in Supplementary Private Use
@@ -244,7 +244,7 @@ fn scanHtmlLine(line: []const u8) struct { content: usize, fills: usize, trim_af
     return .{ .content = trimmed_content, .fills = fills, .trim_after = trim_after };
 }
 
-/// Expand OSC 1332 fill placeholders inside HTML lines without disturbing tags,
+/// Expand OSC 44102 fill placeholders inside HTML lines without disturbing tags,
 /// `<style>` blocks, or HTML entities.
 pub fn expandHtml(allocator: std.mem.Allocator, html: []const u8, state: *const State, width: usize) ![]u8 {
     if (state.count == 0) return allocator.dupe(u8, html);

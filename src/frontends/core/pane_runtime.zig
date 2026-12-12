@@ -6,7 +6,7 @@ const ghostty = @import("ghostty-vt");
 ///
 /// Designed for both terminal and native GUI frontends: tracks independent
 /// `(cols, rows, cell_px_w, cell_px_h)` sizing, VT cell/render state, OSC
-/// 7/133/1332/1333 metadata, backlog snapshot restore, and dirty state with
+/// 7/133/44102/44400 metadata, backlog snapshot restore, and dirty state with
 /// zero dependency on `vaxis` or any global screen grid.
 pub const PaneRuntime = struct {
     allocator: std.mem.Allocator,
@@ -150,7 +150,7 @@ pub const PaneRuntime = struct {
         return true;
     }
 
-    /// Feed raw PTY output bytes into the VT while extracting OSC 7, 1332, and 1333.
+    /// Feed raw PTY output bytes into the VT while extracting OSC 7, 44102, and 44400.
     pub fn feedOutput(self: *PaneRuntime, data: []const u8) !void {
         if (data.len == 0) return;
         if (!self.backlog_replaying) {
@@ -297,8 +297,8 @@ pub const PaneRuntime = struct {
         const payload = self.osc_buf.items;
         defer self.osc_buf.clearRetainingCapacity();
 
-        if (std.mem.startsWith(u8, payload, "1332;")) {
-            const rest = payload["1332;".len..];
+        if (std.mem.startsWith(u8, payload, "44102;")) {
+            const rest = payload["44102;".len..];
             switch (self.vt.stretch.apply(rest)) {
                 .ignore, .have => {},
                 .begin => self.vt.stretchBegin(),
@@ -308,8 +308,8 @@ pub const PaneRuntime = struct {
             return;
         }
 
-        if (std.mem.startsWith(u8, payload, "1333;")) {
-            const rest = payload["1333;".len..];
+        if (std.mem.startsWith(u8, payload, "44400;")) {
+            const rest = payload["44400;".len..];
             switch (self.status_state.applyOsc(rest, false, core.compat.milliTimestamp())) {
                 .ignore, .have => {},
                 .changed => self.status_changed = true,
@@ -344,7 +344,7 @@ pub const PaneRuntime = struct {
     }
 };
 
-test "PaneRuntime tracks independent resize, OSC 133/1333/7, and RenderState" {
+test "PaneRuntime tracks independent resize, OSC 133/44400/7, and RenderState" {
     const alloc = std.testing.allocator;
     const uuid = "11111111111111111111111111111111".*;
     var pane: PaneRuntime = undefined;
@@ -359,7 +359,7 @@ test "PaneRuntime tracks independent resize, OSC 133/1333/7, and RenderState" {
     try std.testing.expect(pane.dirty);
     pane.markClean();
 
-    try pane.feedOutput("\x1b]7;file://host/tmp/work\x07\x1b]1333;working;compiling\x07\x1b]133;A\x07$ \x1b]133;B\x07ok\r\n\x1b]133;C\x07done\r\n\x1b]133;D;0\x07");
+    try pane.feedOutput("\x1b]7;file://host/tmp/work\x07\x1b]44400;working;compiling\x07\x1b]133;A\x07$ \x1b]133;B\x07ok\r\n\x1b]133;C\x07done\r\n\x1b]133;D;0\x07");
     try std.testing.expect(pane.dirty);
     try std.testing.expect(pane.takeStatusChanged());
     try std.testing.expectEqual(core.pane_status.Status.working, pane.status_state.status);

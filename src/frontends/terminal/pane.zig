@@ -130,7 +130,7 @@ pub const Pane = struct {
     osc_progress: pane_osc.Progress = .{},
     osc_progress_changed: bool = false,
     /// Per-pane agent/lifecycle status (`idle`, `working`, `blocked`, `done`)
-    /// updated via OSC 1333, `hexe api status`, or background notifications.
+    /// updated via OSC 44400, `hexe api status`, or background notifications.
     status_state: core.pane_status.State = .{},
     status_changed: bool = false,
     /// Monotonic-ish wall timestamp (ms) of the last non-replay VT output chunk.
