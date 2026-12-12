@@ -120,9 +120,9 @@ PAINT = os.path.join(WD, "paint.sh")
 with open(PAINT, "w") as fh:
     # The pane declares its own region: cells written between `use` and `end`
     # carry the namespace, which is what has to survive the round trip.
-    fh.write("printf '\\033]1330;use;4\\033\\\\'\n"
+    fh.write("printf '\\033]44100;use;4\\033\\\\'\n"
              "printf 'NSROW \\033[38;5;33mIN\\033[0m\\n'\n"
-             "printf '\\033]1330;end\\033\\\\'\n")
+             "printf '\\033]44100;end\\033\\\\'\n")
 
 a = Term([HEXE, "mux", "new", "-n", "palp"], "fe-a")
 time.sleep(4.0)

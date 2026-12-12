@@ -468,8 +468,8 @@ const StackEntry = struct {
     prev_current: u8 = 0,
 };
 
-/// Default OSC number (PLAN.md Decision #5), adjacent to OSC 133.
-pub const DEFAULT_OSC = 1330;
+/// Default OSC number (PLAN.md Decision #5), aligned with term's 44100 palette block.
+pub const DEFAULT_OSC = 44100;
 
 /// OSC numbers hexe already forwards or consumes, and which `palette.osc`
 /// must therefore not claim.
@@ -489,8 +489,10 @@ pub fn isReservedOsc(code: u32) bool {
         9, 99, 777 => true, // progress and notifications
         10...19, 50...59, 110...119 => true, // dynamic colour and font families
         133 => true, // semantic prompt marks, which the zones are read from
-        1331 => true, // foreground colour mixing
-        1332 => true, // stretch lines
+        44101 => true, // foreground colour mixing
+        44102 => true, // stretch lines
+        44400 => true, // per-pane lifecycle status
+        44401 => true, // extensible pane event bus
         else => false,
     };
 }
@@ -518,7 +520,7 @@ pub const Applied = union(enum) {
     have: struct { osc: u32, free: u16 },
 };
 
-/// Apply one OSC 1330 payload: everything after the OSC number and its `;`.
+/// Apply one OSC 44100 payload: everything after the OSC number and its `;`.
 ///
 /// Applies straight to the table rather than returning a command struct — a
 /// `set` carries up to 32 entries and copying that per sequence buys nothing.
@@ -896,9 +898,11 @@ test "reserved OSC numbers cannot be claimed by the config" {
     try std.testing.expect(isReservedOsc(133));
     try std.testing.expect(isReservedOsc(52));
     try std.testing.expect(!isReservedOsc(DEFAULT_OSC));
-    try std.testing.expect(isReservedOsc(1331));
-    try std.testing.expect(isReservedOsc(1332));
-    try std.testing.expect(!isReservedOsc(1333));
+    try std.testing.expect(isReservedOsc(44101));
+    try std.testing.expect(isReservedOsc(44102));
+    try std.testing.expect(isReservedOsc(44400));
+    try std.testing.expect(isReservedOsc(44401));
+    try std.testing.expect(!isReservedOsc(44900));
 }
 
 test "slot 1 is hexe's own and an application cannot claim it" {

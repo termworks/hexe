@@ -1,13 +1,13 @@
 # Foreground colour mixing
 
-OSC 1331 lets a program keep using ordinary ANSI colours while asking hexe to
+OSC 44101 lets a program keep using ordinary ANSI colours while asking hexe to
 mix each glyph's foreground with its cell background. The percentage is stored
 with the cell, so repainting, resizing and scrollback retain the result.
 
 ```sh
-printf '\033]1331;use;fg=30\033\\'
+printf '\033]44101;use;fg=30\033\\'
 printf '\033[31msoft red\033[0m normal styles still work\n'
-printf '\033]1331;end\033\\'
+printf '\033]44101;end\033\\'
 ```
 
 This is per-cell colour compositing. It does not change terminal-window
@@ -15,17 +15,17 @@ opacity, reveal a desktop background, or add an alpha channel to ANSI.
 
 ## Protocol
 
-OSC 1331 is a Hexe-private protocol. Both ST (`ESC \\`) and BEL terminate a
+OSC 44101 is a Hexe-private protocol. Both ST (`ESC \\`) and BEL terminate a
 request. Hexe emits ST in replies.
 
 | Sequence | Meaning |
 |---|---|
-| `OSC 1331;use;fg=P ST` | push the current percentage and select `P` |
-| `OSC 1331;end ST` | restore the previous percentage |
-| `OSC 1331;reset ST` | clear every scope and restore 100% |
-| `OSC 1331;refresh ST` | refresh host colours used by visible mixed cells |
-| `OSC 1331;ask ST` | ask whether version 1 is supported |
-| `OSC 1331;have;1;fg ST` | Hexe's capability reply |
+| `OSC 44101;use;fg=P ST` | push the current percentage and select `P` |
+| `OSC 44101;end ST` | restore the previous percentage |
+| `OSC 44101;reset ST` | clear every scope and restore 100% |
+| `OSC 44101;refresh ST` | refresh host colours used by visible mixed cells |
+| `OSC 44101;ask ST` | ask whether version 1 is supported |
+| `OSC 44101;have;1;fg ST` | Hexe's capability reply |
 
 `P` is a decimal integer from 0 through 100. It is the foreground's
 contribution:
@@ -51,15 +51,15 @@ unknown verb is ignored.
 Scopes nest to a depth of 16. A seventeenth `use` is ignored. `end` on an empty
 stack leaves the percentage at 100.
 
-## ANSI and OSC 1330
+## ANSI and OSC 44100
 
 The percentage is independent of SGR. `SGR 0`, foreground resets, DEC cursor
 save/restore, RIS and primary/alternate-screen switches do not end the scope.
-Only OSC 1331 `end` or `reset` changes it.
+Only OSC 44101 `end` or `reset` changes it.
 
 For indexed colours, Hexe resolves values in this order:
 
-1. an OSC 1330 namespace override carried by the cell;
+1. an OSC 44100 namespace override carried by the cell;
 2. the outer terminal's OSC 4 palette;
 3. opaque indexed output when the RGB value is unavailable.
 
@@ -80,11 +80,11 @@ and repaints when their RGB values change. Each pass is capped at 16 queries
 and rotates across larger active palettes. No polling occurs without a visible
 mixed cell that depends on the host palette.
 
-`OSC 1331;refresh ST` provides an immediate event when the palette tool runs
+`OSC 44101;refresh ST` provides an immediate event when the palette tool runs
 inside a Hexe pane:
 
 ```bash
-printf '\033]1331;refresh\033\\'
+printf '\033]44101;refresh\033\\'
 ```
 
 OSC output is directional. A local pywal hook writing to the outer terminal of
@@ -93,8 +93,8 @@ frontend; the outer terminal receives and ignores it. The bounded polling path
 handles that topology. A refresh emitted through Hexe is consumed without
 altering the active mixing scope.
 
-OSC 1331 is reserved. A configuration cannot use `palette.osc = 1331`; choose
-another unreserved number such as 1333 when moving OSC 1330 (1332 is taken by
+OSC 44101 is reserved. A configuration cannot use `palette.osc = 44101`; choose
+another unreserved number such as 44900 when moving OSC 44100 (44102 is taken by
 stretch lines, see `docs/stretch.md`).
 
 ## Capability probing
@@ -102,10 +102,10 @@ stretch lines, see `docs/stretch.md`).
 Support-aware programs may send:
 
 ```sh
-printf '\033]1331;ask\033\\'
+printf '\033]44101;ask\033\\'
 ```
 
-Hexe replies with `OSC 1331;have;1;fg ST`. Silence means unsupported, so a
+Hexe replies with `OSC 44101;have;1;fg ST`. Silence means unsupported, so a
 program must use a timeout rather than wait indefinitely. Programs that can
 accept ordinary opaque fallback may skip the query and emit `use`
 optimistically.
@@ -116,10 +116,10 @@ Readline and zsh need non-printing markers around OSC bytes in a prompt.
 
 ```sh
 # bash
-PS1='\[\e]1331;use;fg=45\e\\\]dim \[\e]1331;end\e\\\]$ '
+PS1='\[\e]44101;use;fg=45\e\\\]dim \[\e]44101;end\e\\\]$ '
 
 # zsh
-PROMPT='%{\e]1331;use;fg=45\e\\%}dim %{\e]1331;end\e\\%}%# '
+PROMPT='%{\e]44101;use;fg=45\e\\%}dim %{\e]44101;end\e\\%}%# '
 ```
 
 ## What it cannot do
@@ -130,7 +130,7 @@ PROMPT='%{\e]1331;use;fg=45\e\\%}dim %{\e]1331;end\e\\%}%# '
   OSC 4, 10 or 11.
 - It does not persist a live scope as session metadata. Reattach reconstruction
   depends on the replay backlog still containing the controlling sequences.
-- Other terminals are not expected to implement OSC 1331.
+- Other terminals are not expected to implement OSC 44101.
 
 ## Measurements
 
@@ -140,8 +140,8 @@ Measured on 2026-09-04 with a ReleaseFast GNU build and 30 runs of the same
 | build and mode | median | per row |
 |---|---:|---:|
 | clean `2744d6c`, opaque | 3.917 s | 0.979 ms |
-| OSC 1331 build, opaque | 3.891 s | 0.973 ms |
-| OSC 1331 build, every cell at 30% | 3.805 s | 0.951 ms |
+| OSC 44101 build, opaque | 3.891 s | 0.973 ms |
+| OSC 44101 build, every cell at 30% | 3.805 s | 0.951 ms |
 
 The ordinary path changed by -0.66%, inside the 3% regression budget. Ghostty
 `Style` remained 28 bytes before and after because the new byte occupies
@@ -158,7 +158,7 @@ per-frame allocation.
 - `src/core/blend.zig` parses scopes and calculates RGB components.
 - `src/core/vt.zig` applies the active percentage to both screen cursors.
 - `patches/ghostty-vt-ns.patch` stores the percentage in interned cell styles.
-- `src/frontends/terminal/pane_output.zig` consumes OSC 1331.
+- `src/frontends/terminal/pane_output.zig` consumes OSC 44101.
 - `src/frontends/terminal/host_colors.zig` owns colour-query state and caching.
 - `src/frontends/terminal/vt_bridge.zig` resolves and mixes displayed colours.
 

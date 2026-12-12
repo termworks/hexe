@@ -2,7 +2,7 @@
 """Live check: palette namespaces recolour a zone, and only that zone.
 
 Everything below the CLI is unit-tested; what is NOT is the chain that makes it
-real — config turns the feature on, `hexe palette set` builds an OSC 1330, the
+real — config turns the feature on, `hexe palette set` builds an OSC 44100, the
 pod injects it into the pane's output, the frontend's sniffer applies it, and
 the renderer emits truecolor for the namespaced rows while every other row keeps
 its indexed bytes.
@@ -125,9 +125,9 @@ print("probe: `hexe palette list` reports the live pane")
 PAINT = os.path.join(WD, "paint.sh")
 with open(PAINT, "w") as fh:
     fh.write(
-        "printf '\\033]1330;use;3\\033\\\\'\n"
+        "printf '\\033]44100;use;3\\033\\\\'\n"
         "printf 'INZONE \\033[38;5;33mIN\\033[0m\\n'\n"
-        "printf '\\033]1330;end\\033\\\\'\n"
+        "printf '\\033]44100;end\\033\\\\'\n"
         "printf 'OUTZONE \\033[38;5;33mOUT\\033[0m\\n'\n"
     )
 MARK = f"sh {PAINT}\r"
@@ -200,7 +200,7 @@ with open(SEQ_BIN, "wb") as fh:
     # Real bytes from here, not shell escapes: `\033` inside a single-quoted
     # sh variable is four literal characters, so a script that "emits" it that
     # way tests nothing.
-    fh.write(b"\x1b]1330;set;3;33=#00ff00\x1b\\")
+    fh.write(b"\x1b]44100;set;3;33=#00ff00\x1b\\")
 DRIP = os.path.join(WD, "drip.sh")
 with open(DRIP, "w") as fh:
     fh.write(
@@ -260,7 +260,7 @@ print("get: filters by namespace, and list reports what is populated")
 # on `read` to hold it there deterministically.
 CURSOR_SH = os.path.join(WD, "cursorns.sh")
 with open(CURSOR_SH, "w") as fh:
-    fh.write("printf '\033]1330;use;5\033\\\\CURSORNS '\n"
+    fh.write("printf '\033]44100;use;5\033\\\\CURSORNS '\n"
              "read x\n")
 os.write(master, f"sh {CURSOR_SH}\r".encode())
 time.sleep(2.5)

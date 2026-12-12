@@ -1,7 +1,7 @@
 //! Non-blocking overlay engine client (Hexe <-> Pixy) and sparse cell compositor.
 //!
 //! Spawns a persistent painter (`pixy serve --stdio`) on a dedicated non-blocking
-//! pipe, forwards OSC 1334 pane events (`op:"event"`), ticks active animations
+//! pipe, forwards OSC 44401 pane events (`op:"event"`), ticks active animations
 //! (`op:"tick"`), and composites sparse transparent Braille/glyph cell patches
 //! directly onto the terminal frontend's vaxis grid with RGB background blending.
 

@@ -136,7 +136,7 @@ pub const VT = struct {
 
     blend_state: blend_mod.State = .{},
 
-    /// OSC 1332 fill patterns and the open stretch line, if any.
+    /// OSC 44102 fill patterns and the open stretch line, if any.
     stretch: stretch_mod.State = .{},
 
     /// Sixel images, which ghostty's VT does not speak. It holds partial
@@ -652,7 +652,7 @@ pub const VT = struct {
         }
     }
 
-    /// OSC 1332 `begin`: the cursor row is a stretch line. Autowrap stays off
+    /// OSC 44102 `begin`: the cursor row is a stretch line. Autowrap stays off
     /// until `end`, so a long line cannot spill onto the next row.
     pub fn stretchBegin(self: *VT) void {
         if (!self.stretch.in_line) self.stretch.saved_wrap = self.terminal.modes.get(.wraparound);

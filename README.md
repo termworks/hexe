@@ -38,10 +38,10 @@ An application drives it directly, with nothing to negotiate first — claim a
 slot, print, release it:
 
 ```sh
-printf '\033]1330;set;4;33=#ff00aa\033\\'
-printf '\033]1330;use;4\033\\'
+printf '\033]44100;set;4;33=#ff00aa\033\\'
+printf '\033]44100;use;4\033\\'
 printf 'this line resolves colour 33 through slot 4\n'
-printf '\033]1330;end\033\\'
+printf '\033]44100;end\033\\'
 ```
 
 Slot 0 is what unclaimed output resolves against, slot 1 is hexe's own chrome —
@@ -61,17 +61,17 @@ See [the palette protocol](docs/palette.md) for the sequences to emit.
 
 ## Foreground colour mixing
 
-OSC 1331 can soften ordinary ANSI, 256-colour, default or truecolour text
+OSC 44101 can soften ordinary ANSI, 256-colour, default or truecolour text
 against its effective cell background without changing the application's SGR
 palette choices.
 
 ```sh
-printf '\033]1331;use;fg=30\033\\'
+printf '\033]44101;use;fg=30\033\\'
 printf '\033[31m30%% red, 70%% cell background\033[0m\n'
-printf '\033]1331;end\033\\'
+printf '\033]44101;end\033\\'
 ```
 
-The percentage is recorded per cell and composes with OSC 1330 namespaces.
+The percentage is recorded per cell and composes with OSC 44100 namespaces.
 See [foreground colour mixing](docs/blend.md) for the exact private protocol,
 fallback rules, capability query and host-palette refresh behavior.
 

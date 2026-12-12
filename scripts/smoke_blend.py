@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live OSC 1331 rendering and host-colour ownership check."""
+"""Live OSC 44101 rendering and host-colour ownership check."""
 
 import atexit
 import fcntl
@@ -129,23 +129,23 @@ paint = os.path.join(WD, "paint.sh")
 with open(paint, "w", encoding="utf-8") as fh:
     fh.write(
         "printf 'OPAQUE \\033[31mRED\\033[0m\\n'\n"
-        "printf '\\033]1331;use;fg=30\\033\\\\'\n"
+        "printf '\\033]44101;use;fg=30\\033\\\\'\n"
         "printf 'MIXED \\033[31mRED\\033[0m DEFAULT\\n'\n"
-        "printf '\\033]1331;use;fg=60\\033\\\\'\n"
+        "printf '\\033]44101;use;fg=60\\033\\\\'\n"
         "printf 'NESTED \\033[31mRED\\033[0m\\n'\n"
-        "printf '\\033]1331;end\\033\\\\'\n"
+        "printf '\\033]44101;end\\033\\\\'\n"
         "printf 'RESTORED \\033[31mRED\\033[0m\\n'\n"
         "printf '\\033[38;2;0;0;255mTRUEBLUE\\033[0m\\n'\n"
         "printf '\\033[38;5;200mUNKNOWN\\033[0m\\n'\n"
-        "printf '\\033]1331;end\\033\\\\'\n"
+        "printf '\\033]44101;end\\033\\\\'\n"
         "printf 'AFTER \\033[31mRED\\033[0m\\n'\n"
-        "printf '\\033]1331;use;fg=30\\033\\\\\\033[?1049h\\033]1331;end\\033\\\\\\033[?1049l'\n"
+        "printf '\\033]44101;use;fg=30\\033\\\\\\033[?1049h\\033]44101;end\\033\\\\\\033[?1049l'\n"
         "printf 'ALTRELEASE \\033[32mGREEN\\033[0m\\n'\n"
-        "printf '\\033]1330;set;3;1=#00ff00\\033\\\\'\n"
-        "printf '\\033]1330;use;3\\033\\\\'\n"
-        "printf '\\033]1331;use;fg=30\\033\\\\'\n"
+        "printf '\\033]44100;set;3;1=#00ff00\\033\\\\'\n"
+        "printf '\\033]44100;use;3\\033\\\\'\n"
+        "printf '\\033]44101;use;fg=30\\033\\\\'\n"
         "printf 'COMPOSED \\033[31mGREEN\\033[0m\\n'\n"
-        "printf '\\033]1331;end\\033\\\\\\033]1330;end\\033\\\\'\n"
+        "printf '\\033]44101;end\\033\\\\\\033]44100;end\\033\\\\'\n"
     )
 
 
@@ -191,12 +191,12 @@ checks = (
     (sgr_rgb(0, 0, 77), "truecolour foreground did not mix"),
     (sgr_index(200), "unknown host palette entry did not degrade to opaque indexed output"),
     (re.compile(rb"\x1b\[(?:32m|38[:;]5[:;]2m)"), "leaving the alternate screen resurrected a released blend scope"),
-    (sgr_rgb(0, 77, 0), "OSC 1330 namespace did not resolve before OSC 1331 mixing"),
+    (sgr_rgb(0, 77, 0), "OSC 44100 namespace did not resolve before OSC 44101 mixing"),
 )
 for pattern, message in checks:
     if not pattern.search(frame):
         fail(message, frame)
-print("render: indexed, default, truecolour, nested and OSC 1330 sources mix correctly")
+print("render: indexed, default, truecolour, nested and OSC 44100 sources mix correctly")
 
 query_helper = os.path.join(WD, "query.py")
 query_result = os.path.join(WD, "query-result")
@@ -213,7 +213,7 @@ with open(query_helper, "w", encoding="utf-8") as fh:
         "old = termios.tcgetattr(0)\n"
         "try:\n"
         "  tty.setraw(0)\n"
-        "  os.write(1, b'\\x1b]1331;ask\\x1b\\\\')\n"
+        "  os.write(1, b'\\x1b]44101;ask\\x1b\\\\')\n"
         f"  open({blend_query_result!r}, 'wb').write(read_st())\n"
         "  os.write(1, b'\\x1b]4;1;?\\x1b\\\\')\n"
         f"  open({query_result!r}, 'wb').write(read_st())\n"
@@ -227,11 +227,11 @@ while not os.path.exists(query_result) and time.time() < deadline:
 if not os.path.exists(query_result):
     fail("pane OSC 4 query did not complete")
 if not os.path.exists(blend_query_result):
-    fail("OSC 1331 capability query did not complete")
+    fail("OSC 44101 capability query did not complete")
 with open(blend_query_result, "rb") as fh:
     blend_reply = fh.read()
-if b"\x1b]1331;have;1;fg\x1b\\" not in blend_reply:
-    fail(f"OSC 1331 capability reply was wrong: {blend_reply!r}")
+if b"\x1b]44101;have;1;fg\x1b\\" not in blend_reply:
+    fail(f"OSC 44101 capability reply was wrong: {blend_reply!r}")
 with open(query_result, "rb") as fh:
     pane_reply = fh.read()
 if b"\x1b]4;1;rgb:ffff/0000/0000\x1b\\" not in pane_reply:
@@ -291,4 +291,4 @@ else:
     fail("out-of-band host palette changes did not refresh retained mixed cells", external)
 print("external: host polling detects palette changes beyond the Hexe transport")
 
-print("PASS: OSC 1331 live blend smoke")
+print("PASS: OSC 44101 live blend smoke")

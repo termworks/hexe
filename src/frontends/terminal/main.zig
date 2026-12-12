@@ -406,7 +406,7 @@ pub fn run(terminal_args: TerminalArgs) !void {
     // rather than guessing the default.
     {
         var osc_buf: [16]u8 = undefined;
-        const osc_str = std.fmt.bufPrint(&osc_buf, "{d}", .{core.palette.default_osc}) catch "1330";
+        const osc_str = std.fmt.bufPrint(&osc_buf, "{d}", .{core.palette.default_osc}) catch "44100";
         core.compat.setEnvVar("HEXE_PALETTE_OSC", osc_str);
     }
 

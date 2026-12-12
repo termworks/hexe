@@ -104,10 +104,10 @@ def main():
         runner = os.path.join(WD, f"run-{run:03d}.sh")
         with open(runner, "w") as fh:
             if BLEND:
-                fh.write("printf '\\033]1331;use;fg=30\\033\\\\'\n")
+                fh.write("printf '\\033]44101;use;fg=30\\033\\\\'\n")
             fh.write(f"cat {src}\n")
             if BLEND:
-                fh.write("printf '\\033]1331;end\\033\\\\'\n")
+                fh.write("printf '\\033]44101;end\\033\\\\'\n")
             fh.write(f"printf '%s\\n' {marker.decode()}\n")
         del seen[:]
         started = time.perf_counter()

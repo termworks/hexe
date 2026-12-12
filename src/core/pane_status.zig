@@ -1,19 +1,19 @@
-//! Per-pane lifecycle status and attention tracking, plus private OSC 1333.
+//! Per-pane lifecycle status and attention tracking, plus private OSC 44400.
 //!
 //! Designed for coding agents, build watchers, and long-running tools inside
 //! panes so users can see at a glance which panes are `working`, `blocked`
 //! (needing approval/input), `done`, or `idle`, and jump directly to panes
 //! requiring attention.
 //!
-//! Private OSC 1333 protocol:
-//!   - `\x1b]1333;have\x1b\\`                -> replies `\x1b]1333;have;1\x1b\\`
-//!   - `\x1b]1333;set;<status>[;<note>]\x1b\\` -> sets status (+ optional note)
-//!   - `\x1b]1333;<status>[;<note>]\x1b\\`    -> shorthand for `set`
-//!   - `\x1b]1333;clear\x1b\\`                -> resets status to `idle` and clears attention
+//! Private OSC 44400 protocol:
+//!   - `\x1b]44400;have\x1b\\`                -> replies `\x1b]44400;have;1\x1b\\`
+//!   - `\x1b]44400;set;<status>[;<note>]\x1b\\` -> sets status (+ optional note)
+//!   - `\x1b]44400;<status>[;<note>]\x1b\\`    -> shorthand for `set`
+//!   - `\x1b]44400;clear\x1b\\`                -> resets status to `idle` and clears attention
 
 const std = @import("std");
 
-pub const OSC: u32 = 1333;
+pub const OSC: u32 = 44400;
 pub const MAX_NOTE_LEN: usize = 160;
 
 pub const Status = enum(u8) {
@@ -176,7 +176,7 @@ pub const State = struct {
         return 1;
     }
 
-    /// Parse and apply OSC 1333 parameters (everything after `1333;`).
+    /// Parse and apply OSC 44400 parameters (everything after `44400;`).
     pub fn applyOsc(self: *State, params: []const u8, focused: bool, now_ms: i64) OscOutcome {
         const trimmed = std.mem.trim(u8, params, " \t");
         if (trimmed.len == 0) return .ignore;
@@ -238,7 +238,7 @@ pub fn sanitizeNote(dst: *[MAX_NOTE_LEN]u8, src: []const u8) usize {
     return out_len;
 }
 
-test "OSC 1333 parses capability query, set, shorthand, and clear" {
+test "OSC 44400 parses capability query, set, shorthand, and clear" {
     var st = State{};
     try std.testing.expectEqual(OscOutcome.have, st.applyOsc("have", false, 100));
 

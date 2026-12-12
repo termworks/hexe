@@ -369,7 +369,7 @@ fn finishOsc(self: *Pane) void {
     };
 }
 
-/// OSC 1330 — palette namespaces (PLAN.md §6).
+/// OSC 44100 — palette namespaces (PLAN.md §6).
 ///
 /// Handled here rather than in the Consumer because it mutates the pane's
 /// namespace table instead of producing a notification, and a `set` carries up
@@ -389,7 +389,7 @@ fn consumePaletteOsc(self: *Pane, seq: []const u8) void {
             const text = std.fmt.bufPrint(&buf, "\x1b]{d};have;{d};{d}\x1b\\", .{
                 self.vt.ns_table.osc, reply.osc, reply.free,
             }) catch return;
-            writeResponse(self, text, "OSC 1330 capability response write failed");
+            writeResponse(self, text, "OSC 44100 capability response write failed");
         },
     }
 }
@@ -403,42 +403,42 @@ fn consumeBlendOsc(self: *Pane, seq: []const u8) void {
             self.vt.invalidateRenderState();
         },
         .have => {
-            writeResponse(self, "\x1b]1331;have;1;fg\x1b\\", "OSC 1331 capability response write failed");
+            writeResponse(self, "\x1b]44101;have;1;fg\x1b\\", "OSC 44101 capability response write failed");
         },
         .refresh => self.host_color_refresh_requested = true,
     }
 }
 
-/// OSC 1332 — stretch lines (docs/stretch.md).
+/// OSC 44102 — stretch lines (docs/stretch.md).
 fn consumeStretchOsc(self: *Pane, seq: []const u8) void {
     const params = oscParams(seq) orelse return;
     switch (self.vt.stretch.apply(params)) {
         .ignore => {},
-        .have => writeResponse(self, "\x1b]1332;have;1\x1b\\", "OSC 1332 capability response write failed"),
+        .have => writeResponse(self, "\x1b]44102;have;1\x1b\\", "OSC 44102 capability response write failed"),
         .begin => self.vt.stretchBegin(),
         .end => self.vt.stretchEnd(),
         .fill => |id| self.vt.printStretchFill(id),
     }
 }
 
-/// OSC 1333 — per-pane lifecycle status (`idle`, `working`, `blocked`, `done`).
+/// OSC 44400 — per-pane lifecycle status (`idle`, `working`, `blocked`, `done`).
 fn consumeStatusOsc(self: *Pane, seq: []const u8) void {
     const params = oscParams(seq) orelse return;
     switch (self.status_state.applyOsc(params, self.focused, core.compat.milliTimestamp())) {
         .ignore => {},
-        .have => writeResponse(self, "\x1b]1333;have;1\x1b\\", "OSC 1333 capability response write failed"),
+        .have => writeResponse(self, "\x1b]44400;have;1\x1b\\", "OSC 44400 capability response write failed"),
         .changed => {
             self.status_changed = true;
         },
     }
 }
 
-/// OSC 1334 — extensible pane events forwarded to external overlay renderers (e.g. pixy spark).
+/// OSC 44401 — extensible pane events forwarded to external overlay renderers (e.g. pixy spark).
 fn consumeEventOsc(self: *Pane, seq: []const u8) void {
     const params = oscParams(seq) orelse return;
     switch (core.pane_events.parseOsc(params)) {
         .ignore => {},
-        .have => writeResponse(self, "\x1b]1334;have;1\x1b\\", "OSC 1334 capability response write failed"),
+        .have => writeResponse(self, "\x1b]44401;have;1\x1b\\", "OSC 44401 capability response write failed"),
         .event => |ev| {
             if (self.backlog_replaying) return;
             if (self.osc_events.items.len >= 32) {
@@ -581,7 +581,7 @@ fn parseOscCode(seq: []const u8) ?u32 {
         if (c < '0' or c > '9') return null;
         any = true;
         code = code * 10 + @as(u32, c - '0');
-        if (code > 10000) return null;
+        if (code > 65535) return null;
     }
     if (!any) return null;
     return code;
@@ -998,7 +998,7 @@ test "OSC 99 capability replies return to the pane across every split" {
     }
 }
 
-test "OSC 1331 scopes survive every split and both terminators" {
+test "OSC 44101 scopes survive every split and both terminators" {
     const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
     defer core.compat.closeFd(fds[0]);
     defer core.compat.closeFd(fds[1]);
@@ -1010,18 +1010,18 @@ test "OSC 1331 scopes survive every split and both terminators" {
     var frame_buf: [256]u8 = undefined;
     _ = try readTestFrame(fds[1], &frame_buf);
 
-    const sequence = "\x1b]1331;use;fg=30\x1b\\";
+    const sequence = "\x1b]44101;use;fg=30\x1b\\";
     for (0..sequence.len + 1) |split| {
         pane.feedPodOutput(sequence[0..split]);
         pane.feedPodOutput(sequence[split..]);
         try std.testing.expectEqual(@as(u8, 30), pane.vt.cursorBlendPercent());
         try std.testing.expectEqual(@as(u8, 30), pane.vt.terminal.screens.active.cursor.style.fgMixPercent());
-        pane.feedPodOutput("\x1b]1331;end\x07");
+        pane.feedPodOutput("\x1b]44101;end\x07");
         try std.testing.expectEqual(@as(u8, 100), pane.vt.cursorBlendPercent());
     }
 }
 
-test "OSC 1331 ask replies exactly once" {
+test "OSC 44101 ask replies exactly once" {
     const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
     defer core.compat.closeFd(fds[0]);
     defer core.compat.closeFd(fds[1]);
@@ -1033,18 +1033,18 @@ test "OSC 1331 ask replies exactly once" {
     var frame_buf: [256]u8 = undefined;
     _ = try readTestFrame(fds[1], &frame_buf);
 
-    const query = "\x1b]1331;ask\x1b\\";
+    const query = "\x1b]44101;ask\x1b\\";
     for (0..query.len + 1) |split| {
         pane.feedPodOutput(query[0..split]);
         pane.feedPodOutput(query[split..]);
         const frame = try readTestFrame(fds[1], &frame_buf);
         try std.testing.expectEqual(@as(u16, 7), frame.header.pane_id);
         try std.testing.expectEqual(@intFromEnum(core.pod_protocol.FrameType.input), frame.header.frame_type);
-        try std.testing.expectEqualStrings("\x1b]1331;have;1;fg\x1b\\", frame.payload[16..]);
+        try std.testing.expectEqualStrings("\x1b]44101;have;1;fg\x1b\\", frame.payload[16..]);
     }
 }
 
-test "OSC 1331 refresh is queued across every split" {
+test "OSC 44101 refresh is queued across every split" {
     const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
     defer core.compat.closeFd(fds[0]);
     defer core.compat.closeFd(fds[1]);
@@ -1056,7 +1056,7 @@ test "OSC 1331 refresh is queued across every split" {
     var frame_buf: [256]u8 = undefined;
     _ = try readTestFrame(fds[1], &frame_buf);
 
-    const sequence = "\x1b]1331;refresh\x1b\\";
+    const sequence = "\x1b]44101;refresh\x1b\\";
     for (0..sequence.len + 1) |split| {
         pane.feedPodOutput(sequence[0..split]);
         pane.feedPodOutput(sequence[split..]);
@@ -1065,7 +1065,7 @@ test "OSC 1331 refresh is queued across every split" {
     }
 }
 
-test "OSC 1333 pane status updates and capability replies survive every split" {
+test "OSC 44400 pane status updates and capability replies survive every split" {
     const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
     defer core.compat.closeFd(fds[0]);
     defer core.compat.closeFd(fds[1]);
@@ -1077,15 +1077,15 @@ test "OSC 1333 pane status updates and capability replies survive every split" {
     var frame_buf: [256]u8 = undefined;
     _ = try readTestFrame(fds[1], &frame_buf);
 
-    const query = "\x1b]1333;have\x1b\\";
+    const query = "\x1b]44400;have\x1b\\";
     for (0..query.len + 1) |split| {
         pane.feedPodOutput(query[0..split]);
         pane.feedPodOutput(query[split..]);
         const frame = try readTestFrame(fds[1], &frame_buf);
-        try std.testing.expectEqualStrings("\x1b]1333;have;1\x1b\\", frame.payload[16..]);
+        try std.testing.expectEqualStrings("\x1b]44400;have;1\x1b\\", frame.payload[16..]);
     }
 
-    const set_seq = "\x1b]1333;set;blocked;Approve deploy?\x1b\\";
+    const set_seq = "\x1b]44400;set;blocked;Approve deploy?\x1b\\";
     for (0..set_seq.len + 1) |split| {
         _ = pane.status_state.clear(0);
         pane.status_changed = false;
@@ -1097,7 +1097,7 @@ test "OSC 1333 pane status updates and capability replies survive every split" {
         try std.testing.expect(pane.status_state.attention);
     }
 
-    pane.feedPodOutput("\x1b]1333;clear\x07");
+    pane.feedPodOutput("\x1b]44400;clear\x07");
     try std.testing.expect(pane.takeStatusChanged());
     try std.testing.expectEqual(core.pane_status.Status.idle, pane.status_state.status);
     try std.testing.expect(pane.status_state.note() == null);

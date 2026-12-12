@@ -1,12 +1,12 @@
-//! Private OSC 1334 extensible pane event bus.
+//! Private OSC 44401 extensible pane event bus.
 //!
 //! Format:
-//!   - `\x1b]1334;have\x1b\\` (or `ask`)          -> replies `\x1b]1334;have;1\x1b\\`
-//!   - `\x1b]1334;event;<topic>;<json>\x1b\\`     -> queues an event for external overlays/renderers
+//!   - `\x1b]44401;have\x1b\\` (or `ask`)          -> replies `\x1b]44401;have;1\x1b\\`
+//!   - `\x1b]44401;event;<topic>;<json>\x1b\\`     -> queues an event for external overlays/renderers
 
 const std = @import("std");
 
-pub const OSC: u32 = 1334;
+pub const OSC: u32 = 44401;
 pub const MAX_TOPIC_BYTES: usize = 64;
 pub const MAX_PAYLOAD_BYTES: usize = 4096;
 
@@ -19,7 +19,7 @@ pub const Parsed = union(enum) {
     },
 };
 
-/// Parse OSC 1334 parameters (everything after `1334;`).
+/// Parse OSC 44401 parameters (everything after `44401;`).
 pub fn parseOsc(params: []const u8) Parsed {
     if (params.len == 0) return .ignore;
     if (std.ascii.eqlIgnoreCase(params, "have") or std.ascii.eqlIgnoreCase(params, "ask")) {
@@ -53,7 +53,7 @@ fn isValidTopic(topic: []const u8) bool {
     return true;
 }
 
-test "OSC 1334 parses capability query and topic/json events" {
+test "OSC 44401 parses capability query and topic/json events" {
     try std.testing.expectEqual(Parsed.have, parseOsc("have"));
     try std.testing.expectEqual(Parsed.have, parseOsc("ask"));
     try std.testing.expectEqual(Parsed.ignore, parseOsc(""));

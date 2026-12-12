@@ -940,7 +940,7 @@ pub const Config = struct {
     // palette is actually set, and the render path measured inside the M0
     // baseline with it enabled.
     palette_namespaces: bool = true,
-    palette_osc: u32 = 1330,
+    palette_osc: u32 = 44100,
 
     /// Where names come from. Absent dictionaries mean the built-in pools:
     /// Greek for sessions, NATO for panes. Anything richer is produced by a

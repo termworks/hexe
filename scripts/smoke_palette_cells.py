@@ -88,24 +88,24 @@ def fail(msg, capture=None):
 PAINT = os.path.join(WD, "paint.sh")
 with open(PAINT, "w") as fh:
     fh.write(
-        "printf '\\033]1330;set;2;33=#ff00aa\\033\\\\'\n"
+        "printf '\\033]44100;set;2;33=#ff00aa\\033\\\\'\n"
         "printf 'BEFORE \\033[38;5;33mB\\033[0m\\n'\n"
-        "printf '\\033]1330;use;2\\033\\\\'\n"
+        "printf '\\033]44100;use;2\\033\\\\'\n"
         "printf 'INSIDE \\033[38;5;33mI\\033[0m\\n'\n"
         # Still inside the namespace, but AFTER an SGR reset. The tag is
         # embedder state, not an SGR attribute; a terminal that clears it here
         # drops the namespace on every cell after the first `\\e[0m` a program
         # emits, which is all of them in practice.
         "printf 'PASTRESET \\033[38;5;33mP\\033[0m\\n'\n"
-        "printf '\\033]1330;end\\033\\\\'\n"
+        "printf '\\033]44100;end\\033\\\\'\n"
         "printf 'AFTER \\033[38;5;33mA\\033[0m\\n'\n"
         # A full-screen app's shape: select, enter the alternate screen, release
         # while inside it, leave. Leaving restores the primary cursor, and the
         # restore must NOT resurrect the released selection — otherwise the
         # shell's own output afterwards is stamped with the app's namespace.
-        "printf '\\033]1330;use;2\\033\\\\'\n"
+        "printf '\\033]44100;use;2\\033\\\\'\n"
         "printf '\\033[?1049h'\n"
-        "printf '\\033]1330;end\\033\\\\'\n"
+        "printf '\\033]44100;end\\033\\\\'\n"
         "printf '\\033[?1049l'\n"
         "printf 'POSTALT \\033[38;5;33mZ\\033[0m\\n'\n"
     )
@@ -220,9 +220,9 @@ CHROME = os.path.join(WD, "chrome.sh")
 with open(CHROME, "w") as fh:
     fh.write(
         # An application trying to claim the chrome slot, then printing.
-        "printf '\033]1330;use;1\033\\'\n"
+        "printf '\033]44100;use;1\033\\'\n"
         "printf 'CLAIMED \033[38;5;33mC\033[0m\n'\n"
-        "printf '\033]1330;end\033\\'\n"
+        "printf '\033]44100;end\033\\'\n"
     )
 os.write(master, f"sh {CHROME}\r".encode())
 time.sleep(3.0)
