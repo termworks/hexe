@@ -470,6 +470,30 @@ fn expandGrey(arena: std.mem.Allocator, format: ImageFormat, data: []const u8) ?
     return out;
 }
 
+var deferred_kitty_frees: [256]u32 = undefined;
+var deferred_kitty_free_count: usize = 0;
+
+fn deferFreeKittyImage(vx: *vaxis.Vaxis, writer: *std.Io.Writer, host_id: u32) void {
+    if (deferred_kitty_free_count < deferred_kitty_frees.len) {
+        deferred_kitty_frees[deferred_kitty_free_count] = host_id;
+        deferred_kitty_free_count += 1;
+    } else {
+        vx.freeImage(writer, host_id);
+    }
+}
+
+/// Free Kitty images retired during this frame after `vx.render()` swaps the
+/// terminal to their replacements inside DEC 2026 synchronized output.
+pub fn flushDeferredKittyFrees(vx: *vaxis.Vaxis, writer: *std.Io.Writer) void {
+    if (deferred_kitty_free_count == 0) return;
+    if (vx.caps.kitty_graphics) {
+        for (deferred_kitty_frees[0..deferred_kitty_free_count]) |id| {
+            writer.print("\x1b_Ga=d,d=I,i={d},q=2;\x1b\\", .{id}) catch {};
+        }
+    }
+    deferred_kitty_free_count = 0;
+}
+
 fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.Io.File, arena: std.mem.Allocator) void {
     const Storage = @TypeOf(vt.terminal.screens.active.kitty_images);
     if (comptime !@hasField(Storage, "images")) return;
@@ -495,7 +519,7 @@ fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.Io.File, arena: s
 
     for (stale.items) |ghost_id| {
         if (vt.kitty_image_cache.get(ghost_id)) |cached| {
-            vx.freeImage(&writer.interface, cached.host_id);
+            deferFreeKittyImage(vx, &writer.interface, cached.host_id);
         }
         _ = vt.kitty_image_cache.remove(ghost_id);
     }
@@ -509,7 +533,7 @@ fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.Io.File, arena: s
 
         if (vt.kitty_image_cache.get(ghost_id)) |cached| {
             if (cached.generation == img.generation) continue;
-            vx.freeImage(&writer.interface, cached.host_id);
+            deferFreeKittyImage(vx, &writer.interface, cached.host_id);
             _ = vt.kitty_image_cache.remove(ghost_id);
         }
 
@@ -532,6 +556,7 @@ fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.Io.File, arena: s
 }
 
 pub fn freeCachedKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, tty: anytype) void {
+    flushDeferredKittyFrees(vx, tty);
     var it = vt.kitty_image_cache.iterator();
     while (it.next()) |entry| {
         vx.freeImage(tty, entry.value_ptr.host_id);
@@ -973,4 +998,25 @@ test "clipSource keeps the piece of the picture that belongs in the strip" {
     try testing.expectEqual(@as(u32, 400), offset.x);
     try testing.expectEqual(@as(u32, 50), offset.y);
     try testing.expectEqual(@as(u32, 300), offset.w);
+}
+
+test "deferred Kitty frees flush in order after render" {
+    deferred_kitty_free_count = 0;
+    var vx: vaxis.Vaxis = undefined;
+    vx.caps = .{ .kitty_graphics = true };
+
+    var buf: [256]u8 = undefined;
+    var w = std.Io.Writer.fixed(&buf);
+
+    deferFreeKittyImage(&vx, &w, 11);
+    deferFreeKittyImage(&vx, &w, 22);
+    try testing.expectEqual(@as(usize, 0), w.buffered().len);
+    try testing.expectEqual(@as(usize, 2), deferred_kitty_free_count);
+
+    flushDeferredKittyFrees(&vx, &w);
+    try testing.expectEqual(@as(usize, 0), deferred_kitty_free_count);
+    try testing.expectEqualStrings(
+        "\x1b_Ga=d,d=I,i=11,q=2;\x1b\\\x1b_Ga=d,d=I,i=22,q=2;\x1b\\",
+        w.buffered(),
+    );
 }

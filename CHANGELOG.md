@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.25] - 2026-12-12
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Defer image frees until after render
+
 ## [0.8.24] - 2026-12-10
 
 ### <!-- 1 -->🐛 Bug Fixes

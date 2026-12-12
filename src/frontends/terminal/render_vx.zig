@@ -2,6 +2,7 @@ const std = @import("std");
 const vaxis = @import("vaxis");
 const core = @import("core");
 const CursorInfo = @import("render_core.zig").CursorInfo;
+const vt_bridge = @import("vt_bridge.zig");
 
 fn mapCursorShape(style: u8) vaxis.Cell.CursorShape {
     return switch (style) {
@@ -84,6 +85,7 @@ pub fn renderFrameWithSecondaryCursors(
     var write_buf: [8192]u8 = undefined;
     var writer = stdout.writerStreaming(core.compat.io(), &write_buf);
     try vx.render(&writer.interface);
+    vt_bridge.flushDeferredKittyFrees(vx, &writer.interface);
     if (vx.caps.multi_cursor) {
         try writer.interface.writeAll("\x1b[>0;4 q");
         if (secondary_cursors.len > 0) {
