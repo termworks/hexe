@@ -45,6 +45,7 @@ const ses_stats = commands.ses_stats;
 const App = yazap.App;
 const Arg = yazap.Arg;
 const print = std.debug.print;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 
 pub const std_options: std.Options = .{
     .log_level = .debug,
@@ -439,6 +440,26 @@ fn printVersion() !void {
 pub fn main(init: std.process.Init) !void {
     core.compat.setIo(init.io);
     const allocator = init.gpa;
+
+    // Detect `knot pipe <peer> hexe` via KNOT_PROTO + KNOT_PIPE_FD (no hidden subcommand needed).
+    if (core.compat.getenv("KNOT_PROTO")) |proto| {
+        if (std.mem.eql(u8, proto, "knot-pipe/1")) {
+            const is_server = std.mem.eql(u8, core.compat.getenv("KNOT_SIDE") orelse "", "server");
+            const fd_str = core.compat.getenv("KNOT_PIPE_FD") orelse "";
+            const pipe_fd = std.fmt.parseInt(std.posix.fd_t, fd_str, 10) catch -1;
+            _ = unsetenv("KNOT_PROTO");
+            _ = unsetenv("KNOT_PIPE_FD");
+            _ = unsetenv("KNOT_SIDE");
+            if (is_server) {
+                if (pipe_fd >= 3) {
+                    try ses_pipe.runOnFd(allocator, pipe_fd, "");
+                } else {
+                    try ses_pipe.run(allocator, "");
+                }
+                return;
+            }
+        }
+    }
 
     var app = App.init(allocator, "hexe", "Hexe terminal frontend");
     defer app.deinit();
