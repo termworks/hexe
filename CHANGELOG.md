@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.27] - 2026-12-14
+
+### <!-- 2 -->🚜 Refactor
+
+- Strip liblink and syslink
+
 ## [0.8.26] - 2026-12-12
 
 ### <!-- 0 -->⛰️  Features
