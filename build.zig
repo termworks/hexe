@@ -48,12 +48,6 @@ pub fn build(b: *std.Build) void {
         }
     }
 
-    // Get liblink dependency (remote transport backend)
-    const liblink_mod = if (b.lazyDependency("liblink", .{
-        .target = target,
-        .optimize = optimize,
-    })) |liblink_dep| liblink_dep.module("liblink") else null;
-
     // Per-module optimization, the same trade oslo makes per-package with
     // `opt-level = "z"`. Zig spells it per-module: every module carries its own
     // optimize mode, so code that runs once is built for size while the VT, the
@@ -131,9 +125,6 @@ pub fn build(b: *std.Build) void {
         core_module.addImport("libvoid", vb);
     }
     core_module.addImport("xev", xev_mod);
-    if (liblink_mod) |ll| {
-        core_module.addImport("liblink", ll);
-    }
 
     // Create popup module (popup/overlay system, vaxis-free)
     const pop_module = b.createModule(.{
@@ -186,7 +177,7 @@ pub fn build(b: *std.Build) void {
         terminal_module.addImport("zlua", dep.module("zlua"));
     }
 
-    // Create web/syslink frontend adapter modules for CLI entrypoints.
+    // Create web frontend adapter module for CLI entrypoints.
     const web_module = b.createModule(.{
         .root_source_file = b.path("src/frontends/web/mod.zig"),
         .target = target,
@@ -194,14 +185,6 @@ pub fn build(b: *std.Build) void {
     });
     web_module.addImport("core", core_module);
     web_module.addImport("frontend_core", frontend_core_module);
-
-    const syslink_module = b.createModule(.{
-        .root_source_file = b.path("src/frontends/syslink/mod.zig"),
-        .target = target,
-        .optimize = cold,
-    });
-    syslink_module.addImport("core", core_module);
-    syslink_module.addImport("frontend_core", frontend_core_module);
 
     const gui_module = b.createModule(.{
         .root_source_file = b.path("src/frontends/gui/mod.zig"),
@@ -264,7 +247,6 @@ pub fn build(b: *std.Build) void {
     cli_root.addImport("frontend_core", frontend_core_module);
     cli_root.addImport("terminal", terminal_module);
     cli_root.addImport("web", web_module);
-    cli_root.addImport("syslink", syslink_module);
     cli_root.addImport("gui", gui_module);
     cli_root.addImport("ses", ses_module);
     cli_root.addImport("pod", pod_module);
@@ -756,20 +738,6 @@ pub fn build(b: *std.Build) void {
     });
     const run_web_host_tests = b.addRunArtifact(web_host_tests);
 
-    // Syslink host adapter boundary tests.
-    const syslink_host_test_module = b.createModule(.{
-        .root_source_file = b.path("src/frontends/syslink/mod.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    syslink_host_test_module.addImport("core", core_module);
-    syslink_host_test_module.addImport("frontend_core", frontend_core_module);
-
-    const syslink_host_tests = b.addTest(.{
-        .root_module = syslink_host_test_module,
-    });
-    const run_syslink_host_tests = b.addRunArtifact(syslink_host_tests);
-
     const gui_host_test_module = b.createModule(.{
         .root_source_file = b.path("src/frontends/gui/mod.zig"),
         .target = target,
@@ -871,7 +839,6 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_frontend_core_tests.step);
     test_step.dependOn(&run_pop_tests.step);
     test_step.dependOn(&run_web_host_tests.step);
-    test_step.dependOn(&run_syslink_host_tests.step);
     test_step.dependOn(&run_gui_host_tests.step);
 }
 

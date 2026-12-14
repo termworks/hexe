@@ -1135,63 +1135,29 @@ pub fn exitUnresolved(err: shared.ResolveError, target: shared.PaneTarget) noret
 // ─── Binary CLI helpers ────────────────────────────────────────────────────
 
 /// Connect to SES with CLI handshake byte. Returns fd on success.
-pub const SesRemoteConfig = struct {
-    host: []const u8 = "",
-    port: u16 = 0,
-    user: []const u8 = "",
-    identity: []const u8 = "",
-    trust: core.frontend_liblink_transport.TrustMode = .accept_new,
-    remote_instance: ?[]const u8 = null,
-};
-
-var cli_remote_cfg: ?SesRemoteConfig = null;
-
-pub fn setCliRemote(cfg: ?SesRemoteConfig) void {
-    cli_remote_cfg = cfg;
-}
-
 pub fn connectSesChannel(allocator: std.mem.Allocator, handshake_byte: u8) ?std.posix.fd_t {
     const wire = core.wire;
-    var fd: std.posix.fd_t = -1;
-    var is_remote = false;
-
-    if (cli_remote_cfg) |rcfg| {
-        const res = core.frontend_liblink_transport.connectSingle(allocator, .{
-            .host = rcfg.host,
-            .port = rcfg.port,
-            .user = rcfg.user,
-            .identity_path = rcfg.identity,
-            .trust = rcfg.trust,
-            .remote_instance = rcfg.remote_instance,
-        }) catch |err| {
-            cli_ui.printErr("cannot connect to remote {s}:{d}: {s}", .{ rcfg.host, rcfg.port, @errorName(err) });
-            return null;
-        };
-        fd = res.fd;
-        is_remote = true;
-    } else {
-        const socket_path = ipc.getSesSocketPath(allocator) catch |err| {
-            cli_ui.printErr("failed to resolve ses socket path: {s}", .{@errorName(err)});
-            return null;
-        };
-        defer allocator.free(socket_path);
-        const client = ipc.Client.connect(socket_path) catch |err| {
-            if (err == error.ConnectionRefused or err == error.FileNotFound) {
-                const p = cli_ui.Palette.forStderr();
-                print("{s}○{s} ses daemon is not running\n", .{ p.muted, p.reset });
-                if (p.enabled) {
-                    cli_ui.printErrHint("Start a session with: hexe new", .{});
-                }
-            } else {
-                cli_ui.printErr("cannot connect to ses daemon: {s}", .{@errorName(err)});
+    const socket_path = ipc.getSesSocketPath(allocator) catch |err| {
+        cli_ui.printErr("failed to resolve ses socket path: {s}", .{@errorName(err)});
+        return null;
+    };
+    defer allocator.free(socket_path);
+    const client = ipc.Client.connect(socket_path) catch |err| {
+        if (err == error.ConnectionRefused or err == error.FileNotFound) {
+            const p = cli_ui.Palette.forStderr();
+            print("{s}○{s} ses daemon is not running\n", .{ p.muted, p.reset });
+            if (p.enabled) {
+                cli_ui.printErrHint("Start a session with: hexe new", .{});
             }
-            return null;
-        };
-        fd = client.fd;
-    }
+        } else {
+            cli_ui.printErr("cannot connect to ses daemon: {s}", .{@errorName(err)});
+        }
+        return null;
+    };
+    const fd = client.fd;
 
     if (handshake_byte == wire.SES_HANDSHAKE_CLI) {
-        const timeout = std.posix.timeval{ .sec = if (is_remote) 10 else 5, .usec = 0 };
+        const timeout = std.posix.timeval{ .sec = 5, .usec = 0 };
         std.posix.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&timeout)) catch {};
         std.posix.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, std.mem.asBytes(&timeout)) catch {};
     }
@@ -1202,11 +1168,7 @@ pub fn connectSesChannel(allocator: std.mem.Allocator, handshake_byte: u8) ?std.
         core.compat.closeFd(fd);
         return null;
     };
-    const hello_res = if (is_remote)
-        wire.readAndValidateServerHelloAllowEpochDiff(fd)
-    else
-        wire.readAndValidateServerHello(fd);
-    hello_res catch |err| {
+    wire.readAndValidateServerHello(fd) catch |err| {
         switch (err) {
             error.ServerRefusedConnection => {
                 cli_ui.printErr("the ses daemon refused the connection (rate-limiting)", .{});

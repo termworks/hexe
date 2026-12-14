@@ -2,7 +2,6 @@ const std = @import("std");
 const posix = std.posix;
 const compat = @import("compat.zig");
 const ipc = @import("ipc.zig");
-const liblink_transport = @import("frontend_liblink_transport.zig");
 const logging = @import("logging.zig");
 const session_model = @import("session_model.zig");
 const wire = @import("wire.zig");
@@ -28,11 +27,8 @@ pub const PreconnectedTransport = struct {
     vt_fd: posix.fd_t,
 };
 
-pub const LiblinkTransport = liblink_transport.Config;
-
 pub const Transport = union(enum) {
     local_ipc: LocalIpcTransport,
-    liblink: LiblinkTransport,
     preconnected: PreconnectedTransport,
 };
 
@@ -189,9 +185,7 @@ fn defaultCapabilityFlags(frontend_kind: wire.FrontendKind, transport_kind: wire
                 wire.FrontendCapabilityFlag.reconnect;
         },
     }
-    if (transport_kind == .liblink) {
-        flags |= wire.FrontendCapabilityFlag.remote_transport | wire.FrontendCapabilityFlag.reconnect;
-    }
+    _ = transport_kind;
     return flags;
 }
 
@@ -291,7 +285,6 @@ pub const SesClient = struct {
     frontend_kind: wire.FrontendKind,
     transport: Transport,
     stale_runtime_detected: bool,
-    bridge: ?*liblink_transport.Bridge = null,
 
     // Registration info
     session_id: [32]u8, // mux UUID as hex string
@@ -397,7 +390,6 @@ pub const SesClient = struct {
     pub fn deinit(self: *SesClient) void {
         if (self.ctl_fd) |fd| compat.closeSocketFd(fd);
         if (self.vt_fd) |fd| compat.closeSocketFd(fd);
-        if (self.bridge) |bridge| bridge.deinit();
         if (self.resolved_name) |rn| self.allocator.free(rn);
         for (self.pending_cwd_responses.items) |resp| self.allocator.free(resp.cwd);
         self.pending_cwd_responses.deinit(self.allocator);
@@ -411,7 +403,6 @@ pub const SesClient = struct {
         self.pending_pushes.deinit(self.allocator);
         self.ctl_fd = null;
         self.vt_fd = null;
-        self.bridge = null;
         self.resolved_name = null;
         self.pending_session_state = null;
     }
@@ -441,7 +432,6 @@ pub const SesClient = struct {
     fn transportKind(self: *const SesClient) wire.FrontendTransportKind {
         return switch (self.transport) {
             .local_ipc => .local_ipc,
-            .liblink => .liblink,
             .preconnected => .preconnected,
         };
     }
@@ -498,7 +488,6 @@ pub const SesClient = struct {
         self.resetConnectionState();
         switch (self.transport) {
             .local_ipc => |transport| try self.connectLocalIpc(transport),
-            .liblink => |transport| try self.connectLiblink(transport),
             .preconnected => |transport| try self.connectPreconnected(transport),
         }
     }
@@ -526,33 +515,6 @@ pub const SesClient = struct {
         const request_id = self.allocateCtlRequestId();
         try wire.writeControlMsgWithRequestId(fd, msg_type, request_id, fixed, trails);
         return request_id;
-    }
-
-    fn connectLiblink(self: *SesClient, transport: LiblinkTransport) !void {
-        self.debugLog("ses connect: transport=liblink host={s}:{d} user={s}", .{
-            transport.host,
-            transport.port,
-            transport.user,
-        });
-
-        const result = try liblink_transport.connect(self.allocator, transport);
-        errdefer result.bridge.deinit();
-
-        const timeout = posix.timeval{ .sec = 10, .usec = 0 };
-        posix.setsockopt(result.ctl_fd, posix.SOL.SOCKET, posix.SO.RCVTIMEO, std.mem.asBytes(&timeout)) catch {};
-        posix.setsockopt(result.ctl_fd, posix.SOL.SOCKET, posix.SO.SNDTIMEO, std.mem.asBytes(&timeout)) catch {};
-
-        try wire.sendHandshake(result.ctl_fd, wire.SES_HANDSHAKE_FRONTEND_CTL);
-        try wire.readAndValidateServerHelloAllowEpochDiff(result.ctl_fd);
-
-        try wire.sendHandshake(result.vt_fd, wire.SES_HANDSHAKE_FRONTEND_VT);
-        try wire.writeAll(result.vt_fd, &self.session_id);
-
-        try self.connectPreconnected(.{
-            .ctl_fd = result.ctl_fd,
-            .vt_fd = result.vt_fd,
-        });
-        self.bridge = result.bridge;
     }
 
     fn connectPreconnected(self: *SesClient, transport: PreconnectedTransport) !void {
@@ -838,8 +800,8 @@ pub const SesClient = struct {
     /// (see the SES_HANDSHAKE_FRONTEND_VT accept path), so while our CTL
     /// registration is alive this is all that is needed.
     ///
-    /// Only meaningful for the local_ipc transport: liblink and preconnected
-    /// both carry VT over a transport we do not own the reconnect policy for.
+    /// Only meaningful for the local_ipc transport: preconnected
+    /// carries VT over a transport we do not own the reconnect policy for.
     pub fn reconnectVtOnly(self: *SesClient) bool {
         if (self.ctl_fd == null) return false;
         if (self.vt_fd != null) return true;
@@ -877,7 +839,6 @@ pub const SesClient = struct {
         // that reattached rather than keeping the one it was born with.
         const frontend_pid: i32 = switch (self.transportKind()) {
             .local_ipc, .preconnected => @intCast(std.os.linux.getpid()),
-            .liblink => 0,
         };
 
         var reg: wire.FrontendRegister = .{

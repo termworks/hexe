@@ -1,6 +1,6 @@
 .{
     .name = .hexa,
-    .version = "0.8.26",
+    .version = "0.8.27",
     .paths = .{
         "build.zig",
         "build.zig.zon",
@@ -34,10 +34,6 @@
         // pinned there plus patches/yazap-*.patch. Run that script after a
         // fresh clone, or to follow a newer upstream.
         .yazap = .{ .path = "vendor/yazap" },
-        .liblink = .{
-            .url = "git+https://github.com/libzig/liblink#0.0.14",
-            .hash = "liblink-0.0.14-gQe8c7vXCwAOAb6BTYWg3kTLIaMUqSou2vHRzcmBuZO3",
-        },
     },
     .fingerprint = 0x4c99ab0b473f252d,
 }
