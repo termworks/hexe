@@ -3,6 +3,14 @@ const posix = std.posix;
 const core = @import("core");
 
 pub fn run(allocator: std.mem.Allocator, socket_path: []const u8) !void {
+    return runPair(allocator, posix.STDIN_FILENO, posix.STDOUT_FILENO, socket_path);
+}
+
+pub fn runOnFd(allocator: std.mem.Allocator, pipe_fd: posix.fd_t, socket_path: []const u8) !void {
+    return runPair(allocator, pipe_fd, pipe_fd, socket_path);
+}
+
+fn runPair(allocator: std.mem.Allocator, in_fd: posix.fd_t, out_fd: posix.fd_t, socket_path: []const u8) !void {
     var owned_socket_path: ?[]const u8 = null;
     defer if (owned_socket_path) |path| allocator.free(path);
 
@@ -19,8 +27,8 @@ pub fn run(allocator: std.mem.Allocator, socket_path: []const u8) !void {
     };
     defer client.close();
 
-    const stdin_fd: posix.fd_t = posix.STDIN_FILENO;
-    const stdout_fd: posix.fd_t = posix.STDOUT_FILENO;
+    const stdin_fd: posix.fd_t = in_fd;
+    const stdout_fd: posix.fd_t = out_fd;
     const ses_fd = client.fd;
 
     var stdin_open = true;
