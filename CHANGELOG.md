@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.28] - 2026-12-14
+
+### <!-- 0 -->⛰️  Features
+
+- Add KNOT_PIPE_FD env detection
+
 ## [0.8.27] - 2026-12-14
 
 ### <!-- 2 -->🚜 Refactor
