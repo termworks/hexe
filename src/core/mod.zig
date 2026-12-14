@@ -55,7 +55,6 @@ pub const frontend_attach_state = @import("frontend_attach_state.zig");
 pub const frontend_attach = @import("frontend_attach.zig");
 pub const frontend_runtime = @import("frontend_runtime.zig");
 pub const frontend_transport_helpers = @import("frontend_transport_helpers.zig");
-pub const frontend_liblink_transport = @import("frontend_liblink_transport.zig");
 pub const frontend_client = @import("frontend_client.zig");
 pub const recording = @import("recording/mod.zig");
 
@@ -136,7 +135,6 @@ test {
     _ = @import("api_bridge.zig");
     _ = @import("api_bridge_record.zig");
     _ = @import("frontend_client.zig");
-    _ = @import("frontend_liblink_transport.zig");
     _ = @import("recording/asciicast.zig");
     _ = @import("recording/state.zig");
     _ = @import("recording/stream_filter.zig");

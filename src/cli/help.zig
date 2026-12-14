@@ -48,7 +48,7 @@ const ROOT_GROUPS = [_]CommandGroup{
     },
     .{
         .title = "Adapters",
-        .names = &.{ "web", "syslink" },
+        .names = &.{"web"},
     },
 };
 

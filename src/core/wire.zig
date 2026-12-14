@@ -359,7 +359,6 @@ pub const FrontendKind = enum(u8) {
 
 pub const FrontendTransportKind = enum(u8) {
     local_ipc = 1,
-    liblink = 2,
     preconnected = 3,
 };
 
