@@ -148,6 +148,9 @@ pub const ApiServer = struct {
         const dir = try core.ipc.getSocketDir(allocator);
         defer allocator.free(dir);
         core.compat.makePath(dir) catch {};
+        if (posix.toPosixPath(dir)) |dir_z| {
+            _ = std.os.linux.fchmodat(posix.AT.FDCWD, &dir_z, 0o700);
+        } else |_| {}
 
         // `plug@` and not `api@`: session discovery globs `api@*.sock` to find
         // what is listening, so naming a plugin's socket that way made three
@@ -246,6 +249,10 @@ pub const ApiServer = struct {
                     core.compat.closeFd(cfd);
                     continue;
                 }
+            } else {
+                log.warn("refused a control connection without peer credentials", .{});
+                core.compat.closeFd(cfd);
+                continue;
             }
 
             const c = self.slot() orelse {

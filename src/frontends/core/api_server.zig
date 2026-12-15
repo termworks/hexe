@@ -54,6 +54,9 @@ pub const ControllerApiServer = struct {
         const dir = try core.ipc.getSocketDir(allocator);
         defer allocator.free(dir);
         core.compat.makePath(dir) catch {};
+        if (posix.toPosixPath(dir)) |dir_z| {
+            _ = std.os.linux.fchmodat(posix.AT.FDCWD, &dir_z, 0o700);
+        } else |_| {}
 
         const path = try std.fmt.allocPrint(allocator, "{s}/api@{s}.sock", .{ dir, session_name });
         errdefer allocator.free(path);
@@ -128,6 +131,15 @@ pub const ControllerApiServer = struct {
                 null,
                 posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC,
             ) catch break;
+            if (core.ipc.getPeerCredentials(client_fd)) |peer| {
+                if (peer.uid != core.compat.getuid()) {
+                    core.compat.closeFd(client_fd);
+                    continue;
+                }
+            } else {
+                core.compat.closeFd(client_fd);
+                continue;
+            }
             var placed = false;
             for (&self.conns) |*c| {
                 if (!c.active()) {
