@@ -30,18 +30,26 @@
 
 local transport = ...
 
--- Where the socket primitive comes from when the caller did not say. Inside hexe the whole library
--- is already there; elsewhere a host that named its own `__stream` is honoured too.
+local HOSTS = { "hexe", "oslo", "term", "magi", "trek", "knot" }
+local MAX_FRAME = 4 * 1024 * 1024
+
+local function host_uid()
+  for _, name in ipairs(HOSTS) do
+    local h = _G[name]
+    if h and h.uid ~= nil then return tostring(h.uid) end
+  end
+  return os.getenv("UID") or "0"
+end
+
 if not transport then
-  transport = (_G.hexe and _G.hexe.stream) or _G.__stream
+  for _, name in ipairs(HOSTS) do
+    local h = _G[name]
+    if h and h.stream then transport = h.stream; break end
+  end
+  transport = transport or _G.__stream
 end
 
 local M = { _NAME = "hexe", _VERSION = 1 }
-
--- Every global this family answers to. The file is copied between siblings, so a lookup that knew
--- only its own name would send discovery down the `io.popen` path on exactly the hosts that refuse
--- it -- which reads as "nothing is running".
-local HOSTS = { "hexe", "oslo" }
 
 -- ---------------------------------------------------------------- JSON, in Lua
 
@@ -263,7 +271,9 @@ function Session:call(name, ...)
 
   local head, cut = exactly(handle, 4)
   if not head then handle:close(); return nil, cut end
-  local reply_body, trimmed = exactly(handle, be32(head))
+  local len = be32(head)
+  if len > MAX_FRAME then handle:close(); return nil, "reply frame exceeds 4 MiB" end
+  local reply_body, trimmed = exactly(handle, len)
   handle:close()
   if not reply_body then return nil, trimmed end
 
@@ -372,19 +382,15 @@ end
 --- and only a NAMED instance gets a subdirectory. Appending "default" unconditionally looked
 --- reasonable and found nothing at all.
 local function socket_dir()
-  -- The host's own answer first: a sandboxed file has no `os.getenv`, and this is a path it can be
-  -- handed rather than a reason to grant it every environment variable.
-  for _, name in ipairs(HOSTS) do
-    local h = _G[name]
-    if h and h.fs and h.fs.dir then
-      local d = h.fs.dir()
-      if d and d ~= "" then return d end
-    end
+  local h = _G.hexe
+  if h and h.fs and h.fs.dir then
+    local d = h.fs.dir()
+    if d and d ~= "" then return d end
   end
   local runtime = os.getenv("XDG_RUNTIME_DIR")
   local base = (runtime and runtime ~= "")
     and (runtime .. "/hexe")
-    or ("/tmp/hexe-" .. (os.getenv("UID") or "0"))
+    or ("/tmp/hexe-" .. host_uid())
   local instance = os.getenv("HEXE_INSTANCE")
   return (instance and instance ~= "") and (base .. "/" .. instance) or base
 end
@@ -529,7 +535,7 @@ end
 local function tool_dir(tool)
   local runtime = os.getenv("XDG_RUNTIME_DIR")
   if runtime and runtime ~= "" then return runtime .. "/" .. tool end
-  return "/tmp/" .. tool .. "-" .. (os.getenv("UID") or "0")
+  return "/tmp/" .. tool .. "-" .. host_uid()
 end
 
 local function descriptor(tool)

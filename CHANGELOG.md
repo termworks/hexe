@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.29] - 2026-12-15
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Fail-closed peercred and client cap
+
 ## [0.8.28] - 2026-12-14
 
 ### <!-- 0 -->⛰️  Features
