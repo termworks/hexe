@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.30] - 2026-12-15
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Harden client stub decode and uid
+
 ## [0.8.29] - 2026-12-15
 
 ### <!-- 1 -->🐛 Bug Fixes

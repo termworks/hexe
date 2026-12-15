@@ -36,7 +36,10 @@ local MAX_FRAME = 4 * 1024 * 1024
 local function host_uid()
   for _, name in ipairs(HOSTS) do
     local h = _G[name]
-    if h and h.uid ~= nil then return tostring(h.uid) end
+    if type(h) == "table" and h.uid ~= nil then
+      local u = type(h.uid) == "function" and h.uid() or h.uid
+      if u ~= nil then return tostring(u) end
+    end
   end
   return os.getenv("UID") or "0"
 end
@@ -277,7 +280,8 @@ function Session:call(name, ...)
   handle:close()
   if not reply_body then return nil, trimmed end
 
-  local reply = decode(reply_body)
+  local ok_dec, reply = pcall(decode, reply_body)
+  if not ok_dec or type(reply) ~= "table" then return nil, tostring(reply) end
   if not reply.ok then return nil, reply.error or "the session refused the call" end
   -- `result` is a list of return values and `n` says how many, so one Lua call
   -- answers with what the remote one did. The same shape oslo's server uses:
