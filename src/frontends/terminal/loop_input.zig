@@ -412,14 +412,21 @@ fn resolveFocusedPaneForInput(state: *State) ?*Pane {
     return state.currentLayout().getFocusedPane();
 }
 
-fn isOscBytes(bytes: []const u8) bool {
-    if (bytes.len == 0) return false;
-    if (bytes[0] == 0x9d) return true;
-    return bytes.len >= 2 and bytes[0] == 0x1b and bytes[1] == ']';
+fn isTerminatedOscBytes(bytes: []const u8) bool {
+    const header_len: usize = if (bytes.len >= 1 and bytes[0] == 0x9d)
+        1
+    else if (bytes.len >= 2 and bytes[0] == 0x1b and bytes[1] == ']')
+        2
+    else
+        return false;
+    const body = bytes[header_len..];
+    if (body.len == 0) return false;
+    if (body[body.len - 1] == 0x07 or body[body.len - 1] == 0x9c) return true;
+    return body.len >= 2 and body[body.len - 2] == 0x1b and body[body.len - 1] == '\\';
 }
 
 fn isPaneFeedbackOscEvent(parsed_event: ?vaxis.Event, raw: []const u8) bool {
-    if (!isOscBytes(raw)) return false;
+    if (!isTerminatedOscBytes(raw)) return false;
     const ev = parsed_event orelse return true;
     return std.meta.activeTag(ev) == .color_report;
 }
@@ -438,12 +445,7 @@ fn routeOscReplyToQueuedPane(state: *State, raw: []const u8) bool {
 
 fn routePaneFeedbackOscBytes(state: *State, raw: []const u8) bool {
     if (state.terminal_query_in_flight) return false;
-    if (routeOscReplyToQueuedPane(state, raw)) return true;
-
-    const pane = resolveFocusedPaneForInput(state) orelse return false;
-    state.writePaneInput(pane, raw);
-    terminal_main.debugLogUuid(&pane.uuid, "OSC feedback routed to focused pane len={d}", .{raw.len});
-    return true;
+    return routeOscReplyToQueuedPane(state, raw);
 }
 
 fn handleHostColorReport(state: *State, report: vaxis.Color.Report, raw: []const u8) bool {
@@ -1844,7 +1846,15 @@ fn consumeOscReplyFromTerminal(state: *State, inp: []const u8) OscConsumeResult 
         }
 
         const b = inp[i];
-        if (b == 0x18 or b == 0x1a or b == 0x0a or b == 0x0d) {
+        if (state.osc_reply_prev_esc and b != '\\') {
+            clearOscReplyCapture(state);
+            if (out_i < i) {
+                out[out_i] = ESC;
+                out_i += 1;
+            }
+            continue;
+        }
+        if (b == 0x03 or b == 0x18 or b == 0x1a or b == 0x0a or b == 0x0d) {
             clearOscReplyCapture(state);
             out[out_i] = b;
             out_i += 1;
@@ -2142,4 +2152,16 @@ fn normalizeKeypad(state: *State, inp: []const u8) OscConsumeResult {
         return .{ .bytes = inp };
     };
     return .{ .bytes = out[0..n], .owned = out };
+}
+
+test "isTerminatedOscBytes accepts terminated OSC and rejects unterminated prefixes" {
+    try std.testing.expect(isTerminatedOscBytes("\x1b]11;rgb:1/2/3\x07"));
+    try std.testing.expect(isTerminatedOscBytes("\x1b]11;rgb:1/2/3\x1b\\"));
+    try std.testing.expect(isTerminatedOscBytes("\x9d11;rgb:1/2/3\x9c"));
+    try std.testing.expect(!isTerminatedOscBytes("\x1b]"));
+    try std.testing.expect(!isTerminatedOscBytes("\x1b]4;1;rgb:12"));
+    try std.testing.expect(!isTerminatedOscBytes("\x1b]4;1;rgb:12\x1b"));
+    try std.testing.expect(!isTerminatedOscBytes("\x9d4;1;rgb:12"));
+    try std.testing.expect(!isPaneFeedbackOscEvent(null, "\x1b]4;1;rgb:12"));
+    try std.testing.expect(isPaneFeedbackOscEvent(null, "\x1b]52;c;YQ==\x1b\\"));
 }
