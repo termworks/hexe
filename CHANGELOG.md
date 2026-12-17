@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.31] - 2026-12-17
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Drop unterminated host OSC bytes
+
 ## [0.8.30] - 2026-12-15
 
 ### <!-- 1 -->🐛 Bug Fixes
