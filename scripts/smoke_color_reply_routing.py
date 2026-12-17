@@ -306,5 +306,13 @@ if bulk:
     sample = {pane: hits[:4] for pane, hits in bulk.items()}
     fail(f"a whole palette dump was typed into a pane: {sample}")
 
+# 4. An interrupted, unterminated OSC prefix followed by a CSI focus event.
+quiesce()
+os.write(master, b"\x1b]4;1;rgb:1234\x1b[I")
+time.sleep(2.0)
+truncated = leaks()
+if truncated:
+    fail(f"an unterminated OSC prefix reached a pane: {truncated}")
+
 print("PASS: a colour report reaches a pane only when a pane asked for it")
 cleanup()
