@@ -470,6 +470,9 @@ fn consumeUiKitOsc(self: *Pane, seq: []const u8) void {
         }
         return;
     }
+    if (self.pane_layers.applyOsc44600(params, self.vt.inAltScreen())) {
+        return;
+    }
     if (shared_outer_ext_caps.has_44600) {
         core.compat.stdoutWriteAll(seq) catch {};
     }

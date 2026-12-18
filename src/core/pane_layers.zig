@@ -98,6 +98,8 @@ pub const PaneLayer = struct {
     shader: FixedStr(64) = .{},
     dur: FixedStr(16) = .{},
     ease: FixedStr(16) = .{},
+    uikit_role: FixedStr(24) = .{},
+    uikit_state: FixedStr(16) = .{},
     content_buf: [2048]u8 = undefined,
     content_len: u16 = 0,
     content_hash: u64 = 0,
@@ -471,6 +473,55 @@ pub const PaneLayerStore = struct {
         }
     }
 
+    pub fn applyOsc44600(self: *PaneLayerStore, params: []const u8, in_alt: bool) bool {
+        var it = std.mem.splitScalar(u8, params, ';');
+        const op = std.mem.trim(u8, it.next() orelse return false, " \t");
+        const tbl = self.table(in_alt);
+        if (std.ascii.eqlIgnoreCase(op, "set")) {
+            var target_layer: []const u8 = "";
+            var role: []const u8 = "";
+            var state_v: []const u8 = "";
+            while (it.next()) |kv| {
+                const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
+                const k = std.mem.trim(u8, kv[0..eq], " \t");
+                const v = std.mem.trim(u8, kv[eq + 1 ..], " \t");
+                if (std.mem.eql(u8, k, "layer")) {
+                    target_layer = v;
+                } else if (std.mem.eql(u8, k, "role")) {
+                    role = v;
+                } else if (std.mem.eql(u8, k, "state")) {
+                    state_v = v;
+                }
+            }
+            if (target_layer.len == 0) return false;
+            if (tbl.findLayerIdx(target_layer)) |idx| {
+                var l = &tbl.layers[idx];
+                if (role.len > 0) l.uikit_role.set(role) else if (l.uikit_role.len == 0) l.uikit_role.set("panel");
+                if (state_v.len > 0) l.uikit_state.set(state_v) else if (l.uikit_state.len == 0) l.uikit_state.set("focused");
+                self.dirty = true;
+            }
+            return true;
+        }
+        if (std.ascii.eqlIgnoreCase(op, "del")) {
+            var target_id: []const u8 = "";
+            while (it.next()) |kv| {
+                const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
+                const k = std.mem.trim(u8, kv[0..eq], " \t");
+                const v = std.mem.trim(u8, kv[eq + 1 ..], " \t");
+                if (std.mem.eql(u8, k, "id") or std.mem.eql(u8, k, "layer")) target_id = v;
+            }
+            if (target_id.len > 0) {
+                if (tbl.findLayerIdx(target_id)) |idx| {
+                    tbl.layers[idx].uikit_role.clear();
+                    tbl.layers[idx].uikit_state.clear();
+                    self.dirty = true;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     pub fn applyOsc44205(self: *PaneLayerStore, params: []const u8, in_alt: bool) void {
         var it = std.mem.splitScalar(u8, params, ';');
         const op = std.mem.trim(u8, it.next() orelse return, " \t");
@@ -670,6 +721,8 @@ const ActiveOuterSlot = struct {
     shader_hash: u64 = 0,
     pills_hash: u64 = 0,
     pill_count: u8 = 0,
+    uikit_hash: u64 = 0,
+    has_uikit: bool = false,
 };
 
 pub const PaneLayerProxy = struct {
@@ -732,38 +785,66 @@ pub const PaneLayerProxy = struct {
                 slot.content_hash = 0;
                 slot.shader_hash = 0;
                 slot.pills_hash = 0;
+                slot.uikit_hash = 0;
+                slot.has_uikit = false;
             }
 
+            const use_uikit = caps.has_44600 and l.uikit_role.len > 0;
             var cfg_buf: [512]u8 = undefined;
             var cw = std.Io.Writer.fixed(&cfg_buf);
             try cw.print("layer={s};z={d};pin=1;vis=1", .{ outer_name, eff_z });
             if (l.local_coords or l.content_len > 0) try cw.writeAll(";local=1;clip=1");
             try cw.print(";rx={d}c;ry={d}c;rw={d}c;rh={d}c", .{ place.x, place.y, place.w, place.h });
-            if (l.panel_bg.len > 0) try cw.print(";panel_bg={s}", .{l.panel_bg.slice()});
-            if (l.panel_bg2.len > 0) try cw.print(";panel_bg2={s}", .{l.panel_bg2.slice()});
-            if (l.panel_grad.len > 0) try cw.print(";panel_grad={s}", .{l.panel_grad.slice()});
-            if (l.panel_a) |a| try cw.print(";panel_a={d}", .{a});
-            if (l.backdrop_blur) |b| try cw.print(";backdrop_blur={d}", .{b});
-            if (l.border.len > 0) try cw.print(";border={s}", .{l.border.slice()});
-            if (l.border_a) |ba| try cw.print(";border_a={d}", .{ba});
-            if (l.border_w) |bw| try cw.print(";border_w={d}", .{bw});
-            if (l.radius) |r| try cw.print(";radius={d}", .{r});
-            if (place.pad_x) |px| try cw.print(";pad_x={d}", .{px});
-            if (place.pad_y) |py| try cw.print(";pad_y={d}", .{py});
-            if (l.shadow_blur) |sb| {
-                if (sb > 0) try cw.print(";shadow={d}", .{sb});
+            if (use_uikit) {
+                try cw.writeAll(";panel_a=0;backdrop_blur=0;radius=0");
+                if (place.pad_x) |px| try cw.print(";pad_x={d}", .{px});
+                if (place.pad_y) |py| try cw.print(";pad_y={d}", .{py});
+            } else {
+                if (l.panel_bg.len > 0) try cw.print(";panel_bg={s}", .{l.panel_bg.slice()});
+                if (l.panel_bg2.len > 0) try cw.print(";panel_bg2={s}", .{l.panel_bg2.slice()});
+                if (l.panel_grad.len > 0) try cw.print(";panel_grad={s}", .{l.panel_grad.slice()});
+                if (l.panel_a) |a| try cw.print(";panel_a={d}", .{a});
+                if (l.backdrop_blur) |b| try cw.print(";backdrop_blur={d}", .{b});
+                if (l.border.len > 0) try cw.print(";border={s}", .{l.border.slice()});
+                if (l.border_a) |ba| try cw.print(";border_a={d}", .{ba});
+                if (l.border_w) |bw| try cw.print(";border_w={d}", .{bw});
+                if (l.radius) |r| try cw.print(";radius={d}", .{r});
+                if (place.pad_x) |px| try cw.print(";pad_x={d}", .{px});
+                if (place.pad_y) |py| try cw.print(";pad_y={d}", .{py});
+                if (l.shadow_blur) |sb| {
+                    if (sb > 0) try cw.print(";shadow={d}", .{sb});
+                }
+                if (l.shadow.len > 0) try cw.print(";shadow_rgb={s}", .{l.shadow.slice()});
+                if (l.shadow_a) |sa| try cw.print(";shadow_a={d}", .{sa});
+                if (l.shadow_x) |sx| try cw.print(";shadow_dx={d}", .{sx});
+                if (l.shadow_y) |sy| try cw.print(";shadow_dy={d}", .{sy});
+                if (l.dur.len > 0) try cw.print(";dur={s}", .{l.dur.slice()});
+                if (l.ease.len > 0) try cw.print(";ease={s}", .{l.ease.slice()});
             }
-            if (l.shadow.len > 0) try cw.print(";shadow_rgb={s}", .{l.shadow.slice()});
-            if (l.shadow_a) |sa| try cw.print(";shadow_a={d}", .{sa});
-            if (l.shadow_x) |sx| try cw.print(";shadow_dx={d}", .{sx});
-            if (l.shadow_y) |sy| try cw.print(";shadow_dy={d}", .{sy});
-            if (l.dur.len > 0) try cw.print(";dur={s}", .{l.dur.slice()});
-            if (l.ease.len > 0) try cw.print(";ease={s}", .{l.ease.slice()});
             const cfg_slice = cw.buffered();
             const cfg_h = hashBytes(cfg_slice);
             if (cfg_h != slot.cfg_hash) {
                 try appendFmt(&self.pending, allocator, "\x1b]44200;cfg;{s}\x1b\\", .{cfg_slice});
                 slot.cfg_hash = cfg_h;
+            }
+            if (use_uikit) {
+                var ubuf: [192]u8 = undefined;
+                const st_s = if (l.uikit_state.len > 0) l.uikit_state.slice() else "focused";
+                const uikit_slice = std.fmt.bufPrint(
+                    &ubuf,
+                    "set;id={s};role={s};layer={s};z={d};state={s}",
+                    .{ outer_name, l.uikit_role.slice(), outer_name, eff_z, st_s },
+                ) catch "";
+                const uh = hashBytes(uikit_slice);
+                if (uikit_slice.len > 0 and uh != slot.uikit_hash) {
+                    try appendFmt(&self.pending, allocator, "\x1b]44600;{s}\x1b\\", .{uikit_slice});
+                    slot.uikit_hash = uh;
+                    slot.has_uikit = true;
+                }
+            } else if (slot.has_uikit) {
+                try appendFmt(&self.pending, allocator, "\x1b]44600;del;id={s}\x1b\\", .{outer_name});
+                slot.uikit_hash = 0;
+                slot.has_uikit = false;
             }
 
             if (l.content_len > 0 and l.content_hash != slot.content_hash) {
@@ -833,6 +914,9 @@ pub const PaneLayerProxy = struct {
                 while (i < s.pill_count) : (i += 1) {
                     try writer.print("\x1b]44300;del;id={s}_{d}\x1b\\", .{ s.outer_name.slice(), i });
                 }
+                if (s.has_uikit) {
+                    try writer.print("\x1b]44600;del;id={s}\x1b\\", .{s.outer_name.slice()});
+                }
                 try writer.print("\x1b]44200;free;layer={s}\x1b\\", .{s.outer_name.slice()});
                 s.* = .{};
             }
@@ -849,6 +933,9 @@ pub const PaneLayerProxy = struct {
             var i: u8 = 0;
             while (i < s.pill_count) : (i += 1) {
                 writer.print("\x1b]44300;del;id={s}_{d}\x1b\\", .{ s.outer_name.slice(), i }) catch {};
+            }
+            if (s.has_uikit) {
+                writer.print("\x1b]44600;del;id={s}\x1b\\", .{s.outer_name.slice()}) catch {};
             }
             writer.print("\x1b]44200;free;layer={s}\x1b\\", .{s.outer_name.slice()}) catch {};
             s.* = .{};

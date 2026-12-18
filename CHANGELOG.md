@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.35] - 2026-12-18
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Namespace proxied osc 44600 layers
+
 ## [0.8.34] - 2026-12-18
 
 ### <!-- 0 -->⛰️  Features
