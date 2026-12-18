@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.37] - 2026-12-18
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Align docked title pill and padding
+
 ## [0.8.36] - 2026-12-18
 
 ### <!-- 1 -->🐛 Bug Fixes

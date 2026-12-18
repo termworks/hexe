@@ -1140,11 +1140,16 @@ fn stageGlassFloatChrome(
     }
     w.writeAll("\x1b[0m") catch return;
     const pill_w = @min(@max(vis_w, 1), inner_w);
-    const place = borders.floatTitlePlacement(bx, by, bw, bh, pos, pill_w);
+    const base_place = borders.floatTitlePlacement(bx, by, bw, bh, pos, pill_w);
+    const pill_x: u16 = switch (pos) {
+        .topleft, .bottomleft => pane.x,
+        .topcenter, .bottomcenter => pane.x + (pane.width -| pill_w) / 2,
+        .topright, .bottomright => pane.x + pane.width -| pill_w,
+    };
     state.status_layers.stageFloatTitlePill(
         pane.uuid,
-        place.x,
-        place.y,
+        pill_x,
+        base_place.y,
         pill_w,
         focused,
         w.buffered(),
