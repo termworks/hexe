@@ -4,7 +4,7 @@ const ghostty = core.vt.ghostty;
 
 pub const QUERY_TIMEOUT_MS: i64 = 1500;
 pub const REFRESH_COOLDOWN_MS: i64 = 50;
-pub const POLL_INTERVAL_MS: i64 = 16;
+pub const POLL_INTERVAL_MS: i64 = 2000;
 pub const MAX_POLL_QUERIES: usize = 16;
 pub const MAX_PENDING: usize = 512;
 

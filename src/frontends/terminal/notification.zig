@@ -5,6 +5,7 @@ const core = @import("core");
 const vaxis = @import("vaxis");
 const Renderer = @import("render_core.zig").Renderer;
 const Color = core.style.Color;
+const status_layers_mod = @import("status_layers.zig");
 const text_width = @import("text_width.zig");
 
 fn putChar(renderer: *Renderer, x: u16, y: u16, cp: u21, fg: ?Color, bg: ?Color, bold: bool) void {
@@ -34,6 +35,60 @@ fn putChar(renderer: *Renderer, x: u16, y: u16, cp: u21, fg: ?Color, bg: ?Color,
 
 pub fn renderFull(self: *pop.notification.NotificationManager, renderer: *Renderer, screen_width: u16, screen_height: u16) void {
     renderInBounds(self, renderer, 0, 0, screen_width, screen_height, true);
+}
+
+/// Render a notification onto a frosted rounded glass overlay layer (`z = 55`).
+pub fn renderInBoundsGlass(
+    self: *pop.notification.NotificationManager,
+    bounds_x: u16,
+    bounds_y: u16,
+    bounds_width: u16,
+    bounds_height: u16,
+    is_mux_realm: bool,
+    layers: *status_layers_mod.StatusLayerState,
+    layer_name: []const u8,
+) void {
+    const notif = self.current orelse return;
+    const style = notif.style;
+    const max_msg_width = bounds_width -| 4;
+    if (max_msg_width == 0) return;
+
+    const clipped = text_width.clipTextToWidth(notif.message, max_msg_width);
+    const msg_width: u16 = @intCast(vaxis.gwidth.gwidth(clipped, .unicode));
+    if (msg_width == 0) return;
+
+    const box_width = @min(msg_width + 4, bounds_width);
+    const x: u16 = switch (style.alignment) {
+        .left => bounds_x,
+        .center => bounds_x + (bounds_width -| box_width) / 2,
+        .right => bounds_x + bounds_width -| box_width,
+    };
+    const y: u16 = if (is_mux_realm)
+        bounds_y + style.offset
+    else
+        bounds_y + bounds_height -| 1 -| style.offset;
+
+    var buf: [512]u8 = undefined;
+    const ansi = std.fmt.bufPrint(&buf, "\x1b[1;1H\x1b[38;5;1m● \x1b[1;39m{s} \x1b[0m", .{clipped}) catch return;
+    layers.stageOverlayCard(
+        layer_name,
+        55,
+        x,
+        y,
+        box_width,
+        1,
+        "p1",
+        55,
+        "bg+10",
+        "bg+4",
+        88,
+        18,
+        10,
+        10,
+        4,
+        ansi,
+        &.{},
+    );
 }
 
 pub fn renderInBounds(

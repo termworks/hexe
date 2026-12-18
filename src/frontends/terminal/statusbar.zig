@@ -190,6 +190,7 @@ pub fn buildContext(
 
 fn emitStatusbarRedrawEventIfDue(state: *State, ctx: *const regions.RequestContext, term_width: u16, term_height: u16, active_tab: usize) void {
     const rt = state.config._lua_runtime orelse return;
+    if (!lua_events.hasHandlers(rt, "statusbar_redraw")) return;
     const raw = core.compat.getenv("HEXE_STATUSBAR_REDRAW_EVENT_MS") orelse "120";
     const interval_ms = std.fmt.parseInt(u64, raw, 10) catch 120;
     if (statusbar_redraw_last_emit_ms) |last| {
@@ -238,11 +239,16 @@ pub fn draw(
     const y = state.statusBarRow();
     if (bar_w == 0) return;
 
-    for (bar_x..bar_x + bar_w) |xi| {
-        renderer.setVaxisCell(@intCast(xi), y, .{
-            .char = .{ .grapheme = " ", .width = 1 },
-            .style = .{},
-        });
+    const layers_possible = state.outer_ext_caps.has_44200 and cfg.layer != .off;
+    const modal_dim = state.popups.getActivePopup() != null;
+
+    if (!(layers_possible and cfg.floating)) {
+        for (bar_x..bar_x + bar_w) |xi| {
+            renderer.setVaxisCell(@intCast(xi), y, .{
+                .char = .{ .grapheme = " ", .width = 1 },
+                .style = .{},
+            });
+        }
     }
 
     var tab_names: [16][]const u8 = undefined;
@@ -253,14 +259,21 @@ pub fn draw(
     const registry = regions.active orelse return;
 
     if (cfg.zonesEnabled()) {
-        drawZones(renderer, registry, cfg, ctx, bar_x, bar_w, y);
+        drawZones(renderer, state, registry, cfg, ctx, bar_x, bar_w, y, layers_possible, modal_dim);
         return;
     }
 
     drawn_slots = .{ .{ .x = bar_x, .width = bar_w, .drawn = true }, .{}, .{} };
-    const snap = registry.snapshot(specFor(cfg, cfg.view, bar_w, 1), ctx);
+    var spec = specFor(cfg, cfg.view, bar_w, 1);
+    spec.layer = layers_possible;
+    const snap = registry.snapshot(spec, ctx);
     if (!snap.done) return;
 
+    const use_layer = layers_possible and (cfg.layer == .on or snap.layer_chrome != null);
+    if (use_layer) {
+        state.status_layers.stageSlot("hexe.status", bar_x, y, bar_w, snap.runs, snap.layer_chrome, snap.pills, snap.stale, modal_dim);
+        return;
+    }
     _ = drawRunsDimmed(renderer, bar_x, y, snap.runs, bar_w, snap.stale);
 }
 
@@ -303,21 +316,30 @@ fn zoneSpec(cfg: *const core.config.StatusBarConfig, zone: layout.Zone, view: []
 
 fn drawZones(
     renderer: *Renderer,
+    state: *State,
     registry: *regions.Registry,
     cfg: *const core.config.StatusBarConfig,
     ctx: regions.RequestContext,
     bar_x: u16,
     bar_w: u16,
     y: u16,
+    layers_possible: bool,
+    modal_dim: bool,
 ) void {
     var snaps: [3]regions.Snapshot = @splat(regions.Snapshot{});
     var widths: [3]u16 = .{ 0, 0, 0 };
+    var any_chrome = false;
 
     for (0..3) |i| {
         const zone: layout.Zone = @enumFromInt(i);
         const view = zoneView(cfg, zone) orelse continue;
-        snaps[i] = registry.snapshot(zoneSpec(cfg, zone, view, bar_w), ctx);
-        if (snaps[i].done) widths[i] = runsWidth(snaps[i].runs);
+        var spec = zoneSpec(cfg, zone, view, bar_w);
+        spec.layer = layers_possible;
+        snaps[i] = registry.snapshot(spec, ctx);
+        if (snaps[i].done) {
+            widths[i] = runsWidth(snaps[i].runs);
+            if (snaps[i].layer_chrome != null) any_chrome = true;
+        }
     }
 
     warnIfEveryZoneSilent(cfg, snaps);
@@ -331,9 +353,18 @@ fn drawZones(
     }
     drawn_slots = placement.slots;
 
+    const use_layers = layers_possible and (cfg.layer == .on or any_chrome);
+    const default_names = [_][]const u8{ "hexe.status.left", "hexe.status.center", "hexe.status.right" };
     for (placement.slots, 0..) |slot, i| {
         if (!slot.drawn) continue;
-        _ = drawRunsDimmed(renderer, slot.x, y, snaps[i].runs, slot.width, snaps[i].stale);
+        if (use_layers and (cfg.islands or i == 0)) {
+            const slot_w = if (cfg.islands) slot.width else bar_w;
+            const slot_x = if (cfg.islands) slot.x else bar_x;
+            const dname = if (cfg.islands) default_names[i] else "hexe.status";
+            state.status_layers.stageSlot(dname, slot_x, y, slot_w, snaps[i].runs, snaps[i].layer_chrome, snaps[i].pills, snaps[i].stale, modal_dim);
+        } else if (!use_layers) {
+            _ = drawRunsDimmed(renderer, slot.x, y, snaps[i].runs, slot.width, snaps[i].stale);
+        }
     }
 }
 

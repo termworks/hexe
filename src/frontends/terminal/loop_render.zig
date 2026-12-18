@@ -252,6 +252,7 @@ fn drawPaneRenderState(
 fn collectFloatRects(state: *State, out: *[MAX_TRACKED_FLOATS]vt_bridge.Rect) []const vt_bridge.Rect {
     var n: usize = 0;
     const active = state.activeFloatingIndex();
+    const glass_pad_x: u16 = if (state.outer_ext_caps.has_44200 and state.config.tabs.status.layer != .off) 1 else 0;
 
     for (state.view.float_views.items, 0..) |pane, i| {
         if (n >= out.len) break;
@@ -262,9 +263,9 @@ fn collectFloatRects(state: *State, out: *[MAX_TRACKED_FLOATS]vt_bridge.Rect) []
             if (parent != state.activeTabIndex()) continue;
         }
         out[n] = .{
-            .x = state.paneBorderX(pane),
+            .x = state.paneBorderX(pane) -| glass_pad_x,
             .y = state.paneBorderY(pane),
-            .w = state.paneBorderW(pane),
+            .w = state.paneBorderW(pane) +| (glass_pad_x * 2),
             .h = state.paneBorderH(pane),
         };
         n += 1;
@@ -281,9 +282,9 @@ fn collectFloatRects(state: *State, out: *[MAX_TRACKED_FLOATS]vt_bridge.Rect) []
                 state.isCurrentFamilyMember(pane))
             {
                 out[n] = .{
-                    .x = state.paneBorderX(pane),
+                    .x = state.paneBorderX(pane) -| glass_pad_x,
                     .y = state.paneBorderY(pane),
-                    .w = state.paneBorderW(pane),
+                    .w = state.paneBorderW(pane) +| (glass_pad_x * 2),
                     .h = state.paneBorderH(pane),
                 };
                 n += 1;
@@ -378,13 +379,16 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
     const renderer = &state.renderer;
 
     // Begin a new frame.
-    state.host_colors.beginFrame();
-    renderer.vx.screen.clear();
+    state.status_layers.beginFrame();
+    state.pane_layer_proxy.beginFrame();
 
     // Tab-less frame: the bare-`hexe` startup chooser is asking whether to
     // attach / load .hexe.lua before any pane exists. Everything below indexes
     // the active tab, so draw the MUX popup on an empty screen and stop.
     if (state.view.tab_views.items.len == 0) {
+        state.host_colors.beginFrame();
+        renderer.vx.screen.clear();
+        state.last_z0_valid = false;
         // Same order as the full path: notifications first, MUX popup on top.
         notification.renderFull(&state.notifications, renderer, state.term_width, state.term_height);
         if (state.popups.getActivePopup()) |popup| {
@@ -395,13 +399,67 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         return;
     }
 
-    // The floats that will be drawn over the splits, gathered before anything
-    // is drawn: an image has to be trimmed against them, and by the time a
-    // float is drawn the pane's placement has already been written.
+    const use_glass_floats = state.outer_ext_caps.has_44200 and state.config.tabs.status.layer != .off;
+    const status_on_layer = !state.config.tabs.status.enabled or
+        (use_glass_floats and (state.config.tabs.status.floating or state.config.tabs.status.layer == .on or state.status_layers.hasActiveStatusSlot()));
+    const active_tab_idx = state.activeTabIndex();
+    const cur_tab_check = &state.view.tab_views.items[active_tab_idx];
+
+    var z0_cacheable = use_glass_floats and status_on_layer and
+        !state.copy_mode.active and !state.search_mode.active and
+        !state.overlays.hasContent() and !state.overlays.shouldDim() and
+        !state.overlay_engine.hasLayers() and state.drawings.count() == 0 and
+        state.popups.getActivePopup() == null and cur_tab_check.popups.getActivePopup() == null and
+        !state.notifications.hasActive() and !cur_tab_check.notifications.hasActive();
+
+    var z0_h = std.hash.Wyhash.init(0x20cafe);
+    z0_h.update(std.mem.asBytes(&state.term_width));
+    z0_h.update(std.mem.asBytes(&state.term_height));
+    z0_h.update(std.mem.asBytes(&active_tab_idx));
+    z0_h.update(std.mem.asBytes(&state.host_colors.generation));
+    const sc = state.currentLayout().splitCount();
+    z0_h.update(std.mem.asBytes(&sc));
+    if (state.zoomed_pane_uuid) |zu| {
+        z0_h.update(&zu);
+    }
+    if (z0_cacheable) {
+        var sig_it = state.currentLayout().splitIterator();
+        while (sig_it.next()) |pane_ptr| {
+            const p = pane_ptr.*;
+            if (state.zoomed_pane_uuid) |zu| {
+                if (!std.mem.eql(u8, &p.uuid, &zu)) continue;
+            }
+            if (p.popups.getActivePopup() != null or
+                p.hasActiveNotification() or
+                (p.pokemon_initialized and p.pokemon_state.show_sprite) or
+                state.mouse_selection.rangeForPane(active_tab_idx, p) != null)
+            {
+                z0_cacheable = false;
+                break;
+            }
+            z0_h.update(&p.uuid);
+            z0_h.update(std.mem.asBytes(&p.x));
+            z0_h.update(std.mem.asBytes(&p.y));
+            z0_h.update(std.mem.asBytes(&p.width));
+            z0_h.update(std.mem.asBytes(&p.height));
+            z0_h.update(std.mem.asBytes(&p.vt_gen));
+            const scr_b: u8 = if (p.isScrolled()) 1 else 0;
+            z0_h.update(&[_]u8{scr_b});
+        }
+    }
+    const z0_sig = z0_h.final();
+    const z0_unchanged = z0_cacheable and state.last_z0_valid and !state.force_full_render and z0_sig == state.last_z0_sig;
+
     var float_rect_buf: [MAX_TRACKED_FLOATS]vt_bridge.Rect = undefined;
     const float_rects = collectFloatRects(state, &float_rect_buf);
+    const split_occluders = if (use_glass_floats) float_rects[0..0] else float_rects;
 
-    // Draw splits into the cell buffer.
+    if (!z0_unchanged) {
+        state.host_colors.beginFrame();
+        renderer.vx.screen.clear();
+    }
+
+    // Draw splits into the cell buffer (skipped when Layer 0 splits are unchanged under glass floats).
     var pane_it = state.currentLayout().splitIterator();
     while (pane_it.next()) |pane| {
         // When a pane is zoomed, render only it (at full tab bounds) and skip
@@ -409,11 +467,15 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         if (state.zoomed_pane_uuid) |zu| {
             if (!std.mem.eql(u8, &pane.*.uuid, &zu)) continue;
         }
+        if (z0_unchanged) {
+            syncPaneLayers(state, pane.*, split_occluders, true, null, null);
+            continue;
+        }
         const render_state = pane.*.getRenderState() catch |err| {
             core.logging.logError("terminal", "failed to get split pane render state", err);
             continue;
         };
-        drawPaneRenderState(renderer, &state.host_colors, pane.*, render_state, pane.*.x, pane.*.y, pane.*.width, pane.*.height, stdout, float_rects);
+        drawPaneRenderState(renderer, &state.host_colors, pane.*, render_state, pane.*.x, pane.*.y, pane.*.width, pane.*.height, stdout, split_occluders);
 
         if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane.*)) |range| {
             mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.*.x, pane.*.y, pane.*.width, pane.*.height, range, state.config.selection_color);
@@ -428,7 +490,13 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
 
         // Draw pane-local notification (PANE realm - bottom of pane).
         if (pane.*.hasActiveNotification()) {
-            notification.renderInBounds(&pane.*.notifications, renderer, pane.*.x, pane.*.y, pane.*.width, pane.*.height, false);
+            if (state.outer_ext_caps.has_44200 and state.config.tabs.status.layer != .off) {
+                var nbuf: [28]u8 = undefined;
+                const nname = std.fmt.bufPrint(&nbuf, "hexe.pnotif.{s}", .{pane.*.uuid[0..6]}) catch "hexe.pnotif";
+                notification.renderInBoundsGlass(&pane.*.notifications, pane.*.x, pane.*.y, pane.*.width, pane.*.height, false, &state.status_layers, nname);
+            } else {
+                notification.renderInBounds(&pane.*.notifications, renderer, pane.*.x, pane.*.y, pane.*.width, pane.*.height, false);
+            }
         }
 
         // Draw sprite overlay if enabled
@@ -437,6 +505,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         }
 
         decor.draw(state, renderer, pane.*, stdout);
+        syncPaneLayers(state, pane.*, split_occluders, true, null, null);
         // Last, so the meter is never painted over by chrome: it is the one
         // thing on screen that says a microphone is open.
         @import("capture.zig").draw(state, renderer, pane.*);
@@ -444,7 +513,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
 
     // Draw split borders when there are multiple splits (never while zoomed —
     // only the zoomed pane is visible).
-    if (state.zoomed_pane_uuid == null and state.currentLayout().splitCount() > 1) {
+    if (!z0_unchanged and state.zoomed_pane_uuid == null and state.currentLayout().splitCount() > 1) {
         borders.drawSplitBorders(renderer, state.currentLayout(), &state.config.splits, state.layout_x + state.layout_width, state.layout_y + state.layout_height);
     }
 
@@ -500,7 +569,8 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             .w = state.paneBorderW(pane) +| fm_inact_shadow,
             .h = state.paneBorderH(pane) +| fm_inact_shadow,
         };
-        const fm_inact_showing = state.overlay_engine.float_matrix.isShowingUuid(pane.uuid, fm_inact_now);
+        const float_glass = state.outer_ext_caps.has_44200 and state.config.tabs.status.layer != .off;
+        const fm_inact_showing = !float_glass and state.overlay_engine.float_matrix.isShowingUuid(pane.uuid, fm_inact_now);
         if (fm_inact_showing) {
             state.overlay_engine.float_matrix.captureBackground(renderer, fm_inact_rect);
         }
@@ -508,46 +578,53 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         const header = composeFloatBorderHeader(state, pane);
         var float_label_buf: [128]u8 = undefined;
         const float_label = sanitizeLabelUtf8(header.title, &float_label_buf);
-        borders.drawFloatingBorder(renderer, state.paneBorderX(pane), state.paneBorderY(pane), state.paneBorderW(pane), state.paneBorderH(pane), false, float_label, header.family, state.paneBorderColor(pane), state.paneFloatStyle(pane), state);
-        if (state.float_rename_uuid) |uuid| {
-            if (std.mem.eql(u8, &uuid, &pane.uuid)) {
-                float_title.drawTitleEditor(state, renderer, pane, state.float_rename_buf.items);
-            }
-        }
-
-        const render_state = pane.getRenderState() catch |err| {
-            core.logging.logError("terminal", "failed to get floating pane render state", err);
-            continue;
-        };
-        // Only what is drawn after this float can cover it. `collectFloatRects`
-        // lists them in draw order, so that is the tail past this one.
         drawn_floats += 1;
         const above = if (drawn_floats <= float_rects.len) float_rects[drawn_floats..] else float_rects[0..0];
-        drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, above);
+        if (float_glass) {
+            stageGlassFloatOverlay(state, renderer, pane, float_label, header.family, false);
+            if (pane.hasActiveNotification()) {
+                var nbuf: [28]u8 = undefined;
+                const nname = std.fmt.bufPrint(&nbuf, "hexe.pnotif.{s}", .{pane.uuid[0..6]}) catch "hexe.pnotif";
+                notification.renderInBoundsGlass(&pane.notifications, pane.x, pane.y, pane.width, pane.height, false, &state.status_layers, nname);
+            }
+            syncPaneLayers(state, pane, &.{}, false, 21, 23);
+        } else {
+            const render_state = pane.getRenderState() catch |err| {
+                core.logging.logError("terminal", "failed to get floating pane render state", err);
+                continue;
+            };
+            borders.drawFloatingBorder(renderer, state.paneBorderX(pane), state.paneBorderY(pane), state.paneBorderW(pane), state.paneBorderH(pane), false, float_label, header.family, state.paneBorderColor(pane), state.paneFloatStyle(pane), state);
+            if (state.float_rename_uuid) |uuid| {
+                if (std.mem.eql(u8, &uuid, &pane.uuid)) {
+                    float_title.drawTitleEditor(state, renderer, pane, state.float_rename_buf.items);
+                }
+            }
 
-        if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |range| {
-            mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.x, pane.y, pane.width, pane.height, range, state.config.selection_color);
-        }
+            drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, above);
 
-        if (pane.isScrolled()) {
-            borders.drawScrollIndicator(renderer, pane.x, pane.y, pane.width);
-        }
+            if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |range| {
+                mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.x, pane.y, pane.width, pane.height, range, state.config.selection_color);
+            }
 
-        // Draw pane-local notification (PANE realm - bottom of pane).
-        if (pane.hasActiveNotification()) {
-            notification.renderInBounds(&pane.notifications, renderer, pane.x, pane.y, pane.width, pane.height, false);
-        }
+            if (pane.isScrolled()) {
+                borders.drawScrollIndicator(renderer, pane.x, pane.y, pane.width);
+            }
 
-        // Draw sprite overlay if enabled
-        if (pane.pokemon_initialized and pane.pokemon_state.show_sprite) {
-            drawPaneSprite(state, renderer, pane, stdout);
-        }
+            if (pane.hasActiveNotification()) {
+                notification.renderInBounds(&pane.notifications, renderer, pane.x, pane.y, pane.width, pane.height, false);
+            }
 
-        decor.draw(state, renderer, pane, stdout);
+            if (pane.pokemon_initialized and pane.pokemon_state.show_sprite) {
+                drawPaneSprite(state, renderer, pane, stdout);
+            }
 
-        state.overlay_engine.float_matrix.captureFloat(renderer, pane.uuid, fm_inact_rect);
-        if (fm_inact_showing) {
-            state.overlay_engine.float_matrix.applyShow(renderer, &state.host_colors, fm_inact_now);
+            decor.draw(state, renderer, pane, stdout);
+            syncPaneLayers(state, pane, above, false, null, null);
+
+            state.overlay_engine.float_matrix.captureFloat(renderer, pane.uuid, fm_inact_rect);
+            if (fm_inact_showing) {
+                state.overlay_engine.float_matrix.applyShow(renderer, &state.host_colors, fm_inact_now);
+            }
         }
     }
 
@@ -570,7 +647,8 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
                 .w = state.paneBorderW(pane) +| fm_shadow,
                 .h = state.paneBorderH(pane) +| fm_shadow,
             };
-            const fm_showing = state.overlay_engine.float_matrix.isShowingUuid(pane.uuid, fm_now);
+            const active_float_glass = use_glass_floats;
+            const fm_showing = !active_float_glass and state.overlay_engine.float_matrix.isShowingUuid(pane.uuid, fm_now);
             if (fm_showing) {
                 state.overlay_engine.float_matrix.captureBackground(renderer, fm_rect);
             }
@@ -578,47 +656,56 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             const active_header = composeFloatBorderHeader(state, pane);
             var active_float_label_buf: [128]u8 = undefined;
             const active_float_label = sanitizeLabelUtf8(active_header.title, &active_float_label_buf);
-            borders.drawFloatingBorder(renderer, state.paneBorderX(pane), state.paneBorderY(pane), state.paneBorderW(pane), state.paneBorderH(pane), true, active_float_label, active_header.family, state.paneBorderColor(pane), state.paneFloatStyle(pane), state);
-            if (state.float_rename_uuid) |uuid| {
-                if (std.mem.eql(u8, &uuid, &pane.uuid)) {
-                    float_title.drawTitleEditor(state, renderer, pane, state.float_rename_buf.items);
+
+            if (active_float_glass) {
+                stageGlassFloatOverlay(state, renderer, pane, active_float_label, active_header.family, true);
+                if (pane.hasActiveNotification()) {
+                    var nbuf: [28]u8 = undefined;
+                    const nname = std.fmt.bufPrint(&nbuf, "hexe.pnotif.{s}", .{pane.uuid[0..6]}) catch "hexe.pnotif";
+                    notification.renderInBoundsGlass(&pane.notifications, pane.x, pane.y, pane.width, pane.height, false, &state.status_layers, nname);
                 }
-            }
-
-            if (pane.getRenderState()) |render_state| {
-                // Drawn last, so nothing covers it.
-                drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, &.{});
-
-                if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |range| {
-                    mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.x, pane.y, pane.width, pane.height, range, state.config.selection_color);
+                syncPaneLayers(state, pane, &.{}, false, 26, 28);
+            } else {
+                borders.drawFloatingBorder(renderer, state.paneBorderX(pane), state.paneBorderY(pane), state.paneBorderW(pane), state.paneBorderH(pane), true, active_float_label, active_header.family, state.paneBorderColor(pane), state.paneFloatStyle(pane), state);
+                if (state.float_rename_uuid) |uuid| {
+                    if (std.mem.eql(u8, &uuid, &pane.uuid)) {
+                        float_title.drawTitleEditor(state, renderer, pane, state.float_rename_buf.items);
+                    }
                 }
-            } else |_| {}
 
-            if (pane.isScrolled()) {
-                borders.drawScrollIndicator(renderer, pane.x, pane.y, pane.width);
-            }
+                if (pane.getRenderState()) |render_state| {
+                    drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, &.{});
 
-            // Draw pane-local notification (PANE realm - bottom of pane).
-            if (pane.hasActiveNotification()) {
-                notification.renderInBounds(&pane.notifications, renderer, pane.x, pane.y, pane.width, pane.height, false);
-            }
+                    if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |range| {
+                        mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.x, pane.y, pane.width, pane.height, range, state.config.selection_color);
+                    }
+                } else |_| {}
 
-            // Draw sprite overlay if enabled
-            if (pane.pokemon_initialized and pane.pokemon_state.show_sprite) {
-                drawPaneSprite(state, renderer, pane, stdout);
-            }
+                if (pane.isScrolled()) {
+                    borders.drawScrollIndicator(renderer, pane.x, pane.y, pane.width);
+                }
 
-            decor.draw(state, renderer, pane, stdout);
+                if (pane.hasActiveNotification()) {
+                    notification.renderInBounds(&pane.notifications, renderer, pane.x, pane.y, pane.width, pane.height, false);
+                }
 
-            state.overlay_engine.float_matrix.captureFloat(renderer, pane.uuid, fm_rect);
-            if (fm_showing) {
-                state.overlay_engine.float_matrix.applyShow(renderer, &state.host_colors, fm_now);
+                if (pane.pokemon_initialized and pane.pokemon_state.show_sprite) {
+                    drawPaneSprite(state, renderer, pane, stdout);
+                }
+
+                decor.draw(state, renderer, pane, stdout);
+                syncPaneLayers(state, pane, &.{}, false, null, null);
+
+                state.overlay_engine.float_matrix.captureFloat(renderer, pane.uuid, fm_rect);
+                if (fm_showing) {
+                    state.overlay_engine.float_matrix.applyShow(renderer, &state.host_colors, fm_now);
+                }
             }
         }
     }
 
     const fm_hide_now = core.compat.milliTimestamp();
-    if (state.overlay_engine.float_matrix.isHiding(fm_hide_now)) {
+    if (!use_glass_floats and state.overlay_engine.float_matrix.isHiding(fm_hide_now)) {
         state.overlay_engine.float_matrix.applyHide(renderer, &state.host_colors, fm_hide_now);
     }
 
@@ -658,6 +745,9 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
 
     // Draw TAB realm notifications (center of screen, below MUX).
     const current_tab = &state.view.tab_views.items[state.activeTabIndex()];
+    const use_glass_ui = state.outer_ext_caps.has_44200 and state.config.tabs.status.layer != .off;
+    var popup_slot: usize = 0;
+    var notif_slot: usize = 0;
 
     // Draw PANE-level blocking popups (for visible panes with active popups).
     // Check visible splits in current tab.
@@ -667,7 +757,14 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             if (!std.mem.eql(u8, &pane.*.uuid, &zu)) continue;
         }
         if (pane.*.popups.getActivePopup()) |popup| {
-            popup_render.drawInBounds(renderer, popup, &state.pop_config.pane, pane.*.x, pane.*.y, pane.*.width, pane.*.height);
+            if (use_glass_ui and popup_slot < 4) {
+                var nbuf: [24]u8 = undefined;
+                const pname = std.fmt.bufPrint(&nbuf, "hexe.pop.{d}", .{popup_slot}) catch "hexe.pop";
+                popup_render.drawInBoundsGlass(renderer, popup, &state.pop_config.pane, pane.*.x, pane.*.y, pane.*.width, pane.*.height, &state.status_layers, pname);
+                popup_slot += 1;
+            } else {
+                popup_render.drawInBounds(renderer, popup, &state.pop_config.pane, pane.*.x, pane.*.y, pane.*.width, pane.*.height);
+            }
         }
     }
     // Check renderable floats on this tab.
@@ -675,20 +772,50 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
     for (state.view.float_views.items) |fpane| {
         if (!float_util.isFloatRenderableOnTab(state, fpane, active_tab_for_pop)) continue;
         if (fpane.popups.getActivePopup()) |popup| {
-            popup_render.drawInBounds(renderer, popup, &state.pop_config.pane, fpane.x, fpane.y, fpane.width, fpane.height);
+            if (use_glass_ui and popup_slot < 4) {
+                var nbuf: [24]u8 = undefined;
+                const pname = std.fmt.bufPrint(&nbuf, "hexe.pop.{d}", .{popup_slot}) catch "hexe.pop";
+                popup_render.drawInBoundsGlass(renderer, popup, &state.pop_config.pane, fpane.x, fpane.y, fpane.width, fpane.height, &state.status_layers, pname);
+                popup_slot += 1;
+            } else {
+                popup_render.drawInBounds(renderer, popup, &state.pop_config.pane, fpane.x, fpane.y, fpane.width, fpane.height);
+            }
         }
     }
     if (current_tab.notifications.hasActive()) {
-        notification.renderInBounds(&current_tab.notifications, renderer, state.layout_x, state.layout_y, state.layout_width, state.layout_height, true);
+        if (use_glass_ui and notif_slot < 3) {
+            var nbuf: [24]u8 = undefined;
+            const nname = std.fmt.bufPrint(&nbuf, "hexe.notif.{d}", .{notif_slot}) catch "hexe.notif";
+            notification.renderInBoundsGlass(&current_tab.notifications, state.layout_x, state.layout_y, state.layout_width, state.layout_height, true, &state.status_layers, nname);
+            notif_slot += 1;
+        } else {
+            notification.renderInBounds(&current_tab.notifications, renderer, state.layout_x, state.layout_y, state.layout_width, state.layout_height, true);
+        }
     }
 
     // Draw TAB-level blocking popup (below MUX popup).
     if (current_tab.popups.getActivePopup()) |popup| {
-        popup_render.draw(renderer, popup, &state.pop_config.carrier, state.term_width, state.term_height);
+        if (use_glass_ui and popup_slot < 4) {
+            var nbuf: [24]u8 = undefined;
+            const pname = std.fmt.bufPrint(&nbuf, "hexe.pop.{d}", .{popup_slot}) catch "hexe.pop";
+            popup_render.drawInBoundsGlass(renderer, popup, &state.pop_config.carrier, 0, 0, state.term_width, state.term_height, &state.status_layers, pname);
+            popup_slot += 1;
+        } else {
+            popup_render.draw(renderer, popup, &state.pop_config.carrier, state.term_width, state.term_height);
+        }
     }
 
     // Draw MUX realm notifications overlay (top of screen).
-    notification.renderFull(&state.notifications, renderer, state.term_width, state.term_height);
+    if (state.notifications.hasActive()) {
+        if (use_glass_ui and notif_slot < 3) {
+            var nbuf: [24]u8 = undefined;
+            const nname = std.fmt.bufPrint(&nbuf, "hexe.notif.{d}", .{notif_slot}) catch "hexe.notif";
+            notification.renderInBoundsGlass(&state.notifications, 0, 0, state.term_width, state.term_height, true, &state.status_layers, nname);
+            notif_slot += 1;
+        } else {
+            notification.renderFull(&state.notifications, renderer, state.term_width, state.term_height);
+        }
+    }
 
     // Sparse transparent overlays (e.g. pixy spark) over panes, below modals.
     overlay_engine_mod.composite(state, renderer);
@@ -700,18 +827,27 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
 
     // Draw MUX-level blocking popup overlay (on top of everything).
     if (state.popups.getActivePopup()) |popup| {
-        popup_render.draw(renderer, popup, &state.pop_config.carrier, state.term_width, state.term_height);
+        if (use_glass_ui and popup_slot < 4) {
+            var nbuf: [24]u8 = undefined;
+            const pname = std.fmt.bufPrint(&nbuf, "hexe.pop.{d}", .{popup_slot}) catch "hexe.pop";
+            popup_render.drawInBoundsGlass(renderer, popup, &state.pop_config.carrier, 0, 0, state.term_width, state.term_height, &state.status_layers, pname);
+            popup_slot += 1;
+        } else {
+            popup_render.draw(renderer, popup, &state.pop_config.carrier, state.term_width, state.term_height);
+        }
     }
 
     // Gather cursor info.
     var cursor = CursorInfo{};
     var cursor_palette: ?core.palette.RGB = null;
 
+    var cursor_in_glass_float = false;
     const cursor_pane: ?*Pane = blk: {
         if (state.activeFloatingIndex()) |idx| {
             if (idx < state.view.float_views.items.len) {
                 const fp = state.view.float_views.items[idx];
                 if (float_util.isFloatRenderableOnTab(state, fp, state.activeTabIndex())) {
+                    if (use_glass_floats) cursor_in_glass_float = true;
                     break :blk fp;
                 }
             }
@@ -723,7 +859,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         cursor.x = stretchedCursorX(pane, pos.x, pos.y);
         cursor.y = pos.y;
         cursor.style = pane.getCursorStyle();
-        cursor.visible = pane.isCursorVisible() and !state.overlay_engine.float_matrix.isActive(fm_hide_now);
+        cursor.visible = !cursor_in_glass_float and pane.isCursorVisible() and !state.overlay_engine.float_matrix.isActive(fm_hide_now);
         cursor_palette = pane.vt.ns_table.cursorFor(pane.vt.cursorNamespace()) orelse blk: {
             const osc12 = pane.vt.terminal.colors.cursor.get() orelse break :blk null;
             break :blk .{ .r = osc12.r, .g = osc12.g, .b = osc12.b };
@@ -761,21 +897,36 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             state.cursor_needs_restore = true;
         }
     } else if (state.cursor_needs_restore) {
-        // Legacy restore path (e.g., tab switch or non-CLI float death):
-        // force visibility for one frame.
-        cursor.visible = true;
+        if (!cursor_in_glass_float) cursor.visible = true;
         state.cursor_needs_restore = false;
     }
 
-    // End frame: render current vaxis screen.
-    try render_vx.renderFrameWithSecondaryCursors(
+    var cur_h = std.hash.Wyhash.init(0xc012);
+    const cur_vis_b: u8 = if (cursor.visible) 1 else 0;
+    cur_h.update(&[_]u8{ cur_vis_b, cursor.style });
+    if (cursor.visible) {
+        cur_h.update(std.mem.asBytes(&cursor.x));
+        cur_h.update(std.mem.asBytes(&cursor.y));
+    }
+    const cursor_sig = cur_h.final();
+    const skip_vx_render = z0_unchanged and cursor_sig == state.last_z0_cursor_sig;
+
+    // End frame: render current vaxis screen + differential OSC 44200 layers.
+    try render_vx.renderFrameWithLayersEx(
         &renderer.vx,
         stdout,
         cursor,
         state.force_full_render,
+        skip_vx_render,
         sec_cursors,
         state.config.splits.color.passive,
+        &state.status_layers,
+        &state.pane_layer_proxy,
+        state.outer_ext_caps,
     );
+    state.last_z0_sig = z0_sig;
+    state.last_z0_cursor_sig = cursor_sig;
+    state.last_z0_valid = z0_cacheable;
     state.force_full_render = false;
 
     // The frame arena backs grapheme slices stored INSIDE vx.screen cells,
@@ -789,9 +940,264 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
     if (renderer.frame_arena.queryCapacity() > frame_arena_compact_bytes) {
         renderer.invalidate();
         _ = renderer.frame_arena.reset(.{ .retain_with_limit = 512 * 1024 });
+        state.last_z0_valid = false;
         state.force_full_render = true;
         state.needs_render = true;
     }
+}
+
+fn mapLayerCursorShape(style: u8) u8 {
+    return switch (style) {
+        1, 2 => 1,
+        3, 4 => 2,
+        5, 6 => 3,
+        else => 0,
+    };
+}
+
+fn stageGlassFloatOverlay(
+    state: *State,
+    renderer: *Renderer,
+    pane: *Pane,
+    label: []const u8,
+    family: borders.FloatFamilyChips,
+    focused: bool,
+) void {
+    stageGlassFloatChrome(state, pane, label, family, focused);
+
+    const sel_opt: ?vt_bridge.LayerSelection = if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |r| .{
+        .ax = r.a.x,
+        .ay = r.a.y,
+        .bx = r.b.x,
+        .by = r.b.y,
+        .rectangle = r.rectangle,
+        .bg_index = state.config.selection_color,
+    } else null;
+
+    const prep = state.status_layers.prepareFloatCells(
+        pane.uuid,
+        pane.x,
+        pane.y,
+        pane.width,
+        pane.height,
+    ) orelse return;
+
+    const is_scrolled = pane.isScrolled();
+    const has_sel = sel_opt != null;
+    const hc_gen = state.host_colors.generation;
+    const need_encode = prep.full_repaint or
+        prep.slot.last_vt_gen != pane.vt_gen or
+        prep.slot.last_hc_gen != hc_gen or
+        has_sel or prep.slot.had_selection or
+        is_scrolled != prep.slot.was_scrolled;
+
+    var diff_res: vt_bridge.FloatDiffResult = .{};
+    if (need_encode) {
+        if (pane.getRenderState()) |render_state| {
+            diff_res = vt_bridge.encodeRenderStateDiffToLayerAnsi(
+                &state.status_layers.float_ansi_scratch,
+                &state.status_layers.float_row_scratch,
+                state.allocator,
+                renderer.frame_arena.allocator(),
+                &prep.slot.row_hashes,
+                prep.full_repaint,
+                render_state,
+                pane.width,
+                pane.height,
+                &pane.vt,
+                &state.host_colors,
+                sel_opt,
+                is_scrolled,
+            );
+            prep.slot.last_vt_gen = pane.vt_gen;
+            prep.slot.last_hc_gen = hc_gen;
+            prep.slot.had_selection = has_sel;
+            prep.slot.was_scrolled = is_scrolled;
+        } else |_| {}
+    } else {
+        state.status_layers.float_ansi_scratch.clearRetainingCapacity();
+    }
+
+    const active_tab = state.activeTabIndex();
+    const has_modal = state.popups.getActivePopup() != null or
+        (active_tab < state.view.tab_views.items.len and state.view.tab_views.items[active_tab].popups.getActivePopup() != null) or
+        pane.popups.getActivePopup() != null;
+
+    var cur_vis = false;
+    var cur_x: u16 = 0;
+    var cur_y: u16 = 0;
+    var cur_shape: u8 = 0;
+    if (focused and !has_modal and pane.isCursorVisible() and pane.width > 0 and pane.height > 0) {
+        const pos = pane.getCursorPos();
+        const abs_x = stretchedCursorX(pane, pos.x, pos.y);
+        cur_x = @min(abs_x -| pane.x, pane.width - 1);
+        cur_y = @min(pos.y -| pane.y, pane.height - 1);
+        cur_shape = mapLayerCursorShape(pane.getCursorStyle());
+        cur_vis = true;
+    }
+
+    state.status_layers.commitFloatCellsEx(
+        prep,
+        pane.x,
+        pane.y,
+        pane.width,
+        pane.height,
+        focused,
+        state.status_layers.float_ansi_scratch.items,
+        diff_res.changed,
+        diff_res.scroll_dy,
+        diff_res.full_clear,
+        cur_vis,
+        cur_x,
+        cur_y,
+        cur_shape,
+    );
+}
+
+fn stageGlassFloatChrome(
+    state: *State,
+    pane: *const Pane,
+    label: []const u8,
+    family: borders.FloatFamilyChips,
+    focused: bool,
+) void {
+    state.status_layers.stageFloatCard(
+        pane.uuid,
+        pane.x,
+        pane.y,
+        pane.width,
+        pane.height,
+        focused,
+    );
+
+    const style = state.paneFloatStyle(pane);
+    const pos: core.FloatStylePosition = if (style) |s| (s.position orelse return) else .bottomright;
+    const bx = state.paneBorderX(pane);
+    const by = state.paneBorderY(pane);
+    const bw = state.paneBorderW(pane);
+    const bh = state.paneBorderH(pane);
+    const inner_w = borders.floatTitleInnerWidth(bw);
+    if (inner_w == 0) return;
+
+    var ansi_buf: [512]u8 = undefined;
+    var w = std.Io.Writer.fixed(&ansi_buf);
+    var pills: [core.regions.MAX_PILLS]core.regions.PillChrome = undefined;
+    var pill_count: usize = 0;
+    var vis_w: u16 = 0;
+
+    w.writeAll("\x1b[1;1H") catch return;
+    if (focused) {
+        w.writeAll("\x1b[38;5;1m● \x1b[1;39m") catch return;
+    } else {
+        w.writeAll("\x1b[38;5;8m○ \x1b[38;5;7m") catch return;
+    }
+    vis_w += 2;
+
+    const title = if (label.len > 0) label else "float";
+    var chips_w: u16 = 0;
+    if (family.len >= 2) {
+        chips_w += 3; // " │ "
+        for (family.slice(), 0..) |chip_idx, ci| {
+            if (ci > 0) chips_w += 1;
+            chips_w += if (chip_idx >= 10) 4 else 3;
+        }
+    }
+    const max_title = inner_w -| (vis_w + chips_w);
+    const shown_len = @min(title.len, max_title);
+    w.writeAll(title[0..shown_len]) catch return;
+    vis_w += @intCast(shown_len);
+
+    if (family.len >= 2) {
+        w.writeAll("\x1b[0m \x1b[38;5;8m│\x1b[0m ") catch return;
+        vis_w += 3;
+        for (family.slice(), 0..) |chip_idx, ci| {
+            if (ci > 0) {
+                w.writeAll(" ") catch return;
+                vis_w += 1;
+            }
+            const cw: u16 = if (chip_idx >= 10) 4 else 3;
+            if (vis_w + cw > inner_w) break;
+            const is_active_chip = chip_idx == family.active_index;
+            if (is_active_chip) {
+                if (pill_count < core.regions.MAX_PILLS) {
+                    pills[pill_count] = .{
+                        .x = vis_w,
+                        .y = 0,
+                        .width = cw,
+                        .height = 1,
+                        .fill = core.regions.FixedStr.fromSlice(if (focused) "p1" else "bg+18"),
+                        .a = 92,
+                        .r = 5,
+                    };
+                    pill_count += 1;
+                }
+                w.print("\x1b[1;38;5;{d}m {d} \x1b[0m", .{ @as(u8, if (focused) 0 else 15), chip_idx }) catch return;
+            } else {
+                w.print("\x1b[38;5;7m {d} \x1b[0m", .{chip_idx}) catch return;
+            }
+            vis_w += cw;
+        }
+    }
+    w.writeAll("\x1b[0m") catch return;
+    const pill_w = @min(@max(vis_w, 1), inner_w);
+    const place = borders.floatTitlePlacement(bx, by, bw, bh, pos, pill_w);
+    state.status_layers.stageFloatTitlePill(
+        pane.uuid,
+        place.x,
+        place.y,
+        pill_w,
+        focused,
+        w.buffered(),
+        pills[0..pill_count],
+    );
+}
+
+fn syncPaneLayers(
+    state: *State,
+    pane: *Pane,
+    occluders: []const vt_bridge.Rect,
+    is_split: bool,
+    z_underlay_override: ?i16,
+    z_overlay_override: ?i16,
+) void {
+    if (!state.outer_ext_caps.has_44200) return;
+    const screen = pane.vt.terminal.screens.active;
+    const total: i64 = @intCast(screen.pages.total_rows);
+    const active: i64 = @intCast(screen.pages.rows);
+    const sb_rows: i64 = @max(@as(i64, 0), total - active);
+    const vp_top: i64 = if (screen.pages.pointFromPin(.screen, screen.pages.getTopLeft(.viewport))) |pt|
+        @intCast(pt.screen.y)
+    else
+        sb_rows;
+    const multi_split = is_split and state.zoomed_pane_uuid == null and state.currentLayout().splitCount() > 1;
+    const vp = core.pane_layers.PaneViewport{
+        .uuid = pane.uuid,
+        .x = pane.x,
+        .y = pane.y,
+        .w = pane.width,
+        .h = pane.height,
+        .sb_rows = sb_rows,
+        .viewport_top = vp_top,
+        .in_alt = pane.vt.inAltScreen(),
+        .has_left_split = multi_split and pane.x > state.layout_x,
+        .has_right_split = multi_split and (pane.x + pane.width) < (state.layout_x + state.layout_width),
+        .has_top_split = multi_split and pane.y > state.layout_y,
+        .has_bottom_split = multi_split and (pane.y + pane.height) < (state.layout_y + state.layout_height),
+        .z_underlay_override = z_underlay_override,
+        .z_overlay_override = z_overlay_override,
+    };
+    var occ_buf: [MAX_TRACKED_FLOATS]core.pane_layers.Rect = undefined;
+    const n = @min(occluders.len, occ_buf.len);
+    for (occluders[0..n], 0..) |r, i| {
+        occ_buf[i] = .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
+    }
+    state.pane_layer_proxy.syncPane(
+        state.allocator,
+        &pane.pane_layers,
+        vp,
+        occ_buf[0..n],
+        state.outer_ext_caps,
+    ) catch {};
 }
 
 fn extractAbsPath(raw: []const u8) ?[]const u8 {

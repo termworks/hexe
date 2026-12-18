@@ -100,6 +100,12 @@ pub const PluginDef = struct {
     }
 };
 
+pub const StatusLayerMode = enum {
+    auto,
+    on,
+    off,
+};
+
 /// Status bar config
 pub const StatusBarConfig = struct {
     enabled: bool = true,
@@ -110,6 +116,12 @@ pub const StatusBarConfig = struct {
     exec: ?[]const u8 = null,
     refresh_ms: u64 = 250,
     stale_ms: u64 = 10_000,
+    /// Render status bar onto OSC 44200 frosted layers when outer terminal supports it.
+    layer: StatusLayerMode = .auto,
+    /// When true in layer mode, panes extend behind the status bar row so live content blurs through it.
+    floating: bool = false,
+    /// When true with 3 zones, draw each zone as a separate rounded glass island.
+    islands: bool = true,
     /// Views for pane and float chrome, also painted externally.
     float_title_view: []const u8 = "float.title",
     sprite_view: []const u8 = "overlay.sprite",

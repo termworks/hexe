@@ -56,9 +56,23 @@ fn tickDelayMs(state: *const State) u64 {
         delay = @min(delay, if (state.html_server.hasActiveConns()) @as(u64, 16) else @as(u64, 50));
     }
     if (state.needs_render) {
-        delay = @min(delay, 32);
+        delay = @min(delay, 8);
     }
     return delay;
+}
+
+const RenderWakeContext = struct {
+    armed: bool = false,
+};
+
+fn renderWakeCallback(
+    ctx: ?*RenderWakeContext,
+    _: *xev.Loop,
+    _: *xev.Completion,
+    _: xev.Timer.RunError!void,
+) xev.CallbackAction {
+    if (ctx) |c| c.armed = false;
+    return .disarm;
 }
 
 /// Advance painter fetches; content that changed asks for a render.
@@ -322,6 +336,11 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
     timer_ctx.last_fire = core.compat.milliTimestamp();
     loop_timer.run(loop, &timer_completion, tickDelayMs(state), LoopTimerContext, &timer_ctx, loopTimerCallback);
 
+    var render_timer = try xev.Timer.init();
+    defer render_timer.deinit();
+    var render_wake_ctx: RenderWakeContext = .{};
+    var render_wake_completion: xev.Completion = .{};
+
     // Reusable lists for dead pane tracking (avoid per-iteration allocations).
     var dead_splits: std.ArrayList([32]u8) = .empty;
     defer dead_splits.deinit(allocator);
@@ -459,6 +478,20 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         hooks.renderIfDue(state, &last_render);
         // Start the painter fetches this frame queued.
         pollRegions(state);
+        // Arm a one-shot wake timer when a frame is deferred by throttle or sync hold.
+        if (state.needs_render and !render_wake_ctx.armed) {
+            const wake_now = core.compat.milliTimestamp();
+            const interactive = state.last_input_ms != 0 and (wake_now - state.last_input_ms) < 50;
+            const min_iv: i64 = if (interactive) 4 else 8;
+            const elapsed = wake_now - last_render;
+            const wait_ms: u64 = if (elapsed < min_iv)
+                @intCast(@max(@as(i64, 1), min_iv - elapsed))
+            else
+                8;
+            render_wake_ctx.armed = true;
+            render_wake_completion = .{};
+            render_timer.run(loop, &render_wake_completion, wait_ms, RenderWakeContext, &render_wake_ctx, renderWakeCallback);
+        }
         const dbg_t3 = core.compat.milliTimestamp();
         if (dbg_t3 - dbg_t2 > 300) terminal_main.debugLog("SLOW renderIfDue: {d}ms", .{dbg_t3 - dbg_t2});
         if (dbg_t2 - dbg_t1 > 300) terminal_main.debugLog("SLOW mid-steps: {d}ms", .{dbg_t2 - dbg_t1});

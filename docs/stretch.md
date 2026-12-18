@@ -85,8 +85,8 @@ sequence: the content still prints, only the fills are lost.
 
 A program that cannot write `ask` and read the reply — a prompt renderer run
 as a short-lived child, say — can read the environment instead: hexe sets
-`HEXE_STRETCH=44102` in every pane it starts, and only a hexe that draws OSC
-44102 does. pixy's `--stretch auto` works this way.
+`HEXE_STRETCH=44102` and `TERM_EXT_OSC=...44102:1...` in every pane it starts,
+and `term` sets `TERM_EXT_OSC=...44102:1...` directly. pixy detects both.
 
 ## Reserved number
 

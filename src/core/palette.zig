@@ -489,10 +489,12 @@ pub fn isReservedOsc(code: u32) bool {
         9, 99, 777 => true, // progress and notifications
         10...19, 50...59, 110...119 => true, // dynamic colour and font families
         133 => true, // semantic prompt marks, which the zones are read from
-        44101 => true, // foreground colour mixing
-        44102 => true, // stretch lines
-        44400 => true, // per-pane lifecycle status
-        44401 => true, // extensible pane event bus
+        44000, 44001 => true, // capability discovery and cell query
+        44101...44103 => true, // opacity, stretch lines, pixel borders
+        44200...44205 => true, // multi-layer compositing and layer shaders
+        44300 => true, // vector canvas
+        44400...44402 => true, // lifecycle status, semantic events, transcript frames
+        44500...44503 => true, // native UI overlays
         else => false,
     };
 }
@@ -898,10 +900,14 @@ test "reserved OSC numbers cannot be claimed by the config" {
     try std.testing.expect(isReservedOsc(133));
     try std.testing.expect(isReservedOsc(52));
     try std.testing.expect(!isReservedOsc(DEFAULT_OSC));
+    try std.testing.expect(isReservedOsc(44000));
     try std.testing.expect(isReservedOsc(44101));
     try std.testing.expect(isReservedOsc(44102));
+    try std.testing.expect(isReservedOsc(44200));
     try std.testing.expect(isReservedOsc(44400));
     try std.testing.expect(isReservedOsc(44401));
+    try std.testing.expect(isReservedOsc(44402));
+    try std.testing.expect(isReservedOsc(44500));
     try std.testing.expect(!isReservedOsc(44900));
 }
 

@@ -63,6 +63,7 @@ fn connectionLost(state: *State) void {
 }
 
 fn handleInput(state: *State, bytes: []const u8) void {
+    state.last_input_ms = core.compat.milliTimestamp();
     loop_input.handleInput(state, bytes);
 }
 
@@ -222,6 +223,7 @@ fn finalizeCapabilities(state: *State, now_ms: i64) void {
     state.terminal_query_deadline_ms = 0;
     state.terminal_caps_ready = true;
     state.terminal_query_timed_out = timed_out;
+    terminal_main.winch_pending.store(true, .release);
     logTerminalCapabilities(state, timed_out);
     startHostColorDiscovery(state, now_ms);
 }
@@ -338,11 +340,16 @@ fn hasActiveRenderHold(state: *State) bool {
     return false;
 }
 
+const RENDER_MIN_INTERVAL_MS: i64 = 8;
+const RENDER_INTERACTIVE_INTERVAL_MS: i64 = 4;
+
 fn renderIfDue(state: *State, last_render_ms: *i64) void {
     if (!state.needs_render) return;
 
     const render_now = core.compat.milliTimestamp();
-    if (render_now - last_render_ms.* < 16) return; // ~60fps
+    const interactive = state.last_input_ms != 0 and (render_now - state.last_input_ms) < 50;
+    const min_interval_ms: i64 = if (interactive) RENDER_INTERACTIVE_INTERVAL_MS else RENDER_MIN_INTERVAL_MS;
+    if (render_now - last_render_ms.* < min_interval_ms) return;
 
     // **Hold the frame while a pane is still building one.** Otherwise a full-screen repaint
     // reaches the screen half-finished — the top of the new frame above the bottom of the old —
@@ -452,8 +459,10 @@ pub const TerminalHost = struct {
 
     fn restoreTerminalScreen(self: *TerminalHost) void {
         const stdout = std.Io.File.stdout();
-        var tty_restore_buf: [512]u8 = undefined;
+        var tty_restore_buf: [1024]u8 = undefined;
         var tty_restore = stdout.writerStreaming(core.compat.io(), &tty_restore_buf);
+        self.state.status_layers.freeAll(&tty_restore.interface);
+        self.state.pane_layer_proxy.freeAll(&tty_restore.interface);
         if (self.state.view.tab_views.items.len > 0) {
             var split_it = self.state.currentLayout().splitIterator();
             while (split_it.next()) |pane| {
