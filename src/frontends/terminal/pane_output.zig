@@ -6,6 +6,12 @@ const Pane = pane_mod.Pane;
 const pane_respond = @import("pane_respond.zig");
 const host_colors = @import("host_colors.zig");
 
+var shared_outer_ext_caps: core.outer_caps.OuterExtOscCaps = .{};
+
+pub fn setOuterExtCaps(caps: core.outer_caps.OuterExtOscCaps) void {
+    shared_outer_ext_caps = caps;
+}
+
 fn writeResponse(self: *Pane, data: []const u8, comptime context: []const u8) void {
     self.write(data) catch |err| {
         core.logging.logError("terminal", context, err);
@@ -34,6 +40,9 @@ fn processVtOutput(self: *Pane, data: []const u8, pre_x: u16, pre_y: u16) void {
 }
 
 fn feedVtOutput(self: *Pane, data: []const u8, pre_x: u16, pre_y: u16) void {
+    if (self.pane_layers.captureOverlayBytes(data, self.vt.inAltScreen())) {
+        return;
+    }
     // A stretch line ends with its row, even when the program never says `end`.
     if (self.vt.stretch.in_line) {
         if (std.mem.indexOfAny(u8, data, "\n\x0b\x0c")) |i| {
@@ -319,6 +328,18 @@ fn finishOsc(self: *Pane) void {
         feedVtOutput(self, self.osc_buf.items, cur.x, cur.y);
         return;
     };
+    if (code == 44000) {
+        consumeCapsOsc(self, self.osc_buf.items);
+        return;
+    }
+    if (code >= 44200 and code <= 44205) {
+        consumeLayerOsc(self, code, self.osc_buf.items);
+        return;
+    }
+    if (code == 44300) {
+        consumeCanvasOsc(self, self.osc_buf.items);
+        return;
+    }
     if (code == self.vt.ns_table.osc) {
         consumePaletteOsc(self, self.osc_buf.items);
         return;
@@ -367,6 +388,69 @@ fn finishOsc(self: *Pane) void {
     core.compat.stdoutWriteAll(self.osc_buf.items) catch |err| {
         core.logging.logError("terminal", "forward OSC sequence to terminal stdout", err);
     };
+}
+
+const HEXE_EXT_OSC_SPEC = "44000:1,44100:1,44101:1,44102:1,44400:1,44401:1";
+
+/// OSC 44000 — capability discovery aligned with term's TERM_EXT_OSC table.
+fn consumeCapsOsc(self: *Pane, seq: []const u8) void {
+    const params = oscParams(seq) orelse return;
+    const trimmed = std.mem.trim(u8, params, " \t");
+    if (trimmed.len == 0 or std.ascii.eqlIgnoreCase(trimmed, "ask") or std.ascii.eqlIgnoreCase(trimmed, "have") or std.mem.eql(u8, trimmed, "?")) {
+        const use_bel = seq.len > 0 and seq[seq.len - 1] == 0x07;
+        var spec_buf: [160]u8 = undefined;
+        const spec = shared_outer_ext_caps.childExtOscSpec(&spec_buf);
+        var reply_buf: [200]u8 = undefined;
+        const term = if (use_bel) "\x07" else "\x1b\\";
+        const reply = std.fmt.bufPrint(&reply_buf, "\x1b]44000;have;{s}{s}", .{ spec, term }) catch return;
+        writeResponse(self, reply, "OSC 44000 capability response write failed");
+    }
+}
+
+fn paneScrollbackRows(self: *Pane) i64 {
+    const screen = self.vt.terminal.screens.active;
+    const total: i64 = @intCast(screen.pages.total_rows);
+    const active: i64 = @intCast(screen.pages.rows);
+    return @max(@as(i64, 0), total - active);
+}
+
+fn consumeLayerOsc(self: *Pane, code: u32, seq: []const u8) void {
+    const params = oscParams(seq) orelse return;
+    const in_alt = self.vt.inAltScreen();
+    if (code == 44200) {
+        const cur = self.vt.getCursor();
+        const sb = paneScrollbackRows(self);
+        switch (self.pane_layers.applyOsc44200(params, in_alt, cur.x, cur.y, sb, self.width, self.height)) {
+            .none => {},
+            .ask => {
+                if (shared_outer_ext_caps.has_44200) {
+                    const use_bel = seq.len > 0 and seq[seq.len - 1] == 0x07;
+                    const reply = if (use_bel)
+                        "\x1b]44200;have;1,panel-blur,cur,panel-grad\x07"
+                    else
+                        "\x1b]44200;have;1,panel-blur,cur,panel-grad\x1b\\";
+                    writeResponse(self, reply, "OSC 44200 capability response write failed");
+                }
+            },
+            .allocated => |alloc| {
+                var rbuf: [96]u8 = undefined;
+                const reply = std.fmt.bufPrint(&rbuf, "\x1b]44200;ok;id={d};name={s}\x1b\\", .{
+                    alloc.id,
+                    alloc.name.slice(),
+                }) catch return;
+                writeResponse(self, reply, "OSC 44200 alloc response write failed");
+            },
+        }
+    } else if (code == 44201) {
+        self.pane_layers.applyOsc44201(params, in_alt);
+    } else if (code == 44205) {
+        self.pane_layers.applyOsc44205(params, in_alt);
+    }
+}
+
+fn consumeCanvasOsc(self: *Pane, seq: []const u8) void {
+    const params = oscParams(seq) orelse return;
+    self.pane_layers.applyOsc44300(params, self.vt.inAltScreen());
 }
 
 /// OSC 44100 — palette namespaces (PLAN.md §6).
@@ -1103,6 +1187,31 @@ test "OSC 44400 pane status updates and capability replies survive every split" 
     try std.testing.expect(pane.status_state.note() == null);
 }
 
+test "OSC 44000 capability discovery mirrors terminator across splits" {
+    const fds = try core.compat.socketPair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0);
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
+
+    var pane: Pane = undefined;
+    try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
+    defer pane.deinit();
+
+    var frame_buf: [256]u8 = undefined;
+    _ = try readTestFrame(fds[1], &frame_buf);
+
+    const st_query = "\x1b]44000;ask\x1b\\";
+    for (0..st_query.len + 1) |split| {
+        pane.feedPodOutput(st_query[0..split]);
+        pane.feedPodOutput(st_query[split..]);
+        const frame = try readTestFrame(fds[1], &frame_buf);
+        try std.testing.expectEqualStrings("\x1b]44000;have;" ++ HEXE_EXT_OSC_SPEC ++ "\x1b\\", frame.payload[16..]);
+    }
+
+    pane.feedPodOutput("\x1b]44000;?\x07");
+    const bel_frame = try readTestFrame(fds[1], &frame_buf);
+    try std.testing.expectEqualStrings("\x1b]44000;have;" ++ HEXE_EXT_OSC_SPEC ++ "\x07", bel_frame.payload[16..]);
+}
+
 test "takeFullClear captures pre-clear cursor row and ignores partial redraws or alt screen" {
     var fds: [2]std.posix.fd_t = undefined;
     try std.testing.expectEqual(@as(c_int, 0), std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds));
@@ -1124,6 +1233,35 @@ test "takeFullClear captures pre-clear cursor row and ignores partial redraws or
 
     pane.feedPodOutput("\x1b[?1049h\x1b[2J");
     try std.testing.expect(pane.takeFullClear() == null);
+}
+
+test "pane_output intercepts OSC 44200/44201/44300 into pane_layers" {
+    var fds: [2]std.posix.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds));
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
+
+    setOuterExtCaps(.{ .has_44200 = true, .has_44300 = true, .has_44205 = true });
+    defer setOuterExtCaps(.{});
+
+    var pane: Pane = undefined;
+    try pane.initWithPod(std.testing.allocator, 1, 0, 0, 80, 24, 7, fds[0], @splat('0'));
+    defer pane.deinit();
+
+    pane.feedPodOutput("\r\n\r\n");
+    pane.feedPodOutput("\x1b]44200;alloc;name=oslo.prompt;z=-15;pin=0\x1b\\");
+    pane.feedPodOutput("\x1b]44200;cfg;layer=oslo.prompt;rx=0c;ry=cur-0c;rw=80c;rh=1c;backdrop_blur=18\x1b\\");
+    pane.feedPodOutput("\x1b]44300;rect;id=op_0;layer=oslo.prompt;z=-1;x=2c;y=0c;w=5c;h=1c;fill=#313244;fill_a=85\x1b\\");
+    pane.feedPodOutput("\x1b]44201;use;layer=oslo.prompt\x1b\\overlay-payload\x1b]44201;end\x1b\\");
+
+    const tbl = pane.pane_layers.tableConst(false);
+    try std.testing.expect(tbl.layers[0].active);
+    try std.testing.expectEqualStrings("oslo.prompt", tbl.layers[0].name.slice());
+    try std.testing.expectEqual(@as(?u8, 18), tbl.layers[0].backdrop_blur);
+    try std.testing.expectEqual(@as(i64, 2), tbl.layers[0].anchor_srow);
+    try std.testing.expectEqualStrings("overlay-payload", tbl.layers[0].contentSlice());
+    try std.testing.expect(tbl.pills[0].active);
+    try std.testing.expectEqual(@as(i32, 5), tbl.pills[0].w);
 }
 
 fn containsFullClearSeq(tail: []const u8, data: []const u8) bool {

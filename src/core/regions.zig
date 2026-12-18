@@ -67,6 +67,68 @@ pub const Run = struct {
 };
 
 pub const MAX_INTERACTIVE: usize = 64;
+pub const MAX_PILLS: usize = 24;
+
+pub const FixedStr = struct {
+    buf: [32]u8 = @splat(0),
+    len: u8 = 0,
+
+    pub fn fromSlice(s: []const u8) FixedStr {
+        var out: FixedStr = .{};
+        const n: usize = @min(s.len, out.buf.len);
+        @memcpy(out.buf[0..n], s[0..n]);
+        out.len = @intCast(n);
+        return out;
+    }
+
+    pub fn slice(self: *const FixedStr) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
+
+/// Optional OSC 44200 frosted glass / rounded box chrome declared by `pixy.zone(..., { layer = ... })`.
+pub const LayerChrome = struct {
+    name: FixedStr = .{},
+    z: i32 = 40,
+    pin: bool = true,
+    panel_bg: FixedStr = .{},
+    panel_bg2: FixedStr = .{},
+    panel_grad: FixedStr = .{},
+    panel_a: u8 = 78,
+    backdrop_blur: u8 = 14,
+    border: FixedStr = .{},
+    border_a: u8 = 45,
+    border_w: u8 = 1,
+    radius: u16 = 10,
+    pad_x: u8 = 8,
+    pad_y: u8 = 2,
+    shadow: u8 = 12,
+    shadow_dx: i8 = 0,
+    shadow_dy: i8 = 3,
+    shadow_rgb: FixedStr = .{},
+    shadow_a: u8 = 38,
+    blend: FixedStr = .{},
+    shader_path: FixedStr = .{},
+    shader_animate: bool = false,
+    anim_dur_ms: u16 = 0,
+    anim_ease: FixedStr = .{},
+};
+
+/// Optional OSC 44300 rounded pill badge emitted by `pixy.pill(...)`.
+pub const PillChrome = struct {
+    x: u16 = 0,
+    y: u16 = 0,
+    width: u16 = 0,
+    height: u16 = 1,
+    fill: FixedStr = .{},
+    fill2: FixedStr = .{},
+    grad: FixedStr = .{},
+    a: u8 = 90,
+    r: u16 = 6,
+    stroke: FixedStr = .{},
+    sw: u8 = 0,
+    stroke_a: u8 = 80,
+};
 
 /// A clickable rectangle the painter reported inside its own output. The
 /// painter names the action; hexe decides what that name does.
@@ -109,6 +171,10 @@ pub const Snapshot = struct {
     stale: bool = false,
     /// Clickable rectangles the painter reported, in region-local coordinates.
     hits: []const Interactive = &.{},
+    /// Optional OSC 44200 layer chrome reported by pixy for this zone.
+    layer_chrome: ?LayerChrome = null,
+    /// Optional OSC 44300 inner pill badges reported by pixy.
+    pills: []const PillChrome = &.{},
     /// Which frame this is. Hit-testing compares it against the frame that was
     /// actually drawn, so rectangles are never read against a stale origin.
     done_ms: i64 = 0,
@@ -170,6 +236,8 @@ pub const Spec = struct {
     /// The painter, run as hexe's own child. Null draws nothing: a region has
     /// no other way to be filled.
     exec: ?[]const u8 = null,
+    /// Advertise OSC 44200 layer capability to pixy for this request.
+    layer: bool = false,
 };
 
 const Phase = enum { idle, queued, sent };
@@ -182,6 +250,7 @@ const Region = struct {
     stale_ms: i64,
     width: u16 = 0,
     height: u16 = 1,
+    layer: bool = false,
 
     exec: ?[]u8 = null,
     phase: Phase = .idle,
@@ -208,6 +277,8 @@ const Region = struct {
     ansi: std.ArrayList(u8) = .empty,
     hits: std.ArrayList(Interactive) = .empty,
     hit_text: std.ArrayList(u8) = .empty,
+    layer_chrome: ?LayerChrome = null,
+    pills: std.ArrayList(PillChrome) = .empty,
     out_width: u16 = 0,
     next_frame_ms: ?u64 = null,
 
@@ -347,6 +418,7 @@ pub const Registry = struct {
         r.run_text.deinit(self.allocator);
         r.hits.deinit(self.allocator);
         r.hit_text.deinit(self.allocator);
+        r.pills.deinit(self.allocator);
         r.ansi.deinit(self.allocator);
         self.allocator.free(r.key);
         self.allocator.free(r.selector);
@@ -369,9 +441,10 @@ pub const Registry = struct {
 
         // Geometry changes force a refetch: the painter lays out to the width
         // it was given, so a stale frame at the old width is wrong, not merely old.
-        const resized = r.width != spec.width or r.height != spec.height;
+        const resized = r.width != spec.width or r.height != spec.height or r.layer != spec.layer;
         r.width = spec.width;
         r.height = spec.height;
+        r.layer = spec.layer;
         // Every frame of a strip was drawn to the old width, so playing the rest
         // of it animates content that no longer fits. The last frame stays on
         // screen -- stale, and dimmed as stale -- until the refetch lands.
@@ -392,6 +465,8 @@ pub const Registry = struct {
             .ansi = r.ansi.items,
             .width = r.out_width,
             .hits = r.hits.items,
+            .layer_chrome = r.layer_chrome,
+            .pills = r.pills.items,
             .done = done,
             .stale = done and (now - r.last_done_ms) > r.stale_ms,
             .done_ms = r.last_done_ms,
@@ -478,6 +553,7 @@ pub const Registry = struct {
             .selector = selector_owned,
             .exec = exec_owned,
             .mode = spec.mode,
+            .layer = spec.layer,
             .refresh_ms = @max(spec.refresh_ms, 16),
             .stale_ms = spec.stale_ms,
             .last_used_ms = now,
@@ -927,8 +1003,8 @@ pub const Registry = struct {
 
         try w.writeAll("{\"version\":1,\"select\":[");
         try writeJsonString(w, r.selector);
-        try w.print("],\"mode\":\"{s}\",\"width\":{d},\"height\":{d},\"frames_ms\":{d},\"ignore_missing\":false,\"context\":{{", .{
-            r.mode.wireName(), r.width, r.height, r.refresh_ms,
+        try w.print("],\"mode\":\"{s}\",\"width\":{d},\"height\":{d},\"frames_ms\":{d},\"layer\":{s},\"ignore_missing\":false,\"context\":{{", .{
+            r.mode.wireName(), r.width, r.height, r.refresh_ms, boolStr(r.layer),
         });
 
         var first = true;
@@ -1257,11 +1333,115 @@ pub const Registry = struct {
             },
         }
 
-        // Committed only after the body validated: a frame rejected above must
-        // leave the previous rectangles in place, or clicks stop working while
-        // the bar still shows the content they belong to.
-        self.parseInteractive(r, output);
+        self.finishFrame(r, output);
         return true;
+    }
+
+    fn jsonStr(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
+        const v = obj.get(key) orelse return null;
+        return switch (v) {
+            .string => |s| s,
+            else => null,
+        };
+    }
+
+    fn jsonInt(obj: std.json.ObjectMap, key: []const u8) ?i64 {
+        const v = obj.get(key) orelse return null;
+        return switch (v) {
+            .integer => |n| n,
+            .float => |f| @intFromFloat(f),
+            else => null,
+        };
+    }
+
+    fn parseLayerAndPills(self: *Registry, r: *Region, output: std.json.ObjectMap) void {
+        r.layer_chrome = null;
+        r.pills.clearRetainingCapacity();
+
+        if (output.get("layer")) |lv| {
+            if (lv == .object) {
+                const o = lv.object;
+                var c: LayerChrome = .{};
+                if (jsonStr(o, "name")) |s| c.name = FixedStr.fromSlice(s);
+                if (jsonInt(o, "z")) |n| c.z = @intCast(std.math.clamp(n, -1_000_000, 1_000_000));
+                if (o.get("pin")) |pv| if (pv == .bool) {
+                    c.pin = pv.bool;
+                };
+                if (jsonStr(o, "panel_bg")) |s| c.panel_bg = FixedStr.fromSlice(s);
+                if (jsonStr(o, "panel_bg2")) |s| c.panel_bg2 = FixedStr.fromSlice(s);
+                if (jsonStr(o, "panel_grad")) |s| c.panel_grad = FixedStr.fromSlice(s);
+                if (jsonInt(o, "panel_a")) |n| c.panel_a = @intCast(std.math.clamp(n, 0, 100));
+                if (jsonInt(o, "backdrop_blur") orelse jsonInt(o, "blur")) |n| c.backdrop_blur = @intCast(std.math.clamp(n, 0, 48));
+                if (jsonStr(o, "border") orelse jsonStr(o, "border_rgb")) |s| c.border = FixedStr.fromSlice(s);
+                if (jsonInt(o, "border_a")) |n| c.border_a = @intCast(std.math.clamp(n, 0, 100));
+                if (jsonInt(o, "border_w")) |n| c.border_w = @intCast(std.math.clamp(n, 0, 16));
+                if (jsonInt(o, "radius") orelse jsonInt(o, "r")) |n| c.radius = @intCast(std.math.clamp(n, 0, 256));
+                if (jsonInt(o, "pad")) |n| {
+                    const pv: u8 = @intCast(std.math.clamp(n, 0, 64));
+                    c.pad_x = pv;
+                    c.pad_y = pv;
+                }
+                if (jsonInt(o, "pad_x")) |n| c.pad_x = @intCast(std.math.clamp(n, 0, 64));
+                if (jsonInt(o, "pad_y")) |n| c.pad_y = @intCast(std.math.clamp(n, 0, 64));
+                if (jsonInt(o, "shadow")) |n| c.shadow = @intCast(std.math.clamp(n, 0, 128));
+                if (jsonInt(o, "shadow_dx")) |n| c.shadow_dx = @intCast(std.math.clamp(n, -128, 127));
+                if (jsonInt(o, "shadow_dy")) |n| c.shadow_dy = @intCast(std.math.clamp(n, -128, 127));
+                if (jsonStr(o, "shadow_rgb")) |s| c.shadow_rgb = FixedStr.fromSlice(s);
+                if (jsonInt(o, "shadow_a")) |n| c.shadow_a = @intCast(std.math.clamp(n, 0, 100));
+                if (jsonStr(o, "blend")) |s| c.blend = FixedStr.fromSlice(s);
+                if (o.get("shader")) |sv| {
+                    if (sv == .string) {
+                        c.shader_path = FixedStr.fromSlice(sv.string);
+                    } else if (sv == .object) {
+                        if (jsonStr(sv.object, "path")) |s| c.shader_path = FixedStr.fromSlice(s);
+                        if (sv.object.get("animate")) |av| if (av == .bool) {
+                            c.shader_animate = av.bool;
+                        };
+                    }
+                }
+                if (o.get("anim")) |av| {
+                    if (av == .object) {
+                        if (jsonInt(av.object, "dur")) |n| c.anim_dur_ms = @intCast(std.math.clamp(n, 0, 10000));
+                        if (jsonStr(av.object, "ease")) |s| c.anim_ease = FixedStr.fromSlice(s);
+                    }
+                }
+                r.layer_chrome = c;
+            }
+        }
+
+        const arr = switch (output.get("pills") orelse return) {
+            .array => |a| a,
+            else => return,
+        };
+        for (arr.items) |item| {
+            if (r.pills.items.len >= MAX_PILLS) break;
+            const o = switch (item) {
+                .object => |obj| obj,
+                else => continue,
+            };
+            var p: PillChrome = .{};
+            if (jsonInt(o, "x")) |n| p.x = @intCast(std.math.clamp(n, 0, std.math.maxInt(u16)));
+            if (jsonInt(o, "y")) |n| p.y = @intCast(std.math.clamp(n, 0, std.math.maxInt(u16)));
+            if (jsonInt(o, "width")) |n| p.width = @intCast(std.math.clamp(n, 0, std.math.maxInt(u16)));
+            if (jsonInt(o, "height")) |n| p.height = @intCast(std.math.clamp(n, 1, std.math.maxInt(u16)));
+            if (jsonStr(o, "fill") orelse jsonStr(o, "bg")) |s| p.fill = FixedStr.fromSlice(s);
+            if (jsonStr(o, "fill2")) |s| p.fill2 = FixedStr.fromSlice(s);
+            if (jsonStr(o, "grad")) |s| p.grad = FixedStr.fromSlice(s);
+            if (jsonInt(o, "a")) |n| p.a = @intCast(std.math.clamp(n, 0, 100));
+            if (jsonInt(o, "r") orelse jsonInt(o, "radius")) |n| p.r = @intCast(std.math.clamp(n, 0, 256));
+            if (jsonStr(o, "stroke") orelse jsonStr(o, "border")) |s| p.stroke = FixedStr.fromSlice(s);
+            if (jsonInt(o, "sw") orelse jsonInt(o, "border_w")) |n| p.sw = @intCast(std.math.clamp(n, 0, 16));
+            if (jsonInt(o, "stroke_a")) |n| p.stroke_a = @intCast(std.math.clamp(n, 0, 100));
+            if (p.width > 0) r.pills.append(self.allocator, p) catch break;
+        }
+    }
+
+    /// Committed only after the body validated: a frame rejected above must
+    /// leave the previous rectangles in place, or clicks stop working while
+    /// the bar still shows the content they belong to.
+    fn finishFrame(self: *Registry, r: *Region, output: std.json.ObjectMap) void {
+        self.parseInteractive(r, output);
+        self.parseLayerAndPills(r, output);
     }
 };
 

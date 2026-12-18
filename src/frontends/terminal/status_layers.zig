@@ -1,0 +1,982 @@
+const std = @import("std");
+const core = @import("core");
+const regions = core.regions;
+const style_mod = core.style;
+
+inline fn hashFixedStr(h: *std.hash.Wyhash, s: *const regions.FixedStr) void {
+    h.update(&[_]u8{s.len});
+    h.update(s.slice());
+}
+
+fn hashLayerChrome(h: *std.hash.Wyhash, c: *const regions.LayerChrome) void {
+    hashFixedStr(h, &c.name);
+    h.update(std.mem.asBytes(&c.z));
+    h.update(&[_]u8{ if (c.pin) 1 else 0, c.panel_a, c.backdrop_blur, c.border_a, c.border_w, c.pad_x, c.pad_y, c.shadow, @bitCast(c.shadow_dx), @bitCast(c.shadow_dy), c.shadow_a, if (c.shader_animate) 1 else 0 });
+    h.update(std.mem.asBytes(&c.radius));
+    h.update(std.mem.asBytes(&c.anim_dur_ms));
+    hashFixedStr(h, &c.panel_bg);
+    hashFixedStr(h, &c.panel_bg2);
+    hashFixedStr(h, &c.panel_grad);
+    hashFixedStr(h, &c.border);
+    hashFixedStr(h, &c.shadow_rgb);
+    hashFixedStr(h, &c.blend);
+    hashFixedStr(h, &c.shader_path);
+    hashFixedStr(h, &c.anim_ease);
+}
+
+fn hashPillChrome(h: *std.hash.Wyhash, p: *const regions.PillChrome) void {
+    h.update(std.mem.asBytes(&p.x));
+    h.update(std.mem.asBytes(&p.y));
+    h.update(std.mem.asBytes(&p.width));
+    h.update(std.mem.asBytes(&p.height));
+    h.update(std.mem.asBytes(&p.r));
+    h.update(&[_]u8{ p.a, p.sw, p.stroke_a });
+    hashFixedStr(h, &p.fill);
+    hashFixedStr(h, &p.fill2);
+    hashFixedStr(h, &p.grad);
+    hashFixedStr(h, &p.stroke);
+}
+
+/// Differential OSC 44200-44205 / 44300 emitter for hexe's frosted status bar,
+/// floating pane cards/title pills, popups, and notifications.
+pub const StatusLayerState = struct {
+    allocator: std.mem.Allocator,
+    slots: [MAX_SLOTS]SlotState = @splat(.{}),
+    float_ansi_scratch: std.ArrayList(u8) = .empty,
+    float_row_scratch: std.ArrayList(u8) = .empty,
+
+    pub const MAX_SLOTS: usize = 48;
+    pub const MAX_DIFF_ROWS: usize = 256;
+
+    pub const SlotState = struct {
+        active: bool = false,
+        pending: bool = false,
+        dirty: bool = false,
+        cfg_dirty: bool = true,
+        cells_dirty: bool = true,
+        delta_cells: bool = false,
+        scroll_dy: i16 = 0,
+        has_cells: bool = true,
+        ba_auto: bool = false,
+        cursor_vis: bool = false,
+        cursor_x: u16 = 0,
+        cursor_y: u16 = 0,
+        cursor_shape: u8 = 0,
+        last_hash: u64 = 0,
+        last_vt_gen: u64 = 0,
+        last_hc_gen: u64 = 0,
+        had_selection: bool = false,
+        was_scrolled: bool = false,
+        name: regions.FixedStr = .{},
+        x: u16 = 0,
+        y: u16 = 0,
+        width: u16 = 0,
+        height: u16 = 1,
+        dimmed: bool = false,
+        chrome: regions.LayerChrome = .{},
+        pills: [regions.MAX_PILLS]regions.PillChrome = undefined,
+        pill_count: usize = 0,
+        row_hashes: [MAX_DIFF_ROWS]u64 = @splat(0),
+        ansi: std.ArrayList(u8) = .empty,
+    };
+
+    pub const PreparedFloatSlot = struct {
+        slot: *SlotState,
+        full_repaint: bool,
+    };
+
+    pub fn init(allocator: std.mem.Allocator) StatusLayerState {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *StatusLayerState) void {
+        for (&self.slots) |*slot| {
+            slot.ansi.deinit(self.allocator);
+        }
+        self.float_ansi_scratch.deinit(self.allocator);
+        self.float_row_scratch.deinit(self.allocator);
+    }
+
+    /// Default glass chrome when `status.layer = "on"` and pixy did not attach a `layer` table.
+    pub fn defaultChrome(name: []const u8) regions.LayerChrome {
+        return .{
+            .name = regions.FixedStr.fromSlice(name),
+            .z = 40,
+            .pin = true,
+            .panel_bg = regions.FixedStr.fromSlice("bg+8"),
+            .panel_bg2 = regions.FixedStr.fromSlice("bg+3"),
+            .panel_grad = regions.FixedStr.fromSlice("v"),
+            .panel_a = 76,
+            .backdrop_blur = 14,
+            .border = regions.FixedStr.fromSlice("fg"),
+            .border_a = 18,
+            .border_w = 1,
+            .radius = 10,
+            .pad_x = 8,
+            .pad_y = 2,
+            .shadow = 12,
+            .shadow_dy = 3,
+            .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
+            .shadow_a = 38,
+        };
+    }
+
+    pub fn beginFrame(self: *StatusLayerState) void {
+        for (&self.slots) |*slot| {
+            slot.pending = false;
+        }
+    }
+
+    fn findOrAllocSlot(self: *StatusLayerState, name: []const u8) ?*SlotState {
+        if (name.len == 0) return null;
+        for (&self.slots) |*slot| {
+            if (slot.active and std.mem.eql(u8, slot.name.slice(), name)) return slot;
+        }
+        for (&self.slots) |*slot| {
+            if (slot.pending and std.mem.eql(u8, slot.name.slice(), name)) return slot;
+        }
+        for (&self.slots) |*slot| {
+            if (!slot.active and !slot.pending) {
+                slot.name = regions.FixedStr.fromSlice(name);
+                slot.last_hash = 0;
+                return slot;
+            }
+        }
+        return null;
+    }
+
+    pub fn stageSlot(
+        self: *StatusLayerState,
+        default_name: []const u8,
+        x: u16,
+        y: u16,
+        width: u16,
+        runs: []const regions.Run,
+        chrome_opt: ?regions.LayerChrome,
+        pills: []const regions.PillChrome,
+        stale: bool,
+        modal_dim: bool,
+    ) void {
+        if (width == 0) return;
+
+        var chrome = chrome_opt orelse defaultChrome(default_name);
+        if (chrome.name.len == 0) chrome.name = regions.FixedStr.fromSlice(default_name);
+        if (chrome.z < 30 or chrome.z > 49) chrome.z = 40;
+
+        const slot = self.findOrAllocSlot(chrome.name.slice()) orelse return;
+        slot.name = chrome.name;
+        slot.x = x;
+        slot.y = y;
+        slot.width = width;
+        slot.height = 1;
+        slot.has_cells = true;
+        slot.ba_auto = false;
+        slot.cursor_vis = false;
+        slot.dimmed = modal_dim;
+        slot.chrome = chrome;
+        slot.pill_count = @min(pills.len, regions.MAX_PILLS);
+        for (0..slot.pill_count) |pi| slot.pills[pi] = pills[pi];
+
+        slot.ansi.clearRetainingCapacity();
+        encodeRunsAnsi(self.allocator, &slot.ansi, runs, width, stale);
+
+        var h = std.hash.Wyhash.init(0x51a705);
+        h.update(slot.name.slice());
+        h.update(std.mem.asBytes(&slot.x));
+        h.update(std.mem.asBytes(&slot.y));
+        h.update(std.mem.asBytes(&slot.width));
+        h.update(std.mem.asBytes(&slot.height));
+        h.update(std.mem.asBytes(&slot.has_cells));
+        h.update(std.mem.asBytes(&slot.dimmed));
+        hashLayerChrome(&h, &slot.chrome);
+        for (slot.pills[0..slot.pill_count]) |*p| hashPillChrome(&h, p);
+        h.update(slot.ansi.items);
+        const digest = h.final();
+
+        slot.pending = true;
+        if (!slot.active or digest != slot.last_hash) {
+            slot.last_hash = digest;
+            slot.cfg_dirty = true;
+            slot.cells_dirty = true;
+            slot.delta_cells = false;
+            slot.dirty = true;
+        }
+    }
+
+    /// Stage a frosted rounded glass overlay card (`z = 25` active / `20` inactive) behind float text and above splits.
+    pub fn stageFloatCard(
+        self: *StatusLayerState,
+        uuid: [32]u8,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        focused: bool,
+    ) void {
+        if (width == 0 or height == 0) return;
+
+        var name_buf: [32]u8 = undefined;
+        const lname = std.fmt.bufPrint(&name_buf, "hexe.float.{s}", .{uuid[0..6]}) catch "hexe.float";
+        const slot = self.findOrAllocSlot(lname) orelse return;
+        const name = regions.FixedStr.fromSlice(lname);
+
+        const chrome = regions.LayerChrome{
+            .name = name,
+            .z = if (focused) 25 else 20,
+            .pin = true,
+            .panel_bg = regions.FixedStr.fromSlice(if (focused) "bg+8" else "bg+5"),
+            .panel_bg2 = regions.FixedStr.fromSlice(if (focused) "bg+3" else "bg+2"),
+            .panel_grad = regions.FixedStr.fromSlice("v"),
+            .panel_a = if (focused) 70 else 58,
+            .backdrop_blur = 16,
+            .border = regions.FixedStr.fromSlice(if (focused) "p1" else "fg"),
+            .border_a = if (focused) 60 else 20,
+            .border_w = 1,
+            .radius = 12,
+            .pad_x = 18,
+            .pad_y = 12,
+            .shadow = 22,
+            .shadow_dy = 6,
+            .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
+            .shadow_a = if (focused) 52 else 34,
+        };
+
+        slot.name = name;
+        slot.x = x;
+        slot.y = y;
+        slot.width = width;
+        slot.height = height;
+        slot.has_cells = false;
+        slot.ba_auto = false;
+        slot.cursor_vis = false;
+        slot.dimmed = false;
+        slot.chrome = chrome;
+        slot.pill_count = 0;
+        slot.ansi.clearRetainingCapacity();
+
+        var h = std.hash.Wyhash.init(0xf10a7);
+        h.update(slot.name.slice());
+        h.update(std.mem.asBytes(&slot.x));
+        h.update(std.mem.asBytes(&slot.y));
+        h.update(std.mem.asBytes(&slot.width));
+        h.update(std.mem.asBytes(&slot.height));
+        h.update(std.mem.asBytes(&slot.has_cells));
+        hashLayerChrome(&h, &slot.chrome);
+        const digest = h.final();
+
+        slot.pending = true;
+        if (!slot.active or digest != slot.last_hash) {
+            slot.last_hash = digest;
+            slot.dirty = true;
+        }
+    }
+
+    /// Prepare a float cell overlay slot (`z = 27` active / `22` inactive) for row-differential encoding.
+    pub fn prepareFloatCells(
+        self: *StatusLayerState,
+        uuid: [32]u8,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+    ) ?PreparedFloatSlot {
+        if (width == 0 or height == 0) return null;
+        var name_buf: [32]u8 = undefined;
+        const lname = std.fmt.bufPrint(&name_buf, "hexe.fcells.{s}", .{uuid[0..6]}) catch "hexe.fcells";
+        const slot = self.findOrAllocSlot(lname) orelse return null;
+        const geom_changed = !slot.active or slot.x != x or slot.y != y or slot.width != width or slot.height != height;
+        const full_repaint = geom_changed or height > MAX_DIFF_ROWS;
+        return .{ .slot = slot, .full_repaint = full_repaint };
+    }
+
+    /// Commit row-differential ANSI and cursor state for a prepared float cell slot.
+    pub fn commitFloatCells(
+        self: *StatusLayerState,
+        prep: PreparedFloatSlot,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        focused: bool,
+        ansi_bytes: []const u8,
+        cells_changed: bool,
+        cursor_vis: bool,
+        cursor_x: u16,
+        cursor_y: u16,
+        cursor_shape: u8,
+    ) void {
+        self.commitFloatCellsEx(
+            prep,
+            x,
+            y,
+            width,
+            height,
+            focused,
+            ansi_bytes,
+            cells_changed,
+            0,
+            prep.full_repaint,
+            cursor_vis,
+            cursor_x,
+            cursor_y,
+            cursor_shape,
+        );
+    }
+
+    /// Commit row-differential ANSI, optional scroll shift (`OSC 44202`), and cursor state.
+    pub fn commitFloatCellsEx(
+        self: *StatusLayerState,
+        prep: PreparedFloatSlot,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        focused: bool,
+        ansi_bytes: []const u8,
+        cells_changed: bool,
+        scroll_dy: i16,
+        full_clear: bool,
+        cursor_vis: bool,
+        cursor_x: u16,
+        cursor_y: u16,
+        cursor_shape: u8,
+    ) void {
+        const slot = prep.slot;
+        const want_z: i32 = if (focused) 27 else 22;
+        const cfg_changed = !slot.active or prep.full_repaint or
+            slot.chrome.z != want_z or
+            slot.cursor_vis != cursor_vis or
+            (cursor_vis and (slot.cursor_x != cursor_x or slot.cursor_y != cursor_y or slot.cursor_shape != cursor_shape));
+
+        slot.x = x;
+        slot.y = y;
+        slot.width = width;
+        slot.height = height;
+        slot.has_cells = true;
+        slot.ba_auto = true;
+        slot.cursor_vis = cursor_vis;
+        slot.cursor_x = cursor_x;
+        slot.cursor_y = cursor_y;
+        slot.cursor_shape = cursor_shape;
+        slot.dimmed = false;
+        slot.pill_count = 0;
+        slot.chrome = .{
+            .name = slot.name,
+            .z = want_z,
+            .pin = true,
+            .panel_a = 0,
+            .backdrop_blur = 0,
+            .border_a = 0,
+            .border_w = 0,
+            .radius = 0,
+            .pad_x = 0,
+            .pad_y = 0,
+            .shadow = 0,
+            .shadow_a = 0,
+        };
+        slot.pending = true;
+
+        if (!cfg_changed and !cells_changed and scroll_dy == 0) {
+            return;
+        }
+        slot.cfg_dirty = cfg_changed;
+        slot.cells_dirty = prep.full_repaint or cells_changed or scroll_dy != 0;
+        slot.delta_cells = !prep.full_repaint and !full_clear and (cells_changed or scroll_dy != 0);
+        slot.scroll_dy = if (slot.delta_cells) scroll_dy else 0;
+        if (slot.cells_dirty) {
+            slot.ansi.clearRetainingCapacity();
+            slot.ansi.appendSlice(self.allocator, ansi_bytes) catch return;
+        }
+        slot.dirty = true;
+    }
+
+    /// Stage a transparent cell overlay (`z = 27` active / `22` inactive) carrying a float pane's cells and cursor.
+    pub fn stageFloatCells(
+        self: *StatusLayerState,
+        uuid: [32]u8,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        focused: bool,
+        ansi_bytes: []const u8,
+        cursor_vis: bool,
+        cursor_x: u16,
+        cursor_y: u16,
+        cursor_shape: u8,
+    ) void {
+        if (width == 0 or height == 0) return;
+
+        var name_buf: [32]u8 = undefined;
+        const lname = std.fmt.bufPrint(&name_buf, "hexe.fcells.{s}", .{uuid[0..6]}) catch "hexe.fcells";
+        const slot = self.findOrAllocSlot(lname) orelse return;
+        const name = regions.FixedStr.fromSlice(lname);
+
+        const chrome = regions.LayerChrome{
+            .name = name,
+            .z = if (focused) 27 else 22,
+            .pin = true,
+            .panel_a = 0,
+            .backdrop_blur = 0,
+            .border_a = 0,
+            .border_w = 0,
+            .radius = 0,
+            .pad_x = 0,
+            .pad_y = 0,
+            .shadow = 0,
+            .shadow_a = 0,
+        };
+
+        slot.name = name;
+        slot.x = x;
+        slot.y = y;
+        slot.width = width;
+        slot.height = height;
+        slot.has_cells = true;
+        slot.ba_auto = true;
+        slot.cursor_vis = cursor_vis;
+        slot.cursor_x = cursor_x;
+        slot.cursor_y = cursor_y;
+        slot.cursor_shape = cursor_shape;
+        slot.dimmed = false;
+        slot.chrome = chrome;
+        slot.pill_count = 0;
+        slot.ansi.clearRetainingCapacity();
+        slot.ansi.appendSlice(self.allocator, ansi_bytes) catch return;
+
+        var h = std.hash.Wyhash.init(0xfce115);
+        h.update(slot.name.slice());
+        h.update(std.mem.asBytes(&slot.x));
+        h.update(std.mem.asBytes(&slot.y));
+        h.update(std.mem.asBytes(&slot.width));
+        h.update(std.mem.asBytes(&slot.height));
+        h.update(std.mem.asBytes(&slot.cursor_vis));
+        h.update(std.mem.asBytes(&slot.cursor_x));
+        h.update(std.mem.asBytes(&slot.cursor_y));
+        h.update(std.mem.asBytes(&slot.cursor_shape));
+        hashLayerChrome(&h, &slot.chrome);
+        h.update(slot.ansi.items);
+        const digest = h.final();
+
+        slot.pending = true;
+        if (!slot.active or digest != slot.last_hash) {
+            slot.last_hash = digest;
+            slot.cfg_dirty = true;
+            slot.cells_dirty = true;
+            slot.delta_cells = false;
+            slot.dirty = true;
+        }
+    }
+
+    /// Stage a frosted rounded glass overlay (`z = 34..35` float titles, `z = 50` popups, `z = 55` notifications)
+    /// with pre-encoded local ANSI content (`local=1;clip=1;pin=1`) and optional OSC 44300 pills.
+    pub fn stageOverlayCard(
+        self: *StatusLayerState,
+        name_slice: []const u8,
+        z: i32,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        border_tok: []const u8,
+        border_a: u8,
+        panel_bg: []const u8,
+        panel_bg2: []const u8,
+        panel_a: u8,
+        blur: u8,
+        radius: u8,
+        pad_x: u8,
+        pad_y: u8,
+        ansi_bytes: []const u8,
+        pills: []const regions.PillChrome,
+    ) void {
+        if (width == 0 or height == 0) return;
+        const slot = self.findOrAllocSlot(name_slice) orelse return;
+        const name = regions.FixedStr.fromSlice(name_slice);
+
+        const chrome = regions.LayerChrome{
+            .name = name,
+            .z = z,
+            .pin = true,
+            .panel_bg = regions.FixedStr.fromSlice(panel_bg),
+            .panel_bg2 = regions.FixedStr.fromSlice(panel_bg2),
+            .panel_grad = regions.FixedStr.fromSlice("v"),
+            .panel_a = panel_a,
+            .backdrop_blur = blur,
+            .border = regions.FixedStr.fromSlice(border_tok),
+            .border_a = border_a,
+            .border_w = 1,
+            .radius = radius,
+            .pad_x = pad_x,
+            .pad_y = pad_y,
+            .shadow = 18,
+            .shadow_dy = 4,
+            .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
+            .shadow_a = 44,
+        };
+
+        slot.name = name;
+        slot.x = x;
+        slot.y = y;
+        slot.width = width;
+        slot.height = height;
+        slot.has_cells = true;
+        slot.ba_auto = false;
+        slot.cursor_vis = false;
+        slot.dimmed = false;
+        slot.chrome = chrome;
+        slot.pill_count = @min(pills.len, regions.MAX_PILLS);
+        for (0..slot.pill_count) |pi| slot.pills[pi] = pills[pi];
+        slot.ansi.clearRetainingCapacity();
+        slot.ansi.appendSlice(self.allocator, ansi_bytes) catch return;
+
+        var h = std.hash.Wyhash.init(0x90909);
+        h.update(slot.name.slice());
+        h.update(std.mem.asBytes(&slot.x));
+        h.update(std.mem.asBytes(&slot.y));
+        h.update(std.mem.asBytes(&slot.width));
+        h.update(std.mem.asBytes(&slot.height));
+        hashLayerChrome(&h, &slot.chrome);
+        for (slot.pills[0..slot.pill_count]) |*p| hashPillChrome(&h, p);
+        h.update(slot.ansi.items);
+        const digest = h.final();
+
+        slot.pending = true;
+        if (!slot.active or digest != slot.last_hash) {
+            slot.last_hash = digest;
+            slot.cfg_dirty = true;
+            slot.cells_dirty = true;
+            slot.delta_cells = false;
+            slot.dirty = true;
+        }
+    }
+
+    /// Stage a frosted floating status/title pill on a visible hexe float (`z = 29` active / `24` inactive).
+    pub fn stageFloatTitlePill(
+        self: *StatusLayerState,
+        uuid: [32]u8,
+        x: u16,
+        y: u16,
+        width: u16,
+        focused: bool,
+        ansi_bytes: []const u8,
+        pills: []const regions.PillChrome,
+    ) void {
+        if (width == 0 or ansi_bytes.len == 0) return;
+        var name_buf: [32]u8 = undefined;
+        const lname = std.fmt.bufPrint(&name_buf, "hexe.ftitle.{s}", .{uuid[0..6]}) catch "hexe.ftitle";
+        self.stageOverlayCard(
+            lname,
+            if (focused) 29 else 24,
+            x,
+            y,
+            width,
+            1,
+            if (focused) "p1" else "fg",
+            if (focused) 58 else 18,
+            if (focused) "bg+10" else "bg+6",
+            if (focused) "bg+4" else "bg+2",
+            if (focused) 88 else 72,
+            16,
+            8,
+            8,
+            2,
+            ansi_bytes,
+            pills,
+        );
+    }
+
+    pub fn hasPendingWork(self: *const StatusLayerState) bool {
+        for (self.slots) |slot| {
+            if ((slot.active and !slot.pending) or (slot.pending and slot.dirty)) return true;
+        }
+        return false;
+    }
+
+    pub fn hasActiveStatusSlot(self: *const StatusLayerState) bool {
+        for (self.slots) |slot| {
+            if (slot.active and std.mem.startsWith(u8, slot.name.slice(), "hexe.status")) return true;
+        }
+        return false;
+    }
+
+    /// Emit differential OSC 44200-44205 / 44300 commands: frees removed layers first, then allocs/updates.
+    pub fn flush(self: *StatusLayerState, writer: anytype, caps: core.outer_caps.OuterExtOscCaps) !void {
+        if (!self.hasPendingWork()) return;
+
+        // Pass 1: free removed layers before allocating new ones.
+        for (&self.slots) |*slot| {
+            if (slot.active and !slot.pending) {
+                try writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()});
+                slot.active = false;
+                slot.dirty = false;
+                slot.last_hash = 0;
+                slot.last_vt_gen = 0;
+                slot.last_hc_gen = 0;
+                slot.had_selection = false;
+                slot.was_scrolled = false;
+                slot.name = .{};
+            }
+        }
+
+        // Pass 2: alloc, configure, and paint dirty pending layers.
+        for (&self.slots) |*slot| {
+            if (!slot.pending or !slot.dirty) continue;
+
+            const name = slot.name.slice();
+            const c = slot.chrome;
+            if (!slot.active) {
+                try writer.print("\x1b]44200;alloc;name={s};z={d};pin=1;quiet=1\x1b\\", .{ name, c.z });
+                slot.active = true;
+            }
+
+            if (slot.has_cells) {
+                if (slot.cells_dirty and !slot.delta_cells) {
+                    try writer.print("\x1b]44200;clear;layer={s}\x1b\\", .{name});
+                }
+                if (slot.cfg_dirty) {
+                    try writer.print(
+                        "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}",
+                        .{ name, c.z, slot.x, slot.y, slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
+                    );
+                    if (slot.cursor_vis) {
+                        const shape_str: []const u8 = switch (slot.cursor_shape) {
+                            1 => "block",
+                            2 => "underline",
+                            3 => "bar",
+                            else => "inherit",
+                        };
+                        try writer.print(";cursor_vis=1;cursor_shape={s};cursor_x={d};cursor_y={d}", .{
+                            shape_str, slot.cursor_x, slot.cursor_y,
+                        });
+                    } else {
+                        try writer.writeAll(";cursor_vis=0");
+                    }
+                    if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
+                    if (c.panel_bg2.len > 0) try writer.print(";panel_bg2={s}", .{c.panel_bg2.slice()});
+                    if (c.panel_grad.len > 0) try writer.print(";panel_grad={s}", .{c.panel_grad.slice()});
+                    try writer.print(";panel_a={d};backdrop_blur={d};radius={d};pad_x={d};pad_y={d}", .{
+                        c.panel_a, c.backdrop_blur, c.radius, c.pad_x, c.pad_y,
+                    });
+                    if (c.border.len > 0 and c.border_w > 0) {
+                        try writer.print(";border={s};border_a={d};border_w={d}", .{
+                            c.border.slice(), c.border_a, c.border_w,
+                        });
+                    }
+                    if (c.shadow > 0 and c.shadow_a > 0) {
+                        try writer.print(";shadow={d};shadow_dx={d};shadow_dy={d};shadow_a={d}", .{
+                            c.shadow, c.shadow_dx, c.shadow_dy, c.shadow_a,
+                        });
+                        if (c.shadow_rgb.len > 0) try writer.print(";shadow_rgb={s}", .{c.shadow_rgb.slice()});
+                    }
+                    if (c.blend.len > 0) try writer.print(";blend={s}", .{c.blend.slice()});
+                    if (c.anim_dur_ms > 0) {
+                        try writer.print(";dur={d}ms", .{c.anim_dur_ms});
+                        if (c.anim_ease.len > 0) try writer.print(";ease={s}", .{c.anim_ease.slice()});
+                    }
+                    try writer.writeAll("\x1b\\");
+                }
+            } else {
+                try writer.print(
+                    "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;vis=1;a=100",
+                    .{ name, c.z, slot.x, slot.y, slot.width, slot.height },
+                );
+                if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
+                if (c.panel_bg2.len > 0) try writer.print(";panel_bg2={s}", .{c.panel_bg2.slice()});
+                if (c.panel_grad.len > 0) try writer.print(";panel_grad={s}", .{c.panel_grad.slice()});
+                try writer.print(";panel_a={d};backdrop_blur={d};radius={d};pad_x={d};pad_y={d}", .{
+                    c.panel_a, c.backdrop_blur, c.radius, c.pad_x, c.pad_y,
+                });
+                if (c.border.len > 0 and c.border_w > 0) {
+                    try writer.print(";border={s};border_a={d};border_w={d}", .{
+                        c.border.slice(), c.border_a, c.border_w,
+                    });
+                }
+                if (c.shadow > 0 and c.shadow_a > 0) {
+                    try writer.print(";shadow={d};shadow_dx={d};shadow_dy={d};shadow_a={d}", .{
+                        c.shadow, c.shadow_dx, c.shadow_dy, c.shadow_a,
+                    });
+                    if (c.shadow_rgb.len > 0) try writer.print(";shadow_rgb={s}", .{c.shadow_rgb.slice()});
+                }
+                if (c.blend.len > 0) try writer.print(";blend={s}", .{c.blend.slice()});
+                if (c.anim_dur_ms > 0) {
+                    try writer.print(";dur={d}ms", .{c.anim_dur_ms});
+                    if (c.anim_ease.len > 0) try writer.print(";ease={s}", .{c.anim_ease.slice()});
+                }
+                try writer.writeAll("\x1b\\");
+            }
+
+            if (caps.has_44300 and slot.pill_count > 0) {
+                for (slot.pills[0..slot.pill_count], 0..) |p, pi| {
+                    try writer.print(
+                        "\x1b]44300;rect;id={s}_p{d};layer={s};z=-1;pin=1;x={d};y={d};w={d};h={d};r={d};fa={d}",
+                        .{ name, pi, name, p.x, p.y, p.width, p.height, p.r, p.a },
+                    );
+                    if (p.fill.len > 0) try writer.print(";fill={s}", .{p.fill.slice()});
+                    if (p.fill2.len > 0) try writer.print(";fill2={s}", .{p.fill2.slice()});
+                    if (p.grad.len > 0) try writer.print(";grad={s}", .{p.grad.slice()});
+                    if (p.stroke.len > 0 and p.sw > 0) {
+                        try writer.print(";stroke={s};sw={d};sa={d}", .{ p.stroke.slice(), p.sw, p.stroke_a });
+                    }
+                    try writer.writeAll("\x1b\\");
+                }
+            }
+
+            if (slot.has_cells and slot.cells_dirty) {
+                if (slot.scroll_dy != 0) {
+                    try writer.print("\x1b]44202;scroll;layer={s};dy={d}\x1b\\", .{ name, slot.scroll_dy });
+                }
+                if (slot.ansi.items.len > 0 or slot.scroll_dy == 0) {
+                    if (slot.ba_auto) {
+                        try writer.print("\x1b]44201;use;layer={s};own_cursor=1;ba=auto\x1b\\\x1b[1;1H", .{name});
+                    } else {
+                        try writer.print("\x1b]44201;use;layer={s};own_cursor=1\x1b\\\x1b[1;1H", .{name});
+                    }
+                    try writer.writeAll(slot.ansi.items);
+                    if (slot.cursor_vis) {
+                        try writer.print("\x1b[{d};{d}H", .{ slot.cursor_y + 1, slot.cursor_x + 1 });
+                    }
+                    try writer.writeAll("\x1b[0m\x1b]44201;end\x1b\\");
+                }
+            }
+
+            if (caps.has_44205 and c.shader_path.len > 0) {
+                try writer.print("\x1b]44205;set;layer={s};path={s};animate={d}\x1b\\", .{
+                    name, c.shader_path.slice(), @as(u8, if (c.shader_animate) 1 else 0),
+                });
+            }
+            slot.dirty = false;
+            slot.cfg_dirty = false;
+            slot.cells_dirty = false;
+            slot.delta_cells = false;
+            slot.scroll_dy = 0;
+        }
+    }
+
+    /// Release all active layers cleanly on detach/exit/reload.
+    pub fn freeAll(self: *StatusLayerState, writer: anytype) void {
+        for (&self.slots) |*slot| {
+            if (slot.active) {
+                writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()}) catch {};
+                slot.active = false;
+                slot.pending = false;
+                slot.dirty = false;
+                slot.last_hash = 0;
+                slot.name = .{};
+            }
+        }
+    }
+};
+
+fn writeSgrColor(out: *std.ArrayList(u8), alloc: std.mem.Allocator, prefix: u8, c: style_mod.Color, first: *bool) void {
+    switch (c) {
+        .none => return,
+        .palette => |idx| {
+            const sep: []const u8 = if (first.*) "" else ";";
+            first.* = false;
+            var buf: [24]u8 = undefined;
+            const s = std.fmt.bufPrint(&buf, "{s}{d};5;{d}", .{ sep, prefix, idx }) catch return;
+            out.appendSlice(alloc, s) catch {};
+        },
+        .rgb => |rgb| {
+            const sep: []const u8 = if (first.*) "" else ";";
+            first.* = false;
+            var buf: [32]u8 = undefined;
+            const s = std.fmt.bufPrint(&buf, "{s}{d};2;{d};{d};{d}", .{ sep, prefix, rgb.r, rgb.g, rgb.b }) catch return;
+            out.appendSlice(alloc, s) catch {};
+        },
+    }
+}
+
+fn encodeRunsAnsi(
+    alloc: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    runs: []const regions.Run,
+    max_width: u16,
+    stale: bool,
+) void {
+    var col: u16 = 0;
+    for (runs) |run| {
+        if (col >= max_width) break;
+        const st = run.style;
+        out.appendSlice(alloc, "\x1b[0") catch return;
+        var first = false;
+        writeSgrColor(out, alloc, 38, st.fg, &first);
+        writeSgrColor(out, alloc, 48, st.bg, &first);
+        if (st.bold) out.appendSlice(alloc, ";1") catch return;
+        if (st.dim or stale) out.appendSlice(alloc, ";2") catch return;
+        if (st.italic) out.appendSlice(alloc, ";3") catch return;
+        if (st.underline) out.appendSlice(alloc, ";4") catch return;
+        out.appendSlice(alloc, "m") catch return;
+
+        var it = std.unicode.Utf8View.initUnchecked(run.text).iterator();
+        while (it.nextCodepointSlice()) |cp_slice| {
+            if (col >= max_width) break;
+            out.appendSlice(alloc, cp_slice) catch return;
+            col += 1;
+        }
+    }
+}
+
+test "StatusLayerState emits differential OSC 44200/44201/44300 and frees cleanly" {
+    const alloc = std.testing.allocator;
+    var st = StatusLayerState.init(alloc);
+    defer st.deinit();
+
+    const runs = [_]regions.Run{.{ .text = " main ", .style = .{ .fg = .{ .rgb = .{ .r = 205, .g = 214, .b = 244 } }, .bold = true } }};
+    const pills = [_]regions.PillChrome{.{ .x = 0, .y = 0, .width = 6, .height = 1, .fill = regions.FixedStr.fromSlice("#89b4fa"), .r = 6, .a = 90 }};
+    const caps: core.outer_caps.OuterExtOscCaps = .{ .has_44200 = true, .has_44300 = true, .has_44205 = true };
+
+    st.beginFrame();
+    st.stageSlot("hexe.status.left", 1, 23, 6, &runs, null, &pills, false, false);
+
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    try st.flush(&out.writer, caps);
+    const first_bytes = out.written();
+    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44200;alloc;name=hexe.status.left;z=40;pin=1;quiet=1\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "backdrop_blur=14;radius=10") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44300;rect;id=hexe.status.left_p0;layer=hexe.status.left;z=-1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44201;use;layer=hexe.status.left;own_cursor=1\x1b\\") != null);
+
+    // Identical next frame emits nothing.
+    st.beginFrame();
+    st.stageSlot("hexe.status.left", 1, 23, 6, &runs, null, &pills, false, false);
+    var out2: std.Io.Writer.Allocating = .init(alloc);
+    defer out2.deinit();
+    try st.flush(&out2.writer, caps);
+    try std.testing.expectEqual(@as(usize, 0), out2.written().len);
+
+    // Dropping slot emits free.
+    st.beginFrame();
+    var out3: std.Io.Writer.Allocating = .init(alloc);
+    defer out3.deinit();
+    try st.flush(&out3.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, out3.written(), "\x1b]44200;free;layer=hexe.status.left\x1b\\") != null);
+}
+
+test "StatusLayerState tracks floats by name across focus swaps and closes without ghost leaks" {
+    const alloc = std.testing.allocator;
+    var st = StatusLayerState.init(alloc);
+    defer st.deinit();
+    const caps: core.outer_caps.OuterExtOscCaps = .{ .has_44200 = true };
+
+    const uuid_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".*;
+    const uuid_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".*;
+
+    // Frame 1: open Float A.
+    st.beginFrame();
+    st.stageFloatCard(uuid_a, 10, 5, 40, 12, true);
+    st.stageFloatCells(uuid_a, 10, 5, 40, 12, true, "hello", true, 5, 0, 1);
+    st.stageFloatTitlePill(uuid_a, 10, 4, 8, true, "float A", &.{});
+    var f1: std.Io.Writer.Allocating = .init(alloc);
+    defer f1.deinit();
+    try st.flush(&f1.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, f1.written(), "alloc;name=hexe.float.aaaaaa;z=25") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f1.written(), "alloc;name=hexe.fcells.aaaaaa;z=27") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f1.written(), "ba=auto") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f1.written(), "cursor_vis=1;cursor_shape=block;cursor_x=5;cursor_y=0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f1.written(), "alloc;name=hexe.ftitle.aaaaaa;z=29") != null);
+
+    // Frame 2: open Float B (now A is inactive, B is active).
+    st.beginFrame();
+    st.stageFloatCard(uuid_a, 10, 5, 40, 12, false);
+    st.stageFloatCells(uuid_a, 10, 5, 40, 12, false, "hello", false, 0, 0, 0);
+    st.stageFloatTitlePill(uuid_a, 10, 4, 8, false, "float A", &.{});
+    st.stageFloatCard(uuid_b, 20, 8, 40, 12, true);
+    st.stageFloatCells(uuid_b, 20, 8, 40, 12, true, "world", true, 5, 0, 3);
+    st.stageFloatTitlePill(uuid_b, 20, 7, 8, true, "float B", &.{});
+    var f2: std.Io.Writer.Allocating = .init(alloc);
+    defer f2.deinit();
+    try st.flush(&f2.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, f2.written(), "alloc;name=hexe.float.bbbbbb") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f2.written(), "alloc;name=hexe.fcells.bbbbbb") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f2.written(), "alloc;name=hexe.ftitle.bbbbbb") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f2.written(), "alloc;name=hexe.float.aaaaaa") == null);
+
+    // Frame 3: close Float A while Float B remains open — A must be freed, B stays active without re-alloc.
+    st.beginFrame();
+    st.stageFloatCard(uuid_b, 20, 8, 40, 12, true);
+    st.stageFloatCells(uuid_b, 20, 8, 40, 12, true, "world", true, 5, 0, 3);
+    st.stageFloatTitlePill(uuid_b, 20, 7, 8, true, "float B", &.{});
+    var f3: std.Io.Writer.Allocating = .init(alloc);
+    defer f3.deinit();
+    try st.flush(&f3.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, f3.written(), "free;layer=hexe.float.aaaaaa") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f3.written(), "free;layer=hexe.fcells.aaaaaa") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f3.written(), "free;layer=hexe.ftitle.aaaaaa") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f3.written(), "free;layer=hexe.float.bbbbbb") == null);
+    try std.testing.expect(std.mem.indexOf(u8, f3.written(), "alloc;name=hexe.float.bbbbbb") == null);
+
+    // Frame 4: close Float B — B must be freed cleanly.
+    st.beginFrame();
+    var f4: std.Io.Writer.Allocating = .init(alloc);
+    defer f4.deinit();
+    try st.flush(&f4.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, f4.written(), "free;layer=hexe.float.bbbbbb") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f4.written(), "free;layer=hexe.fcells.bbbbbb") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f4.written(), "free;layer=hexe.ftitle.bbbbbb") != null);
+}
+
+test "StatusLayerState float cells emit row-delta and cursor-only fast paths" {
+    const alloc = std.testing.allocator;
+    var st = StatusLayerState.init(alloc);
+    defer st.deinit();
+    const caps: core.outer_caps.OuterExtOscCaps = .{ .has_44200 = true };
+    const uuid = "cccccccccccccccccccccccccccccccc".*;
+
+    // Frame 1: initial full paint emits clear + cfg + use.
+    st.beginFrame();
+    const p1 = st.prepareFloatCells(uuid, 10, 5, 40, 12).?;
+    try std.testing.expect(p1.full_repaint);
+    st.commitFloatCells(p1, 10, 5, 40, 12, true, "\x1b[1;1Hhello", true, true, 5, 0, 1);
+    var out1: std.Io.Writer.Allocating = .init(alloc);
+    defer out1.deinit();
+    try st.flush(&out1.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, out1.written(), "44200;clear;layer=hexe.fcells.cccccc") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out1.written(), "44201;use;layer=hexe.fcells.cccccc;own_cursor=1;ba=auto") != null);
+
+    // Frame 2: identical frame emits zero bytes.
+    st.beginFrame();
+    const p2 = st.prepareFloatCells(uuid, 10, 5, 40, 12).?;
+    try std.testing.expect(!p2.full_repaint);
+    st.commitFloatCells(p2, 10, 5, 40, 12, true, "", false, true, 5, 0, 1);
+    var out2: std.Io.Writer.Allocating = .init(alloc);
+    defer out2.deinit();
+    try st.flush(&out2.writer, caps);
+    try std.testing.expectEqual(@as(usize, 0), out2.written().len);
+
+    // Frame 3: cursor-only move emits cfg without clear or use.
+    st.beginFrame();
+    const p3 = st.prepareFloatCells(uuid, 10, 5, 40, 12).?;
+    st.commitFloatCells(p3, 10, 5, 40, 12, true, "", false, true, 6, 0, 1);
+    var out3: std.Io.Writer.Allocating = .init(alloc);
+    defer out3.deinit();
+    try st.flush(&out3.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, out3.written(), "44200;cfg;layer=hexe.fcells.cccccc") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out3.written(), "cursor_x=6;cursor_y=0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out3.written(), "44200;clear") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out3.written(), "44201;use") == null);
+
+    // Frame 4: single-row delta emits use without full layer clear.
+    st.beginFrame();
+    const p4 = st.prepareFloatCells(uuid, 10, 5, 40, 12).?;
+    st.commitFloatCells(p4, 10, 5, 40, 12, true, "\x1b[2;1H\x1b[2Krow2", true, true, 6, 0, 1);
+    var out4: std.Io.Writer.Allocating = .init(alloc);
+    defer out4.deinit();
+    try st.flush(&out4.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, out4.written(), "44200;clear") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out4.written(), "44201;use;layer=hexe.fcells.cccccc;own_cursor=1;ba=auto") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out4.written(), "\x1b[2;1H\x1b[2Krow2") != null);
+
+    // Frame 5: scroll-up delta emits OSC 44202;scroll;dy=-1 before writing only the new row.
+    st.beginFrame();
+    const p5 = st.prepareFloatCells(uuid, 10, 5, 40, 12).?;
+    st.commitFloatCellsEx(p5, 10, 5, 40, 12, true, "\x1b[12;1Hnew_bottom", true, -1, false, true, 6, 11, 1);
+    var out5: std.Io.Writer.Allocating = .init(alloc);
+    defer out5.deinit();
+    try st.flush(&out5.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, out5.written(), "44200;clear") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out5.written(), "44202;scroll;layer=hexe.fcells.cccccc;dy=-1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out5.written(), "\x1b[12;1Hnew_bottom") != null);
+}

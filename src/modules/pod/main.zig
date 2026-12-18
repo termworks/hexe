@@ -568,12 +568,14 @@ const Pod = struct {
             break :blk std.fmt.bufPrint(&api_buf, "{s}/pane@{s}.sock", .{ dir, uuid_str }) catch "";
         };
 
+        var ext_osc_buf: [160]u8 = undefined;
+        const ext_osc_spec = core.outer_caps.OuterExtOscCaps.fromEnv().childExtOscSpec(&ext_osc_buf);
         const extra_env = [_][2][]const u8{
             .{ "HEXE_PANE_UUID", uuid_str },
             .{ "HEXE_POD_NAME", pod_name orelse "" },
             .{ "HEXE_POD_SOCKET", socket_path },
             .{ "HEXE_PANE_API_SOCKET", pane_api },
-            // For programs that cannot send OSC 44102 `ask` and read the reply.
+            .{ "TERM_EXT_OSC", ext_osc_spec },
             .{ "HEXE_STRETCH", "44102" },
             .{ "HEXE_EVENTS", "44401" },
         };

@@ -326,6 +326,17 @@ pub fn drawScrollIndicator(renderer: *Renderer, pane_x: u16, pane_y: u16, pane_w
     }
 }
 
+/// Clear a floating pane's area to transparent spaces when GPU layers draw its frame & shadow.
+pub fn drawFloatingGlassInterior(renderer: *Renderer, x: u16, y: u16, w: u16, h: u16) void {
+    var yy: u16 = 0;
+    while (yy < h) : (yy += 1) {
+        var xx: u16 = 0;
+        while (xx < w) : (xx += 1) {
+            putChar(renderer, x + xx, y + yy, ' ', null, .none, false);
+        }
+    }
+}
+
 /// Draw border around a floating pane
 pub fn drawFloatingBorder(
     renderer: *Renderer,

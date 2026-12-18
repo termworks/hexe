@@ -153,6 +153,7 @@ fn isPerProcessEnvKey(key: []const u8) bool {
         "HEXE_FLOAT",
         "HEXE_FLOAT_NAME",
         "HEXE_STRETCH",
+        "HEXE_EVENTS",
         "PWD",
         "OLDPWD",
         "BOX",

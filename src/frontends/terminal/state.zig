@@ -17,6 +17,8 @@ const lua_api = @import("lua_api.zig");
 const drawings_mod = @import("drawings.zig");
 const overlay_engine_mod = @import("overlay_engine.zig");
 const host_colors_mod = @import("host_colors.zig");
+const status_layers_mod = @import("status_layers.zig");
+const pane_output = @import("pane_output.zig");
 
 const state_types = @import("state_types.zig");
 pub const PendingAction = state_types.PendingAction;
@@ -329,6 +331,7 @@ pub const State = struct {
     family_shown: std.AutoHashMap([32]u8, u8),
     running: bool,
     needs_render: bool,
+    last_input_ms: i64 = 0,
     /// Whether SES has been told this config's pane-name dictionary on the
     /// current connection. Reset on disconnect so a reconnect re-sends it.
     name_pool_sent: bool = false,
@@ -379,6 +382,9 @@ pub const State = struct {
     layout_width: u16,
     layout_height: u16,
     margin_osc_sent: bool = false,
+    last_z0_sig: u64 = 0,
+    last_z0_cursor_sig: u64 = 0,
+    last_z0_valid: bool = false,
     renderer: Renderer,
     notifications: NotificationManager,
     overlays: OverlayManager,
@@ -464,6 +470,12 @@ pub const State = struct {
     regions: core.regions.Registry,
     /// Headless terminals backing surface-mode regions, one per region.
     region_surfaces: @import("region_render.zig").SurfaceCache,
+    /// Outer host terminal extended OSC capabilities (`TERM_EXT_OSC` / OSC 44000).
+    outer_ext_caps: core.outer_caps.OuterExtOscCaps = .{},
+    /// Differential OSC 44200 frosted layer state for hexe's status bar.
+    status_layers: status_layers_mod.StatusLayerState,
+    /// Proxied OSC 44200/44300 layers emitted by apps inside child panes.
+    pane_layer_proxy: core.pane_layers.PaneLayerProxy = .{},
     /// The control socket, once a session name exists to name it after.
     api_server: ?@import("api_server.zig").ApiServer = null,
     /// Whether the configured plugins have been started for this session.
@@ -601,7 +613,10 @@ pub const State = struct {
 
         const layout_floats = resolveLayoutFloats(allocator, &cfg, &ses_cfg);
 
-        const status_h: u16 = if (cfg.tabs.status.enabled) 1 else 0;
+        const outer_caps = core.outer_caps.OuterExtOscCaps.fromEnv();
+        pane_output.setOuterExtCaps(outer_caps);
+        const floating_bar = cfg.tabs.status.enabled and cfg.tabs.status.floating and cfg.tabs.status.layer != .off and outer_caps.has_44200;
+        const status_h: u16 = if (cfg.tabs.status.enabled and !floating_bar) 1 else 0;
         const eff_margin = computeEffectiveMargin(cfg.margin, width, height, status_h);
         const layout_w = width -| eff_margin.left -| eff_margin.right;
         const layout_h = height -| eff_margin.top -| eff_margin.bottom -| status_h;
@@ -699,6 +714,8 @@ pub const State = struct {
             .async_cmds = core.async_cmd.AsyncCmdCache.init(allocator),
             .regions = core.regions.Registry.init(allocator),
             .region_surfaces = @import("region_render.zig").SurfaceCache.init(allocator),
+            .outer_ext_caps = outer_caps,
+            .status_layers = status_layers_mod.StatusLayerState.init(allocator),
             .mux_vt_write_overflow_notified = false,
 
             .held_escape_deadline_ms = 0,
@@ -930,7 +947,8 @@ pub const State = struct {
     }
 
     pub fn recomputeLayoutBounds(self: *State) void {
-        const status_h: u16 = if (self.config.tabs.status.enabled) 1 else 0;
+        const floating_bar = self.config.tabs.status.enabled and self.config.tabs.status.floating and self.config.tabs.status.layer != .off and self.outer_ext_caps.has_44200;
+        const status_h: u16 = if (self.config.tabs.status.enabled and !floating_bar) 1 else 0;
         const eff = computeEffectiveMargin(self.config.margin, self.term_width, self.term_height, status_h);
         self.status_height = status_h;
         self.margin_top = eff.top;
@@ -1580,6 +1598,8 @@ pub const State = struct {
     }
 
     pub fn deinit(self: *State) void {
+        self.status_layers.deinit();
+        self.pane_layer_proxy.deinit(self.allocator);
         for (self.stream_plugins.items) |*p| {
             if (p.cast) |*c| c.deinit();
             p.in_buf.deinit(self.allocator);

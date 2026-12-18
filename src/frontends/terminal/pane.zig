@@ -84,6 +84,8 @@ pub const Pane = struct {
     allocator: std.mem.Allocator = undefined,
     id: u16 = 0,
     vt: core.VT = .{},
+    vt_gen: u64 = 1,
+    pane_layers: core.pane_layers.PaneLayerStore = .{},
     selection_gesture: ghostty.SelectionGesture = .init,
     backend: Backend = undefined,
     /// True while an adopted/reattached pod's backlog replay is in flight
@@ -279,6 +281,7 @@ pub const Pane = struct {
         self.vt.terminal.flags.focused = self.focused;
         self.vt.applyCellPixels();
         self.vt.invalidateRenderState();
+        self.vt_gen +%= 1;
         return true;
     }
 
@@ -312,6 +315,7 @@ pub const Pane = struct {
 
         if (send_initial_resize) {
             self.sendResizeToPod(width, height);
+            self.vt_gen +%= 1;
         }
     }
 
@@ -399,6 +403,7 @@ pub const Pane = struct {
         self.csi_query_len = 0;
 
         self.sendResizeToPod(self.width, self.height);
+        self.vt_gen +%= 1;
     }
 
     /// Feed output data received from the SES VT channel.
@@ -409,6 +414,7 @@ pub const Pane = struct {
         self.focus_reported = null;
         self.focus_sync_needed = false;
         pane_output.feedOutput(self, data);
+        if (data.len > 0) self.vt_gen +%= 1;
     }
 
     /// Write input to backend.
@@ -431,6 +437,7 @@ pub const Pane = struct {
                 if (!self.backlog_replaying) self.write(replies) catch {};
             }
             self.sendResizeToPod(width, height);
+            self.vt_gen +%= 1;
         }
     }
 
@@ -498,24 +505,28 @@ pub const Pane = struct {
     pub fn scrollUp(self: *Pane, lines: u32) void {
         self.vt.terminal.scrollViewport(.{ .delta = -@as(isize, @intCast(lines)) });
         self.vt.invalidateRenderState();
+        self.vt_gen +%= 1;
     }
 
     /// Scroll down by given number of lines
     pub fn scrollDown(self: *Pane, lines: u32) void {
         self.vt.terminal.scrollViewport(.{ .delta = @as(isize, @intCast(lines)) });
         self.vt.invalidateRenderState();
+        self.vt_gen +%= 1;
     }
 
     /// Scroll to top of history
     pub fn scrollToTop(self: *Pane) void {
         self.vt.terminal.scrollViewport(.top);
         self.vt.invalidateRenderState();
+        self.vt_gen +%= 1;
     }
 
     /// Scroll to bottom (current output)
     pub fn scrollToBottom(self: *Pane) void {
         self.vt.terminal.scrollViewport(.bottom);
         self.vt.invalidateRenderState();
+        self.vt_gen +%= 1;
     }
 
     /// Check if we're scrolled (not at bottom)

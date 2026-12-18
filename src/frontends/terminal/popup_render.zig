@@ -6,7 +6,35 @@ const vaxis = @import("vaxis");
 const Renderer = @import("render_core.zig").Renderer;
 const Color = core.style.Color;
 const statusbar = @import("statusbar.zig");
+const status_layers_mod = @import("status_layers.zig");
 const text_width = @import("text_width.zig");
+
+const GLASS_FG: Color = .none;
+const GLASS_MUTED_FG: Color = .{ .palette = 8 };
+const GLASS_ACCENT_FG: Color = .{ .palette = 1 };
+const GLASS_HI_FG: Color = .{ .palette = 0 };
+const GLASS_HI_BG: Color = .none;
+
+var g_glass_mode: bool = false;
+var g_glass_pills: [core.regions.MAX_PILLS]core.regions.PillChrome = undefined;
+var g_glass_pill_count: usize = 0;
+
+fn pushGlassPill(x: u16, y: u16, w: u16, h: u16, fill: []const u8, alpha: u8, r: u8, stroke: []const u8, stroke_a: u8) void {
+    if (!g_glass_mode or g_glass_pill_count >= core.regions.MAX_PILLS or w == 0 or h == 0) return;
+    g_glass_pills[g_glass_pill_count] = .{
+        .x = x,
+        .y = y,
+        .width = w,
+        .height = h,
+        .fill = core.regions.FixedStr.fromSlice(fill),
+        .a = alpha,
+        .r = r,
+        .stroke = core.regions.FixedStr.fromSlice(stroke),
+        .stroke_a = stroke_a,
+        .sw = if (stroke.len > 0) 1 else 0,
+    };
+    g_glass_pill_count += 1;
+}
 
 const DEFAULT_CONFIRM_HINT = "←/→/Tab toggle · Enter confirm · y/n · Esc cancel";
 const DEFAULT_PICKER_HINT = "↑↓/jk move · / filter · Enter select · Esc cancel";
@@ -73,8 +101,15 @@ fn canDimText(fg: Color, bg: Color) bool {
 
 fn drawHorizontalRule(renderer: *Renderer, box_x: u16, y: u16, box_width: u16, fg: Color, bg: Color) void {
     if (box_width < 2) return;
-    // Match the outer border frame style exactly (no `dim`) so the rule and
-    // its left/right junctions stay seamless with the box border.
+    if (g_glass_mode) {
+        putChar(renderer, box_x, y, ' ', fg, bg, false, false);
+        var x = box_x + 1;
+        while (x + 1 < box_x + box_width) : (x += 1) {
+            putChar(renderer, x, y, '─', fg, bg, false, true);
+        }
+        putChar(renderer, box_x + box_width - 1, y, ' ', fg, bg, false, false);
+        return;
+    }
     putChar(renderer, box_x, y, '├', fg, bg, false, false);
     var x = box_x + 1;
     while (x + 1 < box_x + box_width) : (x += 1) {
@@ -105,23 +140,27 @@ fn drawPopupFrame(
 
     const base_style: vaxis.Style = .{ .fg = vaxis_style.colorToVaxis(fg), .bg = vaxis_style.colorToVaxis(bg) };
     root.fill(.{ .char = .{ .grapheme = " ", .width = 1 }, .style = base_style });
-    _ = root.child(.{
-        .width = w,
-        .height = h,
-        .border = .{
-            .where = .all,
-            .glyphs = .single_rounded,
-            .style = base_style,
-        },
-    });
+    if (!g_glass_mode) {
+        _ = root.child(.{
+            .width = w,
+            .height = h,
+            .border = .{
+                .where = .all,
+                .glyphs = .single_rounded,
+                .style = base_style,
+            },
+        });
+    }
 
     const badge_w: u16 = if (right_badge) |b| (if (b.len > 0) textWidth(b) + 2 else 0) else 0;
+    const badge_fg: Color = if (g_glass_mode) GLASS_MUTED_FG else fg;
+    const title_fg: Color = if (g_glass_mode) GLASS_ACCENT_FG else fg;
     if (right_badge) |b| {
         if (b.len > 0 and w > badge_w + 2) {
             const bx = x + w - 2 - badge_w;
-            var cx = drawText(renderer, bx, y, x + w - 1, " ", fg, bg, false, false);
-            cx = drawText(renderer, cx, y, x + w - 1, b, fg, bg, false, false);
-            _ = drawText(renderer, cx, y, x + w - 1, " ", fg, bg, false, false);
+            var cx = drawText(renderer, bx, y, x + w - 1, " ", badge_fg, bg, false, false);
+            cx = drawText(renderer, cx, y, x + w - 1, b, badge_fg, bg, false, false);
+            _ = drawText(renderer, cx, y, x + w - 1, " ", badge_fg, bg, false, false);
         }
     }
 
@@ -131,9 +170,9 @@ fn drawPopupFrame(
             const max_title = w - reserve;
             const clipped = text_width.clipTextToWidth(t, max_title);
             const title_limit = x + w - 1;
-            var tx = drawText(renderer, x + 2, y, title_limit, " ", fg, bg, false, false);
-            tx = drawText(renderer, tx, y, title_limit, clipped, fg, bg, true, false);
-            _ = drawText(renderer, tx, y, title_limit, " ", fg, bg, false, false);
+            var tx = drawText(renderer, x + 2, y, title_limit, " ", title_fg, bg, false, false);
+            tx = drawText(renderer, tx, y, title_limit, clipped, title_fg, bg, true, false);
+            _ = drawText(renderer, tx, y, title_limit, " ", title_fg, bg, false, false);
         }
     }
 }
@@ -144,16 +183,109 @@ fn textWidth(text: []const u8) u16 {
 
 /// Draw a blocking popup (confirm or picker) centered in bounds
 pub fn drawInBounds(renderer: *Renderer, popup: pop.Popup, cfg: anytype, bounds_x: u16, bounds_y: u16, bounds_w: u16, bounds_h: u16) void {
-    switch (popup) {
+    _ = drawInBoundsRect(renderer, popup, cfg, bounds_x, bounds_y, bounds_w, bounds_h);
+}
+
+fn drawInBoundsRect(renderer: *Renderer, popup: pop.Popup, cfg: anytype, bounds_x: u16, bounds_y: u16, bounds_w: u16, bounds_h: u16) ?core.pane_layers.Rect {
+    return switch (popup) {
         .confirm => |confirm| drawConfirmInBounds(renderer, confirm, cfg.confirm, bounds_x, bounds_y, bounds_w, bounds_h),
         .picker => |picker| drawPickerInBounds(renderer, picker, cfg.choose, bounds_x, bounds_y, bounds_w, bounds_h),
         .input => |inp| drawInputInBounds(renderer, inp, cfg.confirm, bounds_x, bounds_y, bounds_w, bounds_h),
-    }
+    };
 }
 
 /// Draw a blocking popup centered on full screen
 pub fn draw(renderer: *Renderer, popup: pop.Popup, cfg: anytype, term_width: u16, term_height: u16) void {
     drawInBounds(renderer, popup, cfg, 0, 0, term_width, term_height);
+}
+
+/// Draw a popup onto a frosted rounded glass overlay layer (`z = 50`) while restoring
+/// Layer 0 cells underneath so live panes blur cleanly through the modal.
+pub fn drawInBoundsGlass(
+    renderer: *Renderer,
+    popup: pop.Popup,
+    cfg: anytype,
+    bounds_x: u16,
+    bounds_y: u16,
+    bounds_w: u16,
+    bounds_h: u16,
+    layers: *status_layers_mod.StatusLayerState,
+    layer_name: []const u8,
+) void {
+    const arena = renderer.frame_arena.allocator();
+    const screen_buf = renderer.vx.screen.buf;
+    const saved = arena.dupe(vaxis.Cell, screen_buf) catch {
+        drawInBounds(renderer, popup, cfg, bounds_x, bounds_y, bounds_w, bounds_h);
+        return;
+    };
+
+    g_glass_mode = true;
+    g_glass_pill_count = 0;
+    const rect_opt = drawInBoundsRect(renderer, popup, cfg, bounds_x, bounds_y, bounds_w, bounds_h);
+    g_glass_mode = false;
+
+    if (rect_opt) |rect| {
+        var ansi: std.ArrayList(u8) = .empty;
+        serializeVaxisRect(arena, &ansi, &renderer.vx.screen, rect);
+        @memcpy(renderer.vx.screen.buf, saved);
+        layers.stageOverlayCard(
+            layer_name,
+            50,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            "p1",
+            55,
+            "bg+10",
+            "bg+4",
+            90,
+            22,
+            12,
+            10,
+            6,
+            ansi.items,
+            g_glass_pills[0..g_glass_pill_count],
+        );
+    } else {
+        @memcpy(renderer.vx.screen.buf, saved);
+    }
+}
+
+fn serializeVaxisRect(alloc: std.mem.Allocator, out: *std.ArrayList(u8), screen: *const vaxis.Screen, rect: core.pane_layers.Rect) void {
+    var r: u16 = 0;
+    while (r < rect.h) : (r += 1) {
+        var pos_buf: [24]u8 = undefined;
+        const pos = std.fmt.bufPrint(&pos_buf, "\x1b[{d};1H", .{r + 1}) catch continue;
+        out.appendSlice(alloc, pos) catch return;
+        var c: u16 = 0;
+        while (c < rect.w) : (c += 1) {
+            const sx = rect.x + c;
+            const sy = rect.y + r;
+            if (sx >= screen.width or sy >= screen.height) break;
+            const cell = screen.readCell(sx, sy) orelse continue;
+            out.appendSlice(alloc, "\x1b[0") catch return;
+            appendVaxisColor(alloc, out, 38, cell.style.fg);
+            appendVaxisColor(alloc, out, 48, cell.style.bg);
+            if (cell.style.bold) out.appendSlice(alloc, ";1") catch return;
+            if (cell.style.dim) out.appendSlice(alloc, ";2") catch return;
+            out.appendSlice(alloc, "m") catch return;
+            const g = if (cell.char.grapheme.len > 0) cell.char.grapheme else " ";
+            out.appendSlice(alloc, g) catch return;
+            if (cell.char.width > 1) c += cell.char.width - 1;
+        }
+    }
+    out.appendSlice(alloc, "\x1b[0m") catch {};
+}
+
+fn appendVaxisColor(alloc: std.mem.Allocator, out: *std.ArrayList(u8), prefix: u8, col: vaxis.Color) void {
+    var buf: [32]u8 = undefined;
+    const s: []const u8 = switch (col) {
+        .default => return,
+        .index => |idx| std.fmt.bufPrint(&buf, ";{d};5;{d}", .{ prefix, idx }) catch return,
+        .rgb => |rgb| std.fmt.bufPrint(&buf, ";{d};2;{d};{d};{d}", .{ prefix, rgb[0], rgb[1], rgb[2] }) catch return,
+    };
+    out.appendSlice(alloc, s) catch {};
 }
 
 fn confirmBoxDimensions(confirm: *pop.Confirm, cfg: pop.ConfirmStyle) struct { width: u16, height: u16 } {
@@ -170,8 +302,8 @@ fn confirmBoxDimensions(confirm: *pop.Confirm, cfg: pop.ConfirmStyle) struct { w
     return .{ .width = box_width, .height = box_height };
 }
 
-pub fn drawConfirmInBounds(renderer: *Renderer, confirm: *pop.Confirm, cfg: pop.ConfirmStyle, bounds_x: u16, bounds_y: u16, bounds_w: u16, bounds_h: u16) void {
-    if (bounds_w < 10 or bounds_h < 5) return;
+pub fn drawConfirmInBounds(renderer: *Renderer, confirm: *pop.Confirm, cfg: pop.ConfirmStyle, bounds_x: u16, bounds_y: u16, bounds_w: u16, bounds_h: u16) ?core.pane_layers.Rect {
+    if (bounds_w < 10 or bounds_h < 5) return null;
 
     const dims = confirmBoxDimensions(confirm, cfg);
     const max_w = if (bounds_w > 4) bounds_w - 2 else bounds_w;
@@ -183,8 +315,10 @@ pub fn drawConfirmInBounds(renderer: *Renderer, confirm: *pop.Confirm, cfg: pop.
     const box_x = bounds_x + (bounds_w -| box_width) / 2;
     const box_y = bounds_y + (bounds_h -| box_height) / 2;
 
-    const fg: Color = .{ .palette = cfg.fg };
-    const bg: Color = .{ .palette = cfg.bg };
+    const fg: Color = if (g_glass_mode) GLASS_FG else .{ .palette = cfg.fg };
+    const bg: Color = if (g_glass_mode) .none else .{ .palette = cfg.bg };
+    const sel_fg: Color = if (g_glass_mode) GLASS_HI_FG else bg;
+    const sel_bg: Color = if (g_glass_mode) GLASS_HI_BG else fg;
     const secondary_dim = canDimText(fg, bg);
     const padding_x: u16 = @min(cfg.padding_x, (box_width -| 4) / 2);
     const padding_y: u16 = if (box_height >= dims.height) cfg.padding_y else 0;
@@ -228,21 +362,47 @@ pub fn drawConfirmInBounds(renderer: *Renderer, confirm: *pop.Confirm, cfg: pop.
     const buttons_start_x = inner_x + (inner_width -| total_buttons_width) / 2;
 
     const yes_selected = confirm.selected == .yes;
-    const yes_fg: Color = if (yes_selected) bg else fg;
-    const yes_bg: Color = if (yes_selected) fg else bg;
+    const yes_fg: Color = if (yes_selected) sel_fg else fg;
+    const yes_bg: Color = if (yes_selected) sel_bg else bg;
     var bx = buttons_start_x;
-    bx = drawText(renderer, bx, buttons_y, inner_right, "[ ", yes_fg, yes_bg, yes_selected, false);
+    if (g_glass_mode) {
+        pushGlassPill(
+            bx -| box_x,
+            buttons_y -| box_y,
+            yes_text_len,
+            1,
+            if (yes_selected) "p1" else "bg+16",
+            if (yes_selected) 92 else 80,
+            6,
+            if (yes_selected) "" else "fg",
+            if (yes_selected) 0 else 22,
+        );
+    }
+    bx = drawText(renderer, bx, buttons_y, inner_right, if (g_glass_mode) "  " else "[ ", yes_fg, yes_bg, yes_selected, false);
     bx = drawText(renderer, bx, buttons_y, inner_right, yes_label, yes_fg, yes_bg, yes_selected, false);
-    bx = drawText(renderer, bx, buttons_y, inner_right, " ]", yes_fg, yes_bg, yes_selected, false);
+    bx = drawText(renderer, bx, buttons_y, inner_right, if (g_glass_mode) "  " else " ]", yes_fg, yes_bg, yes_selected, false);
 
     bx += 4;
 
     const no_selected = confirm.selected == .no;
-    const no_fg: Color = if (no_selected) bg else fg;
-    const no_bg: Color = if (no_selected) fg else bg;
-    bx = drawText(renderer, bx, buttons_y, inner_right, "[ ", no_fg, no_bg, no_selected, false);
+    const no_fg: Color = if (no_selected) sel_fg else fg;
+    const no_bg: Color = if (no_selected) sel_bg else bg;
+    if (g_glass_mode) {
+        pushGlassPill(
+            bx -| box_x,
+            buttons_y -| box_y,
+            no_text_len,
+            1,
+            if (no_selected) "p1" else "bg+16",
+            if (no_selected) 92 else 80,
+            6,
+            if (no_selected) "" else "fg",
+            if (no_selected) 0 else 22,
+        );
+    }
+    bx = drawText(renderer, bx, buttons_y, inner_right, if (g_glass_mode) "  " else "[ ", no_fg, no_bg, no_selected, false);
     bx = drawText(renderer, bx, buttons_y, inner_right, no_label, no_fg, no_bg, no_selected, false);
-    _ = drawText(renderer, bx, buttons_y, inner_right, " ]", no_fg, no_bg, no_selected, false);
+    _ = drawText(renderer, bx, buttons_y, inner_right, if (g_glass_mode) "  " else " ]", no_fg, no_bg, no_selected, false);
 
     // Hint footer (if room)
     if (box_height >= 6 and buttons_y + 2 < box_y + box_height - 1) {
@@ -255,10 +415,11 @@ pub fn drawConfirmInBounds(renderer: *Renderer, confirm: *pop.Confirm, cfg: pop.
         const hint_x = inner_x + (inner_width -| hint_len) / 2;
         _ = drawText(renderer, hint_x, hint_y, inner_right, hint_clipped, fg, bg, false, secondary_dim);
     }
+    return .{ .x = box_x, .y = box_y, .w = box_width, .h = box_height };
 }
 
-pub fn drawPickerInBounds(renderer: *Renderer, picker: *pop.Picker, cfg: pop.ChooseStyle, bounds_x: u16, bounds_y: u16, bounds_w: u16, bounds_h: u16) void {
-    if (bounds_w < 14 or bounds_h < 6) return;
+pub fn drawPickerInBounds(renderer: *Renderer, picker: *pop.Picker, cfg: pop.ChooseStyle, bounds_x: u16, bounds_y: u16, bounds_w: u16, bounds_h: u16) ?core.pane_layers.Rect {
+    if (bounds_w < 14 or bounds_h < 6) return null;
 
     const has_filter_bar = picker.filter_active or picker.filter_len > 0;
     const has_details = picker.details != null;
@@ -313,11 +474,11 @@ pub fn drawPickerInBounds(renderer: *Renderer, picker: *pop.Picker, cfg: pop.Cho
     const box_x = bounds_x + (bounds_w -| box_width) / 2;
     const box_y = bounds_y + (bounds_h -| box_height) / 2;
 
-    const fg: Color = .{ .palette = cfg.fg };
-    const bg: Color = .{ .palette = cfg.bg };
+    const fg: Color = if (g_glass_mode) GLASS_FG else .{ .palette = cfg.fg };
+    const bg: Color = if (g_glass_mode) .none else .{ .palette = cfg.bg };
     const secondary_dim = canDimText(fg, bg);
-    const highlight_fg: Color = .{ .palette = cfg.highlight_fg };
-    const highlight_bg: Color = .{ .palette = cfg.highlight_bg };
+    const highlight_fg: Color = if (g_glass_mode) GLASS_HI_FG else .{ .palette = cfg.highlight_fg };
+    const highlight_bg: Color = if (g_glass_mode) GLASS_HI_BG else .{ .palette = cfg.highlight_bg };
 
     // Count badge in top-right border: e.g. "2/5" or "1/3 of 8"
     var count_buf: [32]u8 = undefined;
@@ -377,6 +538,9 @@ pub fn drawPickerInBounds(renderer: *Renderer, picker: *pop.Picker, cfg: pop.Cho
             while (fx < box_x + box_width - 1) : (fx += 1) {
                 putChar(renderer, fx, cur_y, ' ', item_fg, item_bg, false, false);
             }
+            if (g_glass_mode and is_selected and box_width > 2) {
+                pushGlassPill(1, cur_y -| box_y, box_width - 2, 1, "p1", 92, 6, "", 0);
+            }
 
             // Selection chevron
             putChar(renderer, inner_x, cur_y, if (is_selected) '▸' else ' ', item_fg, item_bg, is_selected, false);
@@ -434,10 +598,11 @@ pub fn drawPickerInBounds(renderer: *Renderer, picker: *pop.Picker, cfg: pop.Cho
             _ = drawText(renderer, inner_x, hint_y, inner_right, hint, fg, bg, false, secondary_dim);
         }
     }
+    return .{ .x = box_x, .y = box_y, .w = box_width, .h = box_height };
 }
 
-pub fn drawInputInBounds(renderer: *Renderer, inp: *pop.Input, cfg: pop.ConfirmStyle, bounds_x: u16, bounds_y: u16, bounds_w: u16, bounds_h: u16) void {
-    if (bounds_w < 14 or bounds_h < 6) return;
+pub fn drawInputInBounds(renderer: *Renderer, inp: *pop.Input, cfg: pop.ConfirmStyle, bounds_x: u16, bounds_y: u16, bounds_w: u16, bounds_h: u16) ?core.pane_layers.Rect {
+    if (bounds_w < 14 or bounds_h < 6) return null;
 
     const hint = inp.hint orelse DEFAULT_INPUT_HINT;
     const msg_w = textWidth(inp.message);
@@ -455,8 +620,8 @@ pub fn drawInputInBounds(renderer: *Renderer, inp: *pop.Input, cfg: pop.ConfirmS
     const box_x = bounds_x + (bounds_w -| box_width) / 2;
     const box_y = bounds_y + (bounds_h -| box_height) / 2;
 
-    const fg: Color = .{ .palette = cfg.fg };
-    const bg: Color = .{ .palette = cfg.bg };
+    const fg: Color = if (g_glass_mode) GLASS_FG else .{ .palette = cfg.fg };
+    const bg: Color = if (g_glass_mode) .none else .{ .palette = cfg.bg };
     const secondary_dim = canDimText(fg, bg);
     const padding_x: u16 = @min(cfg.padding_x, (box_width -| 4) / 2);
     const padding_y: u16 = if (box_height >= want_h) cfg.padding_y else 0;
@@ -480,9 +645,12 @@ pub fn drawInputInBounds(renderer: *Renderer, inp: *pop.Input, cfg: pop.ConfirmS
 
     if (cur_y + 3 < box_y + box_height) cur_y += 1;
     const input_y = @min(cur_y, box_y + box_height -| 2);
-    const field_fg: Color = bg;
-    const field_bg: Color = fg;
+    const field_fg: Color = if (g_glass_mode) GLASS_FG else bg;
+    const field_bg: Color = if (g_glass_mode) .none else fg;
 
+    if (g_glass_mode and field_right > field_x) {
+        pushGlassPill(field_x -| box_x, input_y -| box_y, field_right - field_x, 1, "bg+16", 85, 6, "p1", 55);
+    }
     var fx = field_x;
     while (fx < field_right) : (fx += 1) {
         putChar(renderer, fx, input_y, ' ', field_fg, field_bg, false, false);
@@ -518,4 +686,5 @@ pub fn drawInputInBounds(renderer: *Renderer, inp: *pop.Input, cfg: pop.ConfirmS
             _ = drawText(renderer, hint_x, hint_y, inner_right, hint, fg, bg, false, secondary_dim);
         }
     }
+    return .{ .x = box_x, .y = box_y, .w = box_width, .h = box_height };
 }

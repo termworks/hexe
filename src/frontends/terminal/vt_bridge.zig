@@ -197,6 +197,645 @@ pub fn drawRenderState(
     drawKittyPlacements(win, state, vt, vx.caps.kitty_graphics, occluders);
 }
 
+pub const LayerSelection = struct {
+    ax: u16,
+    ay: u16,
+    bx: u16,
+    by: u16,
+    rectangle: bool = false,
+    bg_index: u8 = 0,
+};
+
+fn cellInSelection(col: usize, row: u16, sel: LayerSelection) bool {
+    const x: u16 = @intCast(@min(col, std.math.maxInt(u16)));
+    var sx = sel.ax;
+    var sy = sel.ay;
+    var ex = sel.bx;
+    var ey = sel.by;
+    if (sy > ey or (sy == ey and sx > ex)) {
+        std.mem.swap(u16, &sx, &ex);
+        std.mem.swap(u16, &sy, &ey);
+    }
+    if (row < sy or row > ey) return false;
+    if (sel.rectangle) {
+        const min_x = @min(sel.ax, sel.bx);
+        const max_x = @max(sel.ax, sel.bx);
+        return x >= min_x and x <= max_x;
+    }
+    if (sy == ey) return x >= sx and x <= ex;
+    if (row == sy) return x >= sx;
+    if (row == ey) return x <= ex;
+    return true;
+}
+
+fn appendVaxisColorSgr(out: *std.ArrayList(u8), alloc: std.mem.Allocator, prefix: u8, c: vaxis.Color) void {
+    var buf: [32]u8 = undefined;
+    const s: []const u8 = switch (c) {
+        .default => return,
+        .index => |idx| std.fmt.bufPrint(&buf, ";{d};5;{d}", .{ prefix, idx }) catch return,
+        .rgb => |rgb| std.fmt.bufPrint(&buf, ";{d};2;{d};{d};{d}", .{ prefix, rgb[0], rgb[1], rgb[2] }) catch return,
+    };
+    out.appendSlice(alloc, s) catch {};
+}
+
+fn appendVaxisStyleSgr(out: *std.ArrayList(u8), alloc: std.mem.Allocator, style: vaxis.Style) void {
+    out.appendSlice(alloc, "\x1b[0") catch return;
+    appendVaxisColorSgr(out, alloc, 38, style.fg);
+    appendVaxisColorSgr(out, alloc, 48, style.bg);
+    if (style.bold) out.appendSlice(alloc, ";1") catch return;
+    if (style.dim) out.appendSlice(alloc, ";2") catch return;
+    if (style.italic) out.appendSlice(alloc, ";3") catch return;
+    switch (style.ul_style) {
+        .off => {},
+        .single => out.appendSlice(alloc, ";4") catch return,
+        .double => out.appendSlice(alloc, ";4:2") catch return,
+        .curly => out.appendSlice(alloc, ";4:3") catch return,
+        .dotted => out.appendSlice(alloc, ";4:4") catch return,
+        .dashed => out.appendSlice(alloc, ";4:5") catch return,
+    }
+    if (style.blink) out.appendSlice(alloc, ";5") catch return;
+    if (style.reverse) out.appendSlice(alloc, ";7") catch return;
+    if (style.strikethrough) out.appendSlice(alloc, ";9") catch return;
+    switch (style.ul) {
+        .default => {},
+        .index => |idx| {
+            var buf: [24]u8 = undefined;
+            const s = std.fmt.bufPrint(&buf, ";58;5;{d}", .{idx}) catch return;
+            out.appendSlice(alloc, s) catch {};
+        },
+        .rgb => |rgb| {
+            var buf: [32]u8 = undefined;
+            const s = std.fmt.bufPrint(&buf, ";58;2;{d};{d};{d}", .{ rgb[0], rgb[1], rgb[2] }) catch return;
+            out.appendSlice(alloc, s) catch {};
+        },
+    }
+    out.appendSlice(alloc, "m") catch return;
+}
+
+/// Encode a pane's Ghostty RenderState into sparse local ANSI for an OSC 44200 overlay layer.
+pub fn encodeRenderStateToLayerAnsi(
+    out: *std.ArrayList(u8),
+    alloc: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    state: *const RenderState,
+    width: u16,
+    height: u16,
+    vt: *core.VT,
+    host_colors: ?*HostColors,
+    selection: ?LayerSelection,
+) void {
+    const MAX_REASONABLE_ROWS: usize = 10_000;
+    const MAX_REASONABLE_COLS: usize = 1_000;
+
+    const safe_rows = @min(@as(usize, state.rows), MAX_REASONABLE_ROWS);
+    const safe_cols = @min(@as(usize, state.cols), MAX_REASONABLE_COLS);
+    const rows = @min(@as(usize, height), safe_rows);
+    const cols = @min(@as(usize, width), safe_cols);
+
+    const row_slice = state.row_data.slice();
+    const available_rows = @min(rows, row_slice.len);
+    if (available_rows == 0 or cols == 0) return;
+
+    const row_cells = row_slice.items(.cells);
+    const ns_table = &vt.ns_table;
+    const may_stretch = vt.stretch.count > 0;
+    const reverse_screen = vt.terminal.modes.get(.reverse_colors);
+
+    var cur_x: usize = std.math.maxInt(usize);
+    var cur_y: usize = std.math.maxInt(usize);
+    var has_style = false;
+    var last_style: vaxis.Style = .{};
+
+    for (0..available_rows) |yi| {
+        const y: u16 = @intCast(yi);
+        const cells_slice = row_cells[yi].slice();
+        const raw_cells = cells_slice.items(.raw);
+        const graphemes = cells_slice.items(.grapheme);
+        const styles = cells_slice.items(.style);
+        const row_cols = @min(cols, raw_cells.len);
+
+        const stretch_info = if (may_stretch) stretchInfo(raw_cells, row_cols) else null;
+
+        var src: usize = 0;
+        var dst: usize = 0;
+        var nth_fill: usize = 0;
+        const src_limit = if (stretch_info) |si| si.end else row_cols;
+
+        while (src < src_limit and dst < row_cols) {
+            if (stretch_info) |si| {
+                if (core.stretch.fillId(raw_cells[src].codepoint())) |fid| {
+                    const fw = core.stretch.fillWidth(si.free, si.fills, nth_fill);
+                    nth_fill += 1;
+                    if (vt.stretch.pattern(fid)) |pattern| {
+                        const raw = raw_cells[src];
+                        const cell_ns: u8 = if (raw.style_id != 0) styles[src].flags.ns else 0;
+                        const cell_defaults = ns_table.defaultsFor(cell_ns);
+                        var fstyle = if (raw.style_id != 0)
+                            convertStyle(styles[src], raw, false, ns_table, cell_ns, cell_defaults, host_colors)
+                        else
+                            convertDefaultStyle(raw, false, cell_defaults);
+                        if (reverse_screen) fstyle.reverse = !fstyle.reverse;
+                        var fi: usize = 0;
+                        while (fi < fw and dst + fi < row_cols) : (fi += 1) {
+                            const tx = dst + fi;
+                            var st = fstyle;
+                            if (selection) |sel| {
+                                if (cellInSelection(tx, y, sel)) {
+                                    if (sel.bg_index > 0) st.bg = .{ .index = sel.bg_index } else st.reverse = !st.reverse;
+                                }
+                            }
+                            if (cur_y != yi or cur_x != tx) {
+                                var pos_buf: [24]u8 = undefined;
+                                const ps = std.fmt.bufPrint(&pos_buf, "\x1b[{d};{d}H", .{ yi + 1, tx + 1 }) catch break;
+                                out.appendSlice(alloc, ps) catch return;
+                                cur_y = yi;
+                                cur_x = tx;
+                            }
+                            if (!has_style or !st.eql(last_style)) {
+                                appendVaxisStyleSgr(out, alloc, st);
+                                last_style = st;
+                                has_style = true;
+                            }
+                            out.appendSlice(alloc, glyphText(arena, pattern.at(fi))) catch return;
+                            cur_x += 1;
+                        }
+                    }
+                    dst += fw;
+                    src += 1;
+                    continue;
+                }
+            }
+
+            const raw = raw_cells[src];
+            if (raw.wide == .spacer_tail) {
+                src += 1;
+                dst += 1;
+                continue;
+            }
+            const cell_width: usize = if (raw.wide == .wide) 2 else 1;
+            const cell_ns: u8 = if (raw.style_id != 0) styles[src].flags.ns else 0;
+            const cell_defaults = ns_table.defaultsFor(cell_ns);
+            const is_direct_color = (raw.content_tag == .bg_color_rgb or raw.content_tag == .bg_color_palette);
+            const cp = raw.codepoint();
+            const is_sel = if (selection) |sel| cellInSelection(dst, y, sel) else false;
+
+            if (!is_sel and !is_direct_color and raw.style_id == 0 and
+                (cp == 0 or cp == ' ') and cell_defaults.bg == null and !reverse_screen)
+            {
+                src += cell_width;
+                dst += cell_width;
+                continue;
+            }
+
+            var style = if (raw.style_id != 0)
+                convertStyle(styles[src], raw, is_direct_color, ns_table, cell_ns, cell_defaults, host_colors)
+            else
+                convertDefaultStyle(raw, is_direct_color, cell_defaults);
+            if (reverse_screen) style.reverse = !style.reverse;
+            if (is_sel) {
+                if (selection.?.bg_index > 0) {
+                    style.bg = .{ .index = selection.?.bg_index };
+                } else {
+                    style.reverse = !style.reverse;
+                }
+            }
+
+            const grapheme_tail: []const u21 = if (raw.content_tag == .codepoint_grapheme)
+                graphemes[src]
+            else
+                &.{};
+            const text = resolveCellText(arena, raw, grapheme_tail, is_direct_color) catch " ";
+
+            if (!is_sel and text.len == 1 and text[0] == ' ' and
+                style.bg == .default and !style.reverse and
+                style.ul_style == .off and !style.strikethrough)
+            {
+                src += cell_width;
+                dst += cell_width;
+                continue;
+            }
+
+            if (cur_y != yi or cur_x != dst) {
+                var pos_buf: [24]u8 = undefined;
+                const ps = std.fmt.bufPrint(&pos_buf, "\x1b[{d};{d}H", .{ yi + 1, dst + 1 }) catch break;
+                out.appendSlice(alloc, ps) catch return;
+                cur_y = yi;
+                cur_x = dst;
+            }
+            if (!has_style or !style.eql(last_style)) {
+                appendVaxisStyleSgr(out, alloc, style);
+                last_style = style;
+                has_style = true;
+            }
+            out.appendSlice(alloc, text) catch return;
+            cur_x += cell_width;
+            src += cell_width;
+            dst += cell_width;
+        }
+    }
+
+    if (has_style) {
+        out.appendSlice(alloc, "\x1b[0m") catch {};
+    }
+}
+
+/// Encode a single row of a RenderState into local ANSI (relative to row `yi`, 1-based `\x1b[row;colH`).
+fn encodeRowToLayerAnsi(
+    out: *std.ArrayList(u8),
+    alloc: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    yi: usize,
+    raw_cells: []const pagepkg.Cell,
+    graphemes: []const []const u21,
+    styles: []const Style,
+    cols: usize,
+    vt: *core.VT,
+    host_colors: ?*HostColors,
+    selection: ?LayerSelection,
+    may_stretch: bool,
+    reverse_screen: bool,
+) void {
+    const y: u16 = @intCast(yi);
+    const ns_table = &vt.ns_table;
+    const row_cols = @min(cols, raw_cells.len);
+    const stretch_info = if (may_stretch) stretchInfo(raw_cells, row_cols) else null;
+
+    var cur_x: usize = std.math.maxInt(usize);
+    var has_style = false;
+    var last_style: vaxis.Style = .{};
+
+    var src: usize = 0;
+    var dst: usize = 0;
+    var nth_fill: usize = 0;
+    const src_limit = if (stretch_info) |si| si.end else row_cols;
+
+    while (src < src_limit and dst < row_cols) {
+        if (stretch_info) |si| {
+            if (core.stretch.fillId(raw_cells[src].codepoint())) |fid| {
+                const fw = core.stretch.fillWidth(si.free, si.fills, nth_fill);
+                nth_fill += 1;
+                if (vt.stretch.pattern(fid)) |pattern| {
+                    const raw = raw_cells[src];
+                    const cell_ns: u8 = if (raw.style_id != 0) styles[src].flags.ns else 0;
+                    const cell_defaults = ns_table.defaultsFor(cell_ns);
+                    var fstyle = if (raw.style_id != 0)
+                        convertStyle(styles[src], raw, false, ns_table, cell_ns, cell_defaults, host_colors)
+                    else
+                        convertDefaultStyle(raw, false, cell_defaults);
+                    if (reverse_screen) fstyle.reverse = !fstyle.reverse;
+                    var fi: usize = 0;
+                    while (fi < fw and dst + fi < row_cols) : (fi += 1) {
+                        const tx = dst + fi;
+                        var st = fstyle;
+                        if (selection) |sel| {
+                            if (cellInSelection(tx, y, sel)) {
+                                if (sel.bg_index > 0) st.bg = .{ .index = sel.bg_index } else st.reverse = !st.reverse;
+                            }
+                        }
+                        if (cur_x != tx) {
+                            var pos_buf: [24]u8 = undefined;
+                            const ps = std.fmt.bufPrint(&pos_buf, "\x1b[{d};{d}H", .{ yi + 1, tx + 1 }) catch break;
+                            out.appendSlice(alloc, ps) catch return;
+                            cur_x = tx;
+                        }
+                        if (!has_style or !st.eql(last_style)) {
+                            appendVaxisStyleSgr(out, alloc, st);
+                            last_style = st;
+                            has_style = true;
+                        }
+                        out.appendSlice(alloc, glyphText(arena, pattern.at(fi))) catch return;
+                        cur_x += 1;
+                    }
+                }
+                dst += fw;
+                src += 1;
+                continue;
+            }
+        }
+
+        const raw = raw_cells[src];
+        if (raw.wide == .spacer_tail) {
+            src += 1;
+            dst += 1;
+            continue;
+        }
+        const cell_width: usize = if (raw.wide == .wide) 2 else 1;
+        const cell_ns: u8 = if (raw.style_id != 0) styles[src].flags.ns else 0;
+        const cell_defaults = ns_table.defaultsFor(cell_ns);
+        const is_direct_color = (raw.content_tag == .bg_color_rgb or raw.content_tag == .bg_color_palette);
+        const cp = raw.codepoint();
+        const is_sel = if (selection) |sel| cellInSelection(dst, y, sel) else false;
+
+        if (!is_sel and !is_direct_color and raw.style_id == 0 and
+            (cp == 0 or cp == ' ') and cell_defaults.bg == null and !reverse_screen)
+        {
+            src += cell_width;
+            dst += cell_width;
+            continue;
+        }
+
+        var style = if (raw.style_id != 0)
+            convertStyle(styles[src], raw, is_direct_color, ns_table, cell_ns, cell_defaults, host_colors)
+        else
+            convertDefaultStyle(raw, is_direct_color, cell_defaults);
+        if (reverse_screen) style.reverse = !style.reverse;
+        if (is_sel) {
+            if (selection.?.bg_index > 0) {
+                style.bg = .{ .index = selection.?.bg_index };
+            } else {
+                style.reverse = !style.reverse;
+            }
+        }
+
+        const grapheme_tail: []const u21 = if (raw.content_tag == .codepoint_grapheme)
+            graphemes[src]
+        else
+            &.{};
+        const text = resolveCellText(arena, raw, grapheme_tail, is_direct_color) catch " ";
+
+        if (!is_sel and text.len == 1 and text[0] == ' ' and
+            style.bg == .default and !style.reverse and
+            style.ul_style == .off and !style.strikethrough)
+        {
+            src += cell_width;
+            dst += cell_width;
+            continue;
+        }
+
+        if (cur_x != dst) {
+            var pos_buf: [24]u8 = undefined;
+            const ps = std.fmt.bufPrint(&pos_buf, "\x1b[{d};{d}H", .{ yi + 1, dst + 1 }) catch break;
+            out.appendSlice(alloc, ps) catch return;
+            cur_x = dst;
+        }
+        if (!has_style or !style.eql(last_style)) {
+            appendVaxisStyleSgr(out, alloc, style);
+            last_style = style;
+            has_style = true;
+        }
+        out.appendSlice(alloc, text) catch return;
+        cur_x += cell_width;
+        src += cell_width;
+        dst += cell_width;
+    }
+    if (has_style) {
+        out.appendSlice(alloc, "\x1b[0m") catch {};
+    }
+}
+
+inline fn hashStyleColor(h: *std.hash.Wyhash, c: anytype) void {
+    switch (c.value()) {
+        .none => h.update(&[_]u8{0}),
+        .palette => |idx| h.update(&[_]u8{ 1, @intCast(idx) }),
+        .rgb => |rgb| h.update(&[_]u8{ 2, rgb.r, rgb.g, rgb.b }),
+    }
+}
+
+inline fn hashStyle(h: *std.hash.Wyhash, s: Style) void {
+    hashStyleColor(h, s.fg_color);
+    hashStyleColor(h, s.bg_color);
+    hashStyleColor(h, s.underline_color);
+    const fbits: u16 =
+        (@as(u16, if (s.flags.bold) 1 else 0)) |
+        (@as(u16, if (s.flags.italic) 2 else 0)) |
+        (@as(u16, if (s.flags.faint) 4 else 0)) |
+        (@as(u16, if (s.flags.blink) 8 else 0)) |
+        (@as(u16, if (s.flags.inverse) 16 else 0)) |
+        (@as(u16, if (s.flags.invisible) 32 else 0)) |
+        (@as(u16, if (s.flags.strikethrough) 64 else 0)) |
+        (@as(u16, if (s.flags.overline) 128 else 0)) |
+        (@as(u16, @intFromEnum(s.flags.underline)) << 8);
+    const mix: u8 = s.fgMixPercent();
+    h.update(std.mem.asBytes(&fbits));
+    h.update(&[_]u8{mix});
+}
+
+pub const FloatDiffResult = struct {
+    changed: bool = false,
+    scroll_dy: i16 = 0,
+    full_clear: bool = false,
+};
+
+/// Row-differential encoder for OSC 44200 overlay float layers with scroll-delta and bulk-clear fast paths.
+pub fn encodeRenderStateDiffToLayerAnsi(
+    out: *std.ArrayList(u8),
+    row_scratch: *std.ArrayList(u8),
+    alloc: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    prev_row_hashes: []u64,
+    full_repaint: bool,
+    state: *const RenderState,
+    width: u16,
+    height: u16,
+    vt: *core.VT,
+    host_colors: ?*HostColors,
+    selection: ?LayerSelection,
+    scrolled: bool,
+) FloatDiffResult {
+    out.clearRetainingCapacity();
+    const MAX_REASONABLE_ROWS: usize = 10_000;
+    const MAX_REASONABLE_COLS: usize = 1_000;
+
+    const safe_rows = @min(@as(usize, state.rows), MAX_REASONABLE_ROWS);
+    const safe_cols = @min(@as(usize, state.cols), MAX_REASONABLE_COLS);
+    const rows = @min(@as(usize, height), safe_rows);
+    const cols = @min(@as(usize, width), safe_cols);
+
+    const row_slice = state.row_data.slice();
+    const available_rows = @min(rows, row_slice.len);
+    if (cols == 0 or height == 0) return .{ .changed = full_repaint, .full_clear = full_repaint };
+
+    const row_cells = row_slice.items(.cells);
+    const may_stretch = vt.stretch.count > 0;
+    const reverse_screen = vt.terminal.modes.get(.reverse_colors);
+    const hc_gen: u64 = if (host_colors) |hc| hc.generation else 0;
+    const total_rows: usize = @intCast(height);
+    const can_fast_hash = !may_stretch and selection == null and total_rows <= prev_row_hashes.len and total_rows <= 256;
+
+    if (can_fast_hash) {
+        var new_hashes: [256]u64 = undefined;
+        for (0..total_rows) |yi| {
+            var rh = std.hash.Wyhash.init(0x70c510 ^ hc_gen);
+            const flags_b: u8 = (@as(u8, if (reverse_screen) 1 else 0)) | (@as(u8, if (yi == 0 and scrolled) 2 else 0));
+            rh.update(&[_]u8{flags_b});
+            if (yi < available_rows) {
+                const cs = row_cells[yi].slice();
+                const raw_items = cs.items(.raw);
+                const sty_items = cs.items(.style);
+                const gr_items = cs.items(.grapheme);
+                const n = @min(cols, raw_items.len);
+                if (n > 0) {
+                    rh.update(std.mem.sliceAsBytes(raw_items[0..n]));
+                    var last_sid: u16 = 0;
+                    for (0..n) |xi| {
+                        const raw = raw_items[xi];
+                        if (raw.style_id != 0 and raw.style_id != last_sid) {
+                            last_sid = raw.style_id;
+                            rh.update(std.mem.asBytes(&xi));
+                            hashStyle(&rh, sty_items[xi]);
+                        } else if (raw.style_id == 0) {
+                            last_sid = 0;
+                        }
+                        if (raw.hasGrapheme() and xi < gr_items.len) {
+                            rh.update(std.mem.asBytes(&xi));
+                            rh.update(std.mem.sliceAsBytes(gr_items[xi]));
+                        }
+                    }
+                }
+            }
+            new_hashes[yi] = rh.final();
+        }
+
+        var direct_matches: usize = 0;
+        if (!full_repaint) {
+            for (0..total_rows) |yi| {
+                if (new_hashes[yi] == prev_row_hashes[yi]) direct_matches += 1;
+            }
+            if (direct_matches == total_rows) {
+                return .{ .changed = false };
+            }
+        }
+
+        var scroll_up: usize = 0;
+        if (!full_repaint and total_rows >= 4 and direct_matches < (total_rows * 3) / 4) {
+            const max_k = @min(@as(usize, 4), total_rows - 1);
+            var best_k: usize = 0;
+            var best_matches: usize = direct_matches + 2;
+            for (1..max_k + 1) |k| {
+                var m: usize = 0;
+                for (0..total_rows - k) |yi| {
+                    if (new_hashes[yi] == prev_row_hashes[yi + k]) m += 1;
+                }
+                if (m > best_matches and m * 4 >= (total_rows - k) * 3) {
+                    best_matches = m;
+                    best_k = k;
+                }
+            }
+            if (best_k > 0) {
+                scroll_up = best_k;
+                for (0..total_rows - best_k) |yi| {
+                    prev_row_hashes[yi] = prev_row_hashes[yi + best_k];
+                }
+                for (total_rows - best_k..total_rows) |yi| {
+                    prev_row_hashes[yi] = 0;
+                }
+            }
+        }
+
+        const changed_rows = total_rows - direct_matches;
+        const use_bulk_clear = full_repaint or (scroll_up == 0 and changed_rows * 2 > total_rows);
+
+        var any_changed = use_bulk_clear or scroll_up > 0;
+        for (0..total_rows) |yi| {
+            const same = !use_bulk_clear and prev_row_hashes[yi] == new_hashes[yi];
+            if (same) continue;
+            prev_row_hashes[yi] = new_hashes[yi];
+
+            row_scratch.clearRetainingCapacity();
+            if (yi < available_rows) {
+                const cells_slice = row_cells[yi].slice();
+                encodeRowToLayerAnsi(
+                    row_scratch,
+                    alloc,
+                    arena,
+                    yi,
+                    cells_slice.items(.raw),
+                    cells_slice.items(.grapheme),
+                    cells_slice.items(.style),
+                    cols,
+                    vt,
+                    host_colors,
+                    selection,
+                    may_stretch,
+                    reverse_screen,
+                );
+            }
+            if (yi == 0 and scrolled and width >= 10) {
+                var sbuf: [64]u8 = undefined;
+                const sc_x = width -| 9;
+                if (std.fmt.bufPrint(&sbuf, "\x1b[1;{d}H\x1b[1;38;5;0;48;5;3m SCROLLED \x1b[0m", .{sc_x + 1})) |s| {
+                    row_scratch.appendSlice(alloc, s) catch {};
+                } else |_| {}
+            }
+            if (use_bulk_clear) {
+                if (row_scratch.items.len > 0) {
+                    out.appendSlice(alloc, row_scratch.items) catch return .{ .changed = true, .full_clear = true };
+                }
+            } else {
+                const already_cleared_by_scroll = scroll_up > 0 and yi >= total_rows - scroll_up;
+                if (!already_cleared_by_scroll) {
+                    var ebuf: [24]u8 = undefined;
+                    if (std.fmt.bufPrint(&ebuf, "\x1b[{d};1H\x1b[2K", .{yi + 1})) |es| {
+                        out.appendSlice(alloc, es) catch return .{ .changed = true, .scroll_dy = -@as(i16, @intCast(scroll_up)) };
+                    } else |_| {}
+                }
+                if (row_scratch.items.len > 0) {
+                    out.appendSlice(alloc, row_scratch.items) catch return .{ .changed = true, .scroll_dy = -@as(i16, @intCast(scroll_up)) };
+                }
+                any_changed = true;
+            }
+        }
+        return .{
+            .changed = any_changed,
+            .scroll_dy = -@as(i16, @intCast(scroll_up)),
+            .full_clear = use_bulk_clear,
+        };
+    }
+
+    var any_changed = full_repaint;
+    for (0..total_rows) |yi| {
+        row_scratch.clearRetainingCapacity();
+        if (yi < available_rows) {
+            const cells_slice = row_cells[yi].slice();
+            encodeRowToLayerAnsi(
+                row_scratch,
+                alloc,
+                arena,
+                yi,
+                cells_slice.items(.raw),
+                cells_slice.items(.grapheme),
+                cells_slice.items(.style),
+                cols,
+                vt,
+                host_colors,
+                selection,
+                may_stretch,
+                reverse_screen,
+            );
+        }
+        if (yi == 0 and scrolled and width >= 10) {
+            var sbuf: [64]u8 = undefined;
+            const sc_x = width -| 9;
+            if (std.fmt.bufPrint(&sbuf, "\x1b[1;{d}H\x1b[1;38;5;0;48;5;3m SCROLLED \x1b[0m", .{sc_x + 1})) |s| {
+                row_scratch.appendSlice(alloc, s) catch {};
+            } else |_| {}
+        }
+
+        const row_hash = std.hash.Wyhash.hash(0x70c510 + yi, row_scratch.items);
+        if (full_repaint) {
+            if (yi < prev_row_hashes.len) prev_row_hashes[yi] = row_hash;
+            if (row_scratch.items.len > 0) {
+                out.appendSlice(alloc, row_scratch.items) catch return .{ .changed = true, .full_clear = true };
+            }
+        } else {
+            const same = (yi < prev_row_hashes.len and prev_row_hashes[yi] == row_hash);
+            if (!same) {
+                if (yi < prev_row_hashes.len) prev_row_hashes[yi] = row_hash;
+                var ebuf: [24]u8 = undefined;
+                if (std.fmt.bufPrint(&ebuf, "\x1b[{d};1H\x1b[2K", .{yi + 1})) |es| {
+                    out.appendSlice(alloc, es) catch return .{ .changed = true };
+                } else |_| {}
+                if (row_scratch.items.len > 0) {
+                    out.appendSlice(alloc, row_scratch.items) catch return .{ .changed = true };
+                }
+                any_changed = true;
+            }
+        }
+    }
+
+    return .{ .changed = any_changed, .full_clear = full_repaint };
+}
+
 /// One row being drawn, and everything a cell of it needs.
 const RowCtx = struct {
     win: vaxis.Window,
