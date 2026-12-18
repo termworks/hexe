@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.33] - 2026-12-18
+
+### <!-- 0 -->⛰️  Features
+
+- Probe and sync OSC 44xxx on attach
+
 ## [0.8.32] - 2026-12-18
 
 ### <!-- 0 -->⛰️  Features

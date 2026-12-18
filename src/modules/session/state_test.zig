@@ -4290,6 +4290,7 @@ test "client_env formatSnapshot emits synced values and unsets" {
         "WAYPIPE_SOCK=/tmp/waypipe-a.sock\x00" ++
         "SSH_AUTH_SOCK=/tmp/ssh-agent.sock\x00" ++
         "SSH_CONNECTION=10.0.0.1 5555 10.0.0.2 22\x00" ++
+        "TERM_EXT_OSC=44000:1,44200:1,44300:1\x00" ++
         "WAYLAND_DISPLAY=\x00" ++
         "DISPLAY=bad\nvalue\x00" ++
         "UNRELATED_SECRET=nope\x00" ++
@@ -4301,6 +4302,7 @@ test "client_env formatSnapshot emits synced values and unsets" {
     try testing.expect(std.mem.indexOf(u8, formatted, "WAYPIPE_SOCK=/tmp/waypipe-b.sock\n") != null);
     try testing.expect(std.mem.indexOf(u8, formatted, "SSH_AUTH_SOCK=/tmp/ssh-agent.sock\n") != null);
     try testing.expect(std.mem.indexOf(u8, formatted, "SSH_CONNECTION=10.0.0.1 5555 10.0.0.2 22\n") != null);
+    try testing.expect(std.mem.indexOf(u8, formatted, "TERM_EXT_OSC=44000:1,44200:1,44300:1\n") != null);
     try testing.expect(std.mem.indexOf(u8, formatted, "!WAYLAND_DISPLAY\n") != null);
     try testing.expect(std.mem.indexOf(u8, formatted, "!DISPLAY\n") != null);
     try testing.expect(std.mem.indexOf(u8, formatted, "UNRELATED_SECRET") == null);
