@@ -235,8 +235,8 @@ pub const StatusLayerState = struct {
             .border_a = if (focused) 60 else 20,
             .border_w = 1,
             .radius = 12,
-            .pad_x = 20,
-            .pad_y = 14,
+            .pad_x = 16,
+            .pad_y = 10,
             .shadow = 22,
             .shadow_dy = 6,
             .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
@@ -611,8 +611,8 @@ pub const StatusLayerState = struct {
             if (focused) 88 else 72,
             16,
             8,
-            10,
-            3,
+            8,
+            2,
             !focused,
             ansi_bytes,
             pills,
@@ -1071,7 +1071,7 @@ test "StatusLayerState OSC 44600 maps float card, skips fcells, and tags roles/f
     try st.flush(&out.writer, caps);
     const w = out.written();
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.float.dddddd;role=float;layer=hexe.float.dddddd;z=25;state=focused") != null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "pad_x=20;pad_y=14") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "pad_x=16;pad_y=10") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.fcells.dddddd") == null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.ftitle.dddddd;role=pill;layer=hexe.ftitle.dddddd;z=24;state=unfocused") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.pnotif.dddddd;role=toast;layer=hexe.pnotif.dddddd;z=55;state=focused") != null);
