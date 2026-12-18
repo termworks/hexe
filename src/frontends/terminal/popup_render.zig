@@ -242,8 +242,8 @@ pub fn drawInBoundsGlass(
             90,
             22,
             12,
+            16,
             10,
-            6,
             ansi.items,
             g_glass_pills[0..g_glass_pill_count],
         );
