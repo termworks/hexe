@@ -84,8 +84,8 @@ pub fn renderInBoundsGlass(
         88,
         18,
         10,
-        10,
-        4,
+        16,
+        6,
         ansi,
         &.{},
     );

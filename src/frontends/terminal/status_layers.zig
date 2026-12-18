@@ -73,6 +73,7 @@ pub const StatusLayerState = struct {
         width: u16 = 0,
         height: u16 = 1,
         dimmed: bool = false,
+        unfocused: bool = false,
         chrome: regions.LayerChrome = .{},
         pills: [regions.MAX_PILLS]regions.PillChrome = undefined,
         pill_count: usize = 0,
@@ -112,8 +113,8 @@ pub const StatusLayerState = struct {
             .border_a = 18,
             .border_w = 1,
             .radius = 10,
-            .pad_x = 8,
-            .pad_y = 2,
+            .pad_x = 10,
+            .pad_y = 3,
             .shadow = 12,
             .shadow_dy = 3,
             .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
@@ -173,6 +174,7 @@ pub const StatusLayerState = struct {
         slot.ba_auto = false;
         slot.cursor_vis = false;
         slot.dimmed = modal_dim;
+        slot.unfocused = false;
         slot.chrome = chrome;
         slot.pill_count = @min(pills.len, regions.MAX_PILLS);
         for (0..slot.pill_count) |pi| slot.pills[pi] = pills[pi];
@@ -233,8 +235,8 @@ pub const StatusLayerState = struct {
             .border_a = if (focused) 60 else 20,
             .border_w = 1,
             .radius = 12,
-            .pad_x = 18,
-            .pad_y = 12,
+            .pad_x = 20,
+            .pad_y = 14,
             .shadow = 22,
             .shadow_dy = 6,
             .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
@@ -250,6 +252,7 @@ pub const StatusLayerState = struct {
         slot.ba_auto = false;
         slot.cursor_vis = false;
         slot.dimmed = false;
+        slot.unfocused = !focused;
         slot.chrome = chrome;
         slot.pill_count = 0;
         slot.ansi.clearRetainingCapacity();
@@ -261,6 +264,7 @@ pub const StatusLayerState = struct {
         h.update(std.mem.asBytes(&slot.width));
         h.update(std.mem.asBytes(&slot.height));
         h.update(std.mem.asBytes(&slot.has_cells));
+        h.update(std.mem.asBytes(&slot.unfocused));
         hashLayerChrome(&h, &slot.chrome);
         const digest = h.final();
 
@@ -359,6 +363,7 @@ pub const StatusLayerState = struct {
         slot.cursor_y = cursor_y;
         slot.cursor_shape = cursor_shape;
         slot.dimmed = false;
+        slot.unfocused = false;
         slot.pill_count = 0;
         slot.chrome = .{
             .name = slot.name,
@@ -439,6 +444,7 @@ pub const StatusLayerState = struct {
         slot.cursor_y = cursor_y;
         slot.cursor_shape = cursor_shape;
         slot.dimmed = false;
+        slot.unfocused = false;
         slot.chrome = chrome;
         slot.pill_count = 0;
         slot.ansi.clearRetainingCapacity();
@@ -490,6 +496,30 @@ pub const StatusLayerState = struct {
         ansi_bytes: []const u8,
         pills: []const regions.PillChrome,
     ) void {
+        self.stageOverlayCardEx(name_slice, z, x, y, width, height, border_tok, border_a, panel_bg, panel_bg2, panel_a, blur, radius, pad_x, pad_y, false, ansi_bytes, pills);
+    }
+
+    pub fn stageOverlayCardEx(
+        self: *StatusLayerState,
+        name_slice: []const u8,
+        z: i32,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        border_tok: []const u8,
+        border_a: u8,
+        panel_bg: []const u8,
+        panel_bg2: []const u8,
+        panel_a: u8,
+        blur: u8,
+        radius: u8,
+        pad_x: u8,
+        pad_y: u8,
+        unfocused: bool,
+        ansi_bytes: []const u8,
+        pills: []const regions.PillChrome,
+    ) void {
         if (width == 0 or height == 0) return;
         const slot = self.findOrAllocSlot(name_slice) orelse return;
         const name = regions.FixedStr.fromSlice(name_slice);
@@ -524,6 +554,7 @@ pub const StatusLayerState = struct {
         slot.ba_auto = false;
         slot.cursor_vis = false;
         slot.dimmed = false;
+        slot.unfocused = unfocused;
         slot.chrome = chrome;
         slot.pill_count = @min(pills.len, regions.MAX_PILLS);
         for (0..slot.pill_count) |pi| slot.pills[pi] = pills[pi];
@@ -536,6 +567,7 @@ pub const StatusLayerState = struct {
         h.update(std.mem.asBytes(&slot.y));
         h.update(std.mem.asBytes(&slot.width));
         h.update(std.mem.asBytes(&slot.height));
+        h.update(std.mem.asBytes(&slot.unfocused));
         hashLayerChrome(&h, &slot.chrome);
         for (slot.pills[0..slot.pill_count]) |*p| hashPillChrome(&h, p);
         h.update(slot.ansi.items);
@@ -565,7 +597,7 @@ pub const StatusLayerState = struct {
         if (width == 0 or ansi_bytes.len == 0) return;
         var name_buf: [32]u8 = undefined;
         const lname = std.fmt.bufPrint(&name_buf, "hexe.ftitle.{s}", .{uuid[0..6]}) catch "hexe.ftitle";
-        self.stageOverlayCard(
+        self.stageOverlayCardEx(
             lname,
             if (focused) 29 else 24,
             x,
@@ -579,8 +611,9 @@ pub const StatusLayerState = struct {
             if (focused) 88 else 72,
             16,
             8,
-            8,
-            2,
+            10,
+            3,
+            !focused,
             ansi_bytes,
             pills,
         );
@@ -607,7 +640,7 @@ pub const StatusLayerState = struct {
         // Pass 1: free removed layers before allocating new ones.
         for (&self.slots) |*slot| {
             if (slot.active and !slot.pending) {
-                if (caps.has_44600) {
+                if (caps.has_44600 and uikitRoleForLayer(slot.name.slice()) != null) {
                     try writer.print("\x1b]44600;del;id={s}\x1b\\", .{slot.name.slice()});
                 }
                 try writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()});
@@ -657,12 +690,13 @@ pub const StatusLayerState = struct {
                     }
                     if (caps.has_44600) {
                         try writer.print(";panel_a=0;backdrop_blur=0;radius=0;pad_x={d};pad_y={d}\x1b\\", .{ c.pad_x, c.pad_y });
-                        const ui_role = uikitRoleForLayer(name);
-                        const ui_state: []const u8 = if (slot.dimmed) "unfocused" else "focused";
-                        try writer.print(
-                            "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}\x1b\\",
-                            .{ name, ui_role, name, c.z, ui_state },
-                        );
+                        if (uikitRoleForLayer(name)) |ui_role| {
+                            const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
+                            try writer.print(
+                                "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}\x1b\\",
+                                .{ name, ui_role, name, c.z, ui_state },
+                            );
+                        }
                     } else {
                         if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
                         if (c.panel_bg2.len > 0) try writer.print(";panel_bg2={s}", .{c.panel_bg2.slice()});
@@ -696,11 +730,13 @@ pub const StatusLayerState = struct {
                 );
                 if (caps.has_44600) {
                     try writer.print(";panel_a=0;backdrop_blur=0;radius=0;pad_x={d};pad_y={d}\x1b\\", .{ c.pad_x, c.pad_y });
-                    const ui_role = uikitRoleForLayer(name);
-                    try writer.print(
-                        "\x1b]44600;set;id={s};role={s};layer={s};z={d};state=focused\x1b\\",
-                        .{ name, ui_role, name, c.z },
-                    );
+                    if (uikitRoleForLayer(name)) |ui_role| {
+                        const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
+                        try writer.print(
+                            "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}\x1b\\",
+                            .{ name, ui_role, name, c.z, ui_state },
+                        );
+                    }
                 } else {
                     if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
                     if (c.panel_bg2.len > 0) try writer.print(";panel_bg2={s}", .{c.panel_bg2.slice()});
@@ -795,12 +831,13 @@ pub const StatusLayerState = struct {
     }
 };
 
-fn uikitRoleForLayer(name: []const u8) []const u8 {
+fn uikitRoleForLayer(name: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, name, "hexe.fcells")) return null;
     if (std.mem.startsWith(u8, name, "hexe.status")) return "bar";
-    if (std.mem.startsWith(u8, name, "hexe.float.tab")) return "pill";
+    if (std.mem.startsWith(u8, name, "hexe.ftitle") or std.mem.startsWith(u8, name, "hexe.float.tab")) return "pill";
     if (std.mem.startsWith(u8, name, "hexe.float")) return "float";
     if (std.mem.startsWith(u8, name, "hexe.popup")) return "modal";
-    if (std.mem.startsWith(u8, name, "hexe.notif")) return "toast";
+    if (std.mem.startsWith(u8, name, "hexe.notif") or std.mem.startsWith(u8, name, "hexe.pnotif")) return "toast";
     return "panel";
 }
 
@@ -1015,4 +1052,27 @@ test "StatusLayerState float cells emit row-delta and cursor-only fast paths" {
     try std.testing.expect(std.mem.indexOf(u8, out5.written(), "44200;clear") == null);
     try std.testing.expect(std.mem.indexOf(u8, out5.written(), "44202;scroll;layer=hexe.fcells.cccccc;dy=-1") != null);
     try std.testing.expect(std.mem.indexOf(u8, out5.written(), "\x1b[12;1Hnew_bottom") != null);
+}
+
+test "StatusLayerState OSC 44600 maps float card, skips fcells, and tags roles/focus" {
+    const alloc = std.testing.allocator;
+    var st = StatusLayerState.init(alloc);
+    defer st.deinit();
+    const caps: core.outer_caps.OuterExtOscCaps = .{ .has_44200 = true, .has_44600 = true };
+    const uuid = "dddddddddddddddddddddddddddddddd".*;
+
+    st.beginFrame();
+    st.stageFloatCard(uuid, 10, 5, 40, 12, true);
+    st.stageFloatCells(uuid, 10, 5, 40, 12, true, "hello", true, 5, 0, 1);
+    st.stageFloatTitlePill(uuid, 10, 17, 10, false, "float D", &.{});
+    st.stageOverlayCard("hexe.pnotif.dddddd", 55, 12, 16, 16, 1, "p1", 55, "bg+10", "bg+4", 88, 18, 10, 16, 6, "hi", &.{});
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    try st.flush(&out.writer, caps);
+    const w = out.written();
+    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.float.dddddd;role=float;layer=hexe.float.dddddd;z=25;state=focused") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "pad_x=20;pad_y=14") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.fcells.dddddd") == null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.ftitle.dddddd;role=pill;layer=hexe.ftitle.dddddd;z=24;state=unfocused") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.pnotif.dddddd;role=toast;layer=hexe.pnotif.dddddd;z=55;state=focused") != null);
 }
