@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.32] - 2026-12-18
+
+### <!-- 0 -->⛰️  Features
+
+- Add glass overlays and fix pacing
+
 ## [0.8.31] - 2026-12-17
 
 ### <!-- 1 -->🐛 Bug Fixes
