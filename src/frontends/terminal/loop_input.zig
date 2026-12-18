@@ -1778,7 +1778,8 @@ const OscConsumeResult = struct {
 fn consumeOuterExtOscReplies(state: *State, inp: []const u8) OscConsumeResult {
     const p44000 = "\x1b]44000;have;";
     const p44200 = "\x1b]44200;have;";
-    if (std.mem.indexOf(u8, inp, p44000) == null and std.mem.indexOf(u8, inp, p44200) == null) {
+    const p44600 = "\x1b]44600;have;";
+    if (std.mem.indexOf(u8, inp, p44000) == null and std.mem.indexOf(u8, inp, p44200) == null and std.mem.indexOf(u8, inp, p44600) == null) {
         return .{ .bytes = inp };
     }
 
@@ -1790,7 +1791,8 @@ fn consumeOuterExtOscReplies(state: *State, inp: []const u8) OscConsumeResult {
         const rest = inp[i..];
         const is_44000 = std.mem.startsWith(u8, rest, p44000);
         const is_44200 = !is_44000 and std.mem.startsWith(u8, rest, p44200);
-        if (is_44000 or is_44200) {
+        const is_44600 = !is_44000 and !is_44200 and std.mem.startsWith(u8, rest, p44600);
+        if (is_44000 or is_44200 or is_44600) {
             // Find ST (`\x1b\\`) or BEL (`\x07`) terminator.
             var j: usize = 2;
             var term_len: usize = 0;
@@ -1810,7 +1812,8 @@ fn consumeOuterExtOscReplies(state: *State, inp: []const u8) OscConsumeResult {
                 if (state.outer_ext_caps.applyOscReply(body)) {
                     const changed = prev.has_44200 != state.outer_ext_caps.has_44200 or
                         prev.has_44300 != state.outer_ext_caps.has_44300 or
-                        prev.has_44205 != state.outer_ext_caps.has_44205;
+                        prev.has_44205 != state.outer_ext_caps.has_44205 or
+                        prev.has_44600 != state.outer_ext_caps.has_44600;
                     if (changed) {
                         @import("pane_output.zig").setOuterExtCaps(state.outer_ext_caps);
                         if (state.outer_ext_caps.has_44200) {

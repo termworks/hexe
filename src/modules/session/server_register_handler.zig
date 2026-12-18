@@ -183,6 +183,7 @@ fn appendCapabilityExtOscEnv(allocator: std.mem.Allocator, raw_blob: []u8, cap_f
         .has_44200 = has_44200,
         .has_44205 = has_44200 and (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44205) != 0,
         .has_44300 = has_44200 and (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44300) != 0,
+        .has_44600 = has_44200 and (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44600) != 0,
     };
     var spec_buf: [160]u8 = undefined;
     const spec = caps.childExtOscSpec(&spec_buf);

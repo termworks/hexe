@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.34] - 2026-12-18
+
+### <!-- 0 -->⛰️  Features
+
+- Wire OSC 44600 themed UI kit roles
+
 ## [0.8.33] - 2026-12-18
 
 ### <!-- 0 -->⛰️  Features

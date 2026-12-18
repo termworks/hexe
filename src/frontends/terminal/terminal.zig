@@ -64,7 +64,7 @@ pub fn probeOuterExtOscIfNeeded() void {
     const orig = enableRawMode(posix.STDIN_FILENO) catch return;
     defer disableRawMode(posix.STDIN_FILENO, orig) catch {};
 
-    const probe = "\x1b]44000;ask\x1b\\\x1b]44200;ask\x1b\\\x1b[c";
+    const probe = "\x1b]44000;ask\x1b\\\x1b]44200;ask\x1b\\\x1b]44600;ask\x1b\\\x1b[c";
     var wrote: usize = 0;
     while (wrote < probe.len) {
         const n = core.compat.writeFd(posix.STDOUT_FILENO, probe[wrote..]) catch return;

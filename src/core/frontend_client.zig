@@ -174,6 +174,7 @@ fn defaultCapabilityFlags(frontend_kind: wire.FrontendKind, transport_kind: wire
             if (caps.has_44200) flags |= wire.FrontendCapabilityFlag.ext_osc_44200;
             if (caps.has_44205) flags |= wire.FrontendCapabilityFlag.ext_osc_44205;
             if (caps.has_44300) flags |= wire.FrontendCapabilityFlag.ext_osc_44300;
+            if (caps.has_44600) flags |= wire.FrontendCapabilityFlag.ext_osc_44600;
         },
         // No pixel renderer exists yet, so `pixel_render` is intentionally not
         // advertised — mirrors frontend_core `defaultCapabilities` (PLAN 3.2).
