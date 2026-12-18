@@ -340,6 +340,10 @@ fn finishOsc(self: *Pane) void {
         consumeCanvasOsc(self, self.osc_buf.items);
         return;
     }
+    if (code == 44600) {
+        consumeUiKitOsc(self, self.osc_buf.items);
+        return;
+    }
     if (code == self.vt.ns_table.osc) {
         consumePaletteOsc(self, self.osc_buf.items);
         return;
@@ -451,6 +455,24 @@ fn consumeLayerOsc(self: *Pane, code: u32, seq: []const u8) void {
 fn consumeCanvasOsc(self: *Pane, seq: []const u8) void {
     const params = oscParams(seq) orelse return;
     self.pane_layers.applyOsc44300(params, self.vt.inAltScreen());
+}
+
+fn consumeUiKitOsc(self: *Pane, seq: []const u8) void {
+    const params = oscParams(seq) orelse return;
+    const trimmed = std.mem.trim(u8, params, " \t");
+    if (std.ascii.eqlIgnoreCase(trimmed, "ask") or std.mem.eql(u8, trimmed, "?")) {
+        if (shared_outer_ext_caps.has_44600) {
+            const use_bel = seq.len > 0 and seq[seq.len - 1] == 0x07;
+            const term = if (use_bel) "\x07" else "\x1b\\";
+            var rbuf: [128]u8 = undefined;
+            const reply = std.fmt.bufPrint(&rbuf, "\x1b]{s}{s}", .{ shared_outer_ext_caps.uikitHaveBody(), term }) catch return;
+            writeResponse(self, reply, "OSC 44600 capability response write failed");
+        }
+        return;
+    }
+    if (shared_outer_ext_caps.has_44600) {
+        core.compat.stdoutWriteAll(seq) catch {};
+    }
 }
 
 /// OSC 44100 — palette namespaces (PLAN.md §6).

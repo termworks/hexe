@@ -5,8 +5,16 @@ pub const OuterExtOscCaps = struct {
     has_44200: bool = false,
     has_44205: bool = false,
     has_44300: bool = false,
+    has_44600: bool = false,
     has_cur_anchor: bool = false,
     has_panel_grad: bool = false,
+    uikit_have_buf: [96]u8 = undefined,
+    uikit_have_len: u8 = 0,
+
+    pub fn uikitHaveBody(self: *const OuterExtOscCaps) []const u8 {
+        if (self.uikit_have_len == 0) return "44600;have;1";
+        return self.uikit_have_buf[0..self.uikit_have_len];
+    }
 
     pub fn fromEnv() OuterExtOscCaps {
         const spec = std.c.getenv("TERM_EXT_OSC") orelse return .{};
@@ -28,6 +36,8 @@ pub const OuterExtOscCaps = struct {
                 caps.has_44205 = true;
             } else if (std.mem.eql(u8, code, "44300")) {
                 caps.has_44300 = true;
+            } else if (std.mem.eql(u8, code, "44600")) {
+                caps.has_44600 = true;
             }
         }
         return caps;
@@ -41,6 +51,14 @@ pub const OuterExtOscCaps = struct {
             self.has_44200 = self.has_44200 or parsed.has_44200;
             self.has_44205 = self.has_44205 or parsed.has_44205;
             self.has_44300 = self.has_44300 or parsed.has_44300;
+            self.has_44600 = self.has_44600 or parsed.has_44600;
+            return true;
+        }
+        if (std.mem.startsWith(u8, body, "44600;have;")) {
+            self.has_44600 = true;
+            const n = @min(body.len, self.uikit_have_buf.len);
+            @memcpy(self.uikit_have_buf[0..n], body[0..n]);
+            self.uikit_have_len = @intCast(n);
             return true;
         }
         if (std.mem.startsWith(u8, body, "44200;have;")) {
@@ -64,13 +82,14 @@ pub const OuterExtOscCaps = struct {
         if (!self.has_44200) {
             return std.fmt.bufPrint(buf, "{s}", .{base}) catch base;
         }
+        const tail_44600 = if (self.has_44600) ",44600:1" else "";
         if (self.has_44205 and self.has_44300) {
-            return std.fmt.bufPrint(buf, "{s},44200:1,44201:1,44202:1,44203:1,44205:1,44300:1", .{base}) catch base;
+            return std.fmt.bufPrint(buf, "{s},44200:1,44201:1,44202:1,44203:1,44205:1,44300:1{s}", .{ base, tail_44600 }) catch base;
         }
         if (self.has_44300) {
-            return std.fmt.bufPrint(buf, "{s},44200:1,44201:1,44202:1,44203:1,44300:1", .{base}) catch base;
+            return std.fmt.bufPrint(buf, "{s},44200:1,44201:1,44202:1,44203:1,44300:1{s}", .{ base, tail_44600 }) catch base;
         }
-        return std.fmt.bufPrint(buf, "{s},44200:1,44201:1,44202:1,44203:1", .{base}) catch base;
+        return std.fmt.bufPrint(buf, "{s},44200:1,44201:1,44202:1,44203:1{s}", .{ base, tail_44600 }) catch base;
     }
 };
 

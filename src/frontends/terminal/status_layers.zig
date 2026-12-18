@@ -607,6 +607,9 @@ pub const StatusLayerState = struct {
         // Pass 1: free removed layers before allocating new ones.
         for (&self.slots) |*slot| {
             if (slot.active and !slot.pending) {
+                if (caps.has_44600) {
+                    try writer.print("\x1b]44600;del;id={s}\x1b\\", .{slot.name.slice()});
+                }
                 try writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()});
                 slot.active = false;
                 slot.dirty = false;
@@ -652,6 +655,53 @@ pub const StatusLayerState = struct {
                     } else {
                         try writer.writeAll(";cursor_vis=0");
                     }
+                    if (caps.has_44600) {
+                        try writer.print(";panel_a=0;backdrop_blur=0;radius=0;pad_x={d};pad_y={d}\x1b\\", .{ c.pad_x, c.pad_y });
+                        const ui_role = uikitRoleForLayer(name);
+                        const ui_state: []const u8 = if (slot.dimmed) "unfocused" else "focused";
+                        try writer.print(
+                            "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}\x1b\\",
+                            .{ name, ui_role, name, c.z, ui_state },
+                        );
+                    } else {
+                        if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
+                        if (c.panel_bg2.len > 0) try writer.print(";panel_bg2={s}", .{c.panel_bg2.slice()});
+                        if (c.panel_grad.len > 0) try writer.print(";panel_grad={s}", .{c.panel_grad.slice()});
+                        try writer.print(";panel_a={d};backdrop_blur={d};radius={d};pad_x={d};pad_y={d}", .{
+                            c.panel_a, c.backdrop_blur, c.radius, c.pad_x, c.pad_y,
+                        });
+                        if (c.border.len > 0 and c.border_w > 0) {
+                            try writer.print(";border={s};border_a={d};border_w={d}", .{
+                                c.border.slice(), c.border_a, c.border_w,
+                            });
+                        }
+                        if (c.shadow > 0 and c.shadow_a > 0) {
+                            try writer.print(";shadow={d};shadow_dx={d};shadow_dy={d};shadow_a={d}", .{
+                                c.shadow, c.shadow_dx, c.shadow_dy, c.shadow_a,
+                            });
+                            if (c.shadow_rgb.len > 0) try writer.print(";shadow_rgb={s}", .{c.shadow_rgb.slice()});
+                        }
+                        if (c.blend.len > 0) try writer.print(";blend={s}", .{c.blend.slice()});
+                        if (c.anim_dur_ms > 0) {
+                            try writer.print(";dur={d}ms", .{c.anim_dur_ms});
+                            if (c.anim_ease.len > 0) try writer.print(";ease={s}", .{c.anim_ease.slice()});
+                        }
+                        try writer.writeAll("\x1b\\");
+                    }
+                }
+            } else {
+                try writer.print(
+                    "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;vis=1;a=100",
+                    .{ name, c.z, slot.x, slot.y, slot.width, slot.height },
+                );
+                if (caps.has_44600) {
+                    try writer.print(";panel_a=0;backdrop_blur=0;radius=0;pad_x={d};pad_y={d}\x1b\\", .{ c.pad_x, c.pad_y });
+                    const ui_role = uikitRoleForLayer(name);
+                    try writer.print(
+                        "\x1b]44600;set;id={s};role={s};layer={s};z={d};state=focused\x1b\\",
+                        .{ name, ui_role, name, c.z },
+                    );
+                } else {
                     if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
                     if (c.panel_bg2.len > 0) try writer.print(";panel_bg2={s}", .{c.panel_bg2.slice()});
                     if (c.panel_grad.len > 0) try writer.print(";panel_grad={s}", .{c.panel_grad.slice()});
@@ -676,34 +726,6 @@ pub const StatusLayerState = struct {
                     }
                     try writer.writeAll("\x1b\\");
                 }
-            } else {
-                try writer.print(
-                    "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;vis=1;a=100",
-                    .{ name, c.z, slot.x, slot.y, slot.width, slot.height },
-                );
-                if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
-                if (c.panel_bg2.len > 0) try writer.print(";panel_bg2={s}", .{c.panel_bg2.slice()});
-                if (c.panel_grad.len > 0) try writer.print(";panel_grad={s}", .{c.panel_grad.slice()});
-                try writer.print(";panel_a={d};backdrop_blur={d};radius={d};pad_x={d};pad_y={d}", .{
-                    c.panel_a, c.backdrop_blur, c.radius, c.pad_x, c.pad_y,
-                });
-                if (c.border.len > 0 and c.border_w > 0) {
-                    try writer.print(";border={s};border_a={d};border_w={d}", .{
-                        c.border.slice(), c.border_a, c.border_w,
-                    });
-                }
-                if (c.shadow > 0 and c.shadow_a > 0) {
-                    try writer.print(";shadow={d};shadow_dx={d};shadow_dy={d};shadow_a={d}", .{
-                        c.shadow, c.shadow_dx, c.shadow_dy, c.shadow_a,
-                    });
-                    if (c.shadow_rgb.len > 0) try writer.print(";shadow_rgb={s}", .{c.shadow_rgb.slice()});
-                }
-                if (c.blend.len > 0) try writer.print(";blend={s}", .{c.blend.slice()});
-                if (c.anim_dur_ms > 0) {
-                    try writer.print(";dur={d}ms", .{c.anim_dur_ms});
-                    if (c.anim_ease.len > 0) try writer.print(";ease={s}", .{c.anim_ease.slice()});
-                }
-                try writer.writeAll("\x1b\\");
             }
 
             if (caps.has_44300 and slot.pill_count > 0) {
@@ -755,8 +777,10 @@ pub const StatusLayerState = struct {
 
     /// Release all active layers cleanly on detach/exit/reload.
     pub fn freeAll(self: *StatusLayerState, writer: anytype) void {
+        var had_any = false;
         for (&self.slots) |*slot| {
             if (slot.active) {
+                had_any = true;
                 writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()}) catch {};
                 slot.active = false;
                 slot.pending = false;
@@ -765,8 +789,20 @@ pub const StatusLayerState = struct {
                 slot.name = .{};
             }
         }
+        if (had_any) {
+            writer.writeAll("\x1b]44600;clear;prefix=hexe.\x1b\\") catch {};
+        }
     }
 };
+
+fn uikitRoleForLayer(name: []const u8) []const u8 {
+    if (std.mem.startsWith(u8, name, "hexe.status")) return "bar";
+    if (std.mem.startsWith(u8, name, "hexe.float.tab")) return "pill";
+    if (std.mem.startsWith(u8, name, "hexe.float")) return "float";
+    if (std.mem.startsWith(u8, name, "hexe.popup")) return "modal";
+    if (std.mem.startsWith(u8, name, "hexe.notif")) return "toast";
+    return "panel";
+}
 
 fn writeSgrColor(out: *std.ArrayList(u8), alloc: std.mem.Allocator, prefix: u8, c: style_mod.Color, first: *bool) void {
     switch (c) {
