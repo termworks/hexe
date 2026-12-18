@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.36] - 2026-12-18
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Restore float padding and 44600 roles
+
 ## [0.8.35] - 2026-12-18
 
 ### <!-- 1 -->🐛 Bug Fixes
