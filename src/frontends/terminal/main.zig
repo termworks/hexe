@@ -334,8 +334,9 @@ pub fn run(terminal_args: TerminalArgs) !void {
         effective_log orelse "(none)",
     });
 
-    // Get terminal size.
+    // Get terminal size and probe outer OSC 44xxx capabilities before State/ses init.
     const size = terminal.getTermSize();
+    terminal.probeOuterExtOscIfNeeded();
 
     // Deferred LIFO exit code: runs AFTER state.deinit() and startup_error
     // output so failed non-interactive attaches exit cleanly with rc != 0 and

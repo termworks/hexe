@@ -119,7 +119,8 @@ pub fn handleBinaryRegister(self: *Server, fd: posix.fd_t, payload_len: u32, buf
         // environment instead of keeping the one it was first opened with. A
         // failed read leaves the previous value alone rather than dropping the
         // session back onto the daemon's environment.
-        if (pane_spawn.readFrontendEnv(client.allocator, reg.frontend_pid)) |env_blob| {
+        if (pane_spawn.readFrontendEnv(client.allocator, reg.frontend_pid)) |raw_blob| {
+            const env_blob = appendCapabilityExtOscEnv(client.allocator, raw_blob, reg.capability_flags);
             if (client.session_env) |old| client.allocator.free(old);
             client.session_env = env_blob;
             client_env.writeSnapshot(self.allocator, session_id, env_blob);
@@ -173,4 +174,33 @@ pub fn handleBinaryRegister(self: *Server, fd: posix.fd_t, payload_len: u32, buf
     // Send Registered response with resolved name
     const resp = wire.FrontendRegistered{ .name_len = @intCast(final_name.len) };
     self.replyOrCloseWithTrail(fd, .registered, std.mem.asBytes(&resp), final_name);
+}
+
+/// Append outer OSC 44xxx capability bits to the frontend's env blob.
+fn appendCapabilityExtOscEnv(allocator: std.mem.Allocator, raw_blob: []u8, cap_flags: u32) []u8 {
+    const has_44200 = (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44200) != 0;
+    const caps: core.outer_caps.OuterExtOscCaps = .{
+        .has_44200 = has_44200,
+        .has_44205 = has_44200 and (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44205) != 0,
+        .has_44300 = has_44200 and (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44300) != 0,
+    };
+    var spec_buf: [160]u8 = undefined;
+    const spec = caps.childExtOscSpec(&spec_buf);
+    const prefix = "TERM_EXT_OSC=";
+    const need_sep = raw_blob.len > 0 and raw_blob[raw_blob.len - 1] != 0;
+    const extra_len = (if (need_sep) @as(usize, 1) else 0) + prefix.len + spec.len + 1;
+    const out = allocator.alloc(u8, raw_blob.len + extra_len) catch return raw_blob;
+    @memcpy(out[0..raw_blob.len], raw_blob);
+    var pos = raw_blob.len;
+    if (need_sep) {
+        out[pos] = 0;
+        pos += 1;
+    }
+    @memcpy(out[pos .. pos + prefix.len], prefix);
+    pos += prefix.len;
+    @memcpy(out[pos .. pos + spec.len], spec);
+    pos += spec.len;
+    out[pos] = 0;
+    allocator.free(raw_blob);
+    return out;
 }

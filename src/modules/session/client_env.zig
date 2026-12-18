@@ -9,13 +9,17 @@ const pane_spawn = @import("pane_spawn.zig");
 pub const synced_keys = [_][]const u8{
     "WAYPIPE_SOCK",
     "WAYLAND_DISPLAY",
+    "WAYLAND_SOCKET",
     "DISPLAY",
+    "XAUTHORITY",
+    "HYPRLAND_INSTANCE_SIGNATURE",
     "SSH_AUTH_SOCK",
     "SSH_CONNECTION",
     "SSH_CLIENT",
     "SSH_TTY",
     "KITTY_WINDOW_ID",
     "TERM_PROGRAM",
+    "TERM_EXT_OSC",
     "COLORTERM",
 };
 

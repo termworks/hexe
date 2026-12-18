@@ -5,6 +5,7 @@ const ipc = @import("ipc.zig");
 const logging = @import("logging.zig");
 const session_model = @import("session_model.zig");
 const wire = @import("wire.zig");
+const outer_caps = @import("outer_caps.zig");
 const palette_mod = @import("palette.zig");
 const names_mod = @import("names.zig");
 const responses = @import("ses_client_responses.zig");
@@ -169,6 +170,10 @@ fn defaultCapabilityFlags(frontend_kind: wire.FrontendKind, transport_kind: wire
             flags |= wire.FrontendCapabilityFlag.mouse |
                 wire.FrontendCapabilityFlag.clipboard |
                 wire.FrontendCapabilityFlag.desktop_notify;
+            const caps = outer_caps.OuterExtOscCaps.fromEnv();
+            if (caps.has_44200) flags |= wire.FrontendCapabilityFlag.ext_osc_44200;
+            if (caps.has_44205) flags |= wire.FrontendCapabilityFlag.ext_osc_44205;
+            if (caps.has_44300) flags |= wire.FrontendCapabilityFlag.ext_osc_44300;
         },
         // No pixel renderer exists yet, so `pixel_render` is intentionally not
         // advertised — mirrors frontend_core `defaultCapabilities` (PLAN 3.2).

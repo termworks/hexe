@@ -1658,7 +1658,9 @@ pub fn handleInput(state: *State, input_bytes: []const u8) void {
     const merged_res = mergeStdinTail(state, effective_input);
     defer if (merged_res.owned) |m| state.allocator.free(m);
 
-    const osc_res = consumeOscReplyFromTerminal(state, merged_res.merged);
+    const ext_osc_res = consumeOuterExtOscReplies(state, merged_res.merged);
+    defer if (ext_osc_res.owned) |m| state.allocator.free(m);
+    const osc_res = consumeOscReplyFromTerminal(state, ext_osc_res.bytes);
     defer if (osc_res.owned) |m| state.allocator.free(m);
     const csi_res = consumeCsiReplyFromTerminal(state, osc_res.bytes);
     defer if (csi_res.owned) |m| state.allocator.free(m);
@@ -1771,6 +1773,75 @@ const OscConsumeResult = struct {
     bytes: []const u8,
     owned: ?[]u8 = null,
 };
+
+/// Consume outer terminal `OSC 44000;have;...` / `OSC 44200;have;...` capability replies.
+fn consumeOuterExtOscReplies(state: *State, inp: []const u8) OscConsumeResult {
+    const p44000 = "\x1b]44000;have;";
+    const p44200 = "\x1b]44200;have;";
+    if (std.mem.indexOf(u8, inp, p44000) == null and std.mem.indexOf(u8, inp, p44200) == null) {
+        return .{ .bytes = inp };
+    }
+
+    const out = state.allocator.alloc(u8, inp.len) catch return .{ .bytes = inp };
+    var out_i: usize = 0;
+    var consumed_any = false;
+    var i: usize = 0;
+    while (i < inp.len) {
+        const rest = inp[i..];
+        const is_44000 = std.mem.startsWith(u8, rest, p44000);
+        const is_44200 = !is_44000 and std.mem.startsWith(u8, rest, p44200);
+        if (is_44000 or is_44200) {
+            // Find ST (`\x1b\\`) or BEL (`\x07`) terminator.
+            var j: usize = 2;
+            var term_len: usize = 0;
+            while (j < rest.len) : (j += 1) {
+                if (rest[j] == 0x07) {
+                    term_len = 1;
+                    break;
+                }
+                if (rest[j] == 0x1b and j + 1 < rest.len and rest[j + 1] == '\\') {
+                    term_len = 2;
+                    break;
+                }
+            }
+            if (term_len > 0) {
+                const body = rest[2..j];
+                const prev = state.outer_ext_caps;
+                if (state.outer_ext_caps.applyOscReply(body)) {
+                    const changed = prev.has_44200 != state.outer_ext_caps.has_44200 or
+                        prev.has_44300 != state.outer_ext_caps.has_44300 or
+                        prev.has_44205 != state.outer_ext_caps.has_44205;
+                    if (changed) {
+                        @import("pane_output.zig").setOuterExtCaps(state.outer_ext_caps);
+                        if (state.outer_ext_caps.has_44200) {
+                            var spec_buf: [160]u8 = undefined;
+                            core.compat.setEnvVar("TERM_EXT_OSC", state.outer_ext_caps.childExtOscSpec(&spec_buf));
+                        }
+                        state.last_z0_valid = false;
+                        state.force_full_render = true;
+                        state.needs_render = true;
+                    }
+                }
+                consumed_any = true;
+                i += j + term_len;
+                continue;
+            }
+        }
+        out[out_i] = inp[i];
+        out_i += 1;
+        i += 1;
+    }
+
+    if (!consumed_any) {
+        state.allocator.free(out);
+        return .{ .bytes = inp };
+    }
+    if (out_i == 0) {
+        state.allocator.free(out);
+        return .{ .bytes = &[_]u8{} };
+    }
+    return .{ .bytes = out[0..out_i], .owned = out };
+}
 
 fn consumeOscReplyFromTerminal(state: *State, inp: []const u8) OscConsumeResult {
     harvestPendingOscReplies(state);

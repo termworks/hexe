@@ -371,6 +371,9 @@ pub const FrontendCapabilityFlag = struct {
     pub const desktop_notify: u32 = 1 << 5;
     pub const reconnect: u32 = 1 << 6;
     pub const remote_transport: u32 = 1 << 7;
+    pub const ext_osc_44200: u32 = 1 << 8;
+    pub const ext_osc_44205: u32 = 1 << 9;
+    pub const ext_osc_44300: u32 = 1 << 10;
 };
 
 /// Register: session_id[32] + keepalive(u8) + frontend_kind(u8) +
