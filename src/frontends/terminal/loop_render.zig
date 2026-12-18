@@ -403,6 +403,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
     const status_on_layer = !state.config.tabs.status.enabled or
         (use_glass_floats and (state.config.tabs.status.floating or state.config.tabs.status.layer == .on or state.status_layers.hasActiveStatusSlot()));
     const active_tab_idx = state.activeTabIndex();
+    state.status_layers.noteActiveTab(active_tab_idx);
     const cur_tab_check = &state.view.tab_views.items[active_tab_idx];
 
     var z0_cacheable = use_glass_floats and status_on_layer and

@@ -44,6 +44,8 @@ pub const StatusLayerState = struct {
     slots: [MAX_SLOTS]SlotState = @splat(.{}),
     float_ansi_scratch: std.ArrayList(u8) = .empty,
     float_row_scratch: std.ArrayList(u8) = .empty,
+    last_tab: ?usize = null,
+    suppress_anim: bool = false,
 
     pub const MAX_SLOTS: usize = 48;
     pub const MAX_DIFF_ROWS: usize = 256;
@@ -123,9 +125,19 @@ pub const StatusLayerState = struct {
     }
 
     pub fn beginFrame(self: *StatusLayerState) void {
+        self.suppress_anim = false;
         for (&self.slots) |*slot| {
             slot.pending = false;
         }
+    }
+
+    pub fn noteActiveTab(self: *StatusLayerState, active_tab: usize) void {
+        if (self.last_tab) |prev| {
+            if (prev != active_tab) self.suppress_anim = true;
+        } else {
+            self.suppress_anim = true;
+        }
+        self.last_tab = active_tab;
     }
 
     fn findOrAllocSlot(self: *StatusLayerState, name: []const u8) ?*SlotState {
@@ -637,11 +649,13 @@ pub const StatusLayerState = struct {
     pub fn flush(self: *StatusLayerState, writer: anytype, caps: core.outer_caps.OuterExtOscCaps) !void {
         if (!self.hasPendingWork()) return;
 
+        const anim_tail: []const u8 = if (self.suppress_anim) ";anim=0" else "";
+
         // Pass 1: free removed layers before allocating new ones.
         for (&self.slots) |*slot| {
             if (slot.active and !slot.pending) {
                 if (caps.has_44600 and uikitRoleForLayer(slot.name.slice()) != null) {
-                    try writer.print("\x1b]44600;del;id={s}\x1b\\", .{slot.name.slice()});
+                    try writer.print("\x1b]44600;del;id={s}{s}\x1b\\", .{ slot.name.slice(), anim_tail });
                 }
                 try writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()});
                 slot.active = false;
@@ -693,8 +707,8 @@ pub const StatusLayerState = struct {
                         if (uikitRoleForLayer(name)) |ui_role| {
                             const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
                             try writer.print(
-                                "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}\x1b\\",
-                                .{ name, ui_role, name, c.z, ui_state },
+                                "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}{s}\x1b\\",
+                                .{ name, ui_role, name, c.z, ui_state, anim_tail },
                             );
                         }
                     } else {
@@ -733,8 +747,8 @@ pub const StatusLayerState = struct {
                     if (uikitRoleForLayer(name)) |ui_role| {
                         const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
                         try writer.print(
-                            "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}\x1b\\",
-                            .{ name, ui_role, name, c.z, ui_state },
+                            "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}{s}\x1b\\",
+                            .{ name, ui_role, name, c.z, ui_state, anim_tail },
                         );
                     }
                 } else {
