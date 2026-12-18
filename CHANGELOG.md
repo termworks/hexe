@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.0] - 2026-12-18
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Skip float animations on tab switch
+
 ## [0.8.37] - 2026-12-18
 
 ### <!-- 1 -->🐛 Bug Fixes
