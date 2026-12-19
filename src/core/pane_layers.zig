@@ -699,6 +699,14 @@ pub fn computeOuterPlacement(
     };
 }
 
+fn effectiveUikitRole(l: *const PaneLayer) []const u8 {
+    if (l.uikit_role.len > 0) return l.uikit_role.slice();
+    const nm = l.name.slice();
+    if (std.mem.eql(u8, nm, "oslo.prompt")) return "prompt";
+    if (std.mem.eql(u8, nm, "oslo.prompt.right")) return "prompt_right";
+    return "";
+}
+
 pub fn formatOuterName(buf: *[32]u8, uuid: [32]u8, local_name: []const u8) []const u8 {
     var short_buf: [20]u8 = undefined;
     var short_len: usize = 0;
@@ -789,7 +797,8 @@ pub const PaneLayerProxy = struct {
                 slot.has_uikit = false;
             }
 
-            const use_uikit = caps.has_44600 and l.uikit_role.len > 0;
+            const ui_role = effectiveUikitRole(l);
+            const use_uikit = caps.has_44600 and ui_role.len > 0;
             var cfg_buf: [512]u8 = undefined;
             var cw = std.Io.Writer.fixed(&cfg_buf);
             try cw.print("layer={s};z={d};pin=1;vis=1", .{ outer_name, eff_z });
@@ -832,8 +841,8 @@ pub const PaneLayerProxy = struct {
                 const st_s = if (l.uikit_state.len > 0) l.uikit_state.slice() else "focused";
                 const uikit_slice = std.fmt.bufPrint(
                     &ubuf,
-                    "set;id={s};role={s};layer={s};z={d};state={s}",
-                    .{ outer_name, l.uikit_role.slice(), outer_name, eff_z, st_s },
+                    "set;id={s};role={s};layer={s};z={d};state={s};anim=0",
+                    .{ outer_name, ui_role, outer_name, eff_z, st_s },
                 ) catch "";
                 const uh = hashBytes(uikit_slice);
                 if (uikit_slice.len > 0 and uh != slot.uikit_hash) {
@@ -842,7 +851,7 @@ pub const PaneLayerProxy = struct {
                     slot.has_uikit = true;
                 }
             } else if (slot.has_uikit) {
-                try appendFmt(&self.pending, allocator, "\x1b]44600;del;id={s}\x1b\\", .{outer_name});
+                try appendFmt(&self.pending, allocator, "\x1b]44600;del;id={s};anim=0\x1b\\", .{outer_name});
                 slot.uikit_hash = 0;
                 slot.has_uikit = false;
             }
@@ -915,7 +924,7 @@ pub const PaneLayerProxy = struct {
                     try writer.print("\x1b]44300;del;id={s}_{d}\x1b\\", .{ s.outer_name.slice(), i });
                 }
                 if (s.has_uikit) {
-                    try writer.print("\x1b]44600;del;id={s}\x1b\\", .{s.outer_name.slice()});
+                    try writer.print("\x1b]44600;del;id={s};anim=0\x1b\\", .{s.outer_name.slice()});
                 }
                 try writer.print("\x1b]44200;free;layer={s}\x1b\\", .{s.outer_name.slice()});
                 s.* = .{};
