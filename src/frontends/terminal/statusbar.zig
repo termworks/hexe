@@ -219,6 +219,10 @@ fn emitStatusbarRedrawEventIfDue(state: *State, ctx: *const regions.RequestConte
     lua_events.emitWithState(state, rt, "statusbar_redraw");
 }
 
+fn statusLayersPossible(state: *const State, cfg: *const core.config.StatusBarConfig) bool {
+    return state.outer_ext_caps.has_44200 and cfg.layer != .off;
+}
+
 pub fn draw(
     renderer: *Renderer,
     state: *State,
@@ -239,7 +243,7 @@ pub fn draw(
     const y = state.statusBarRow();
     if (bar_w == 0) return;
 
-    const layers_possible = state.outer_ext_caps.has_44200 and cfg.layer != .off;
+    const layers_possible = statusLayersPossible(state, cfg);
     const modal_dim = state.popups.getActivePopup() != null;
 
     if (!(layers_possible and cfg.floating)) {
@@ -413,11 +417,14 @@ fn currentHits(state: *State, config: *const core.Config, term_width: u16, tabs:
     var tab_name_bufs: [16][96]u8 = undefined;
     const ctx = buildContext(state, tabs, active_tab, session_name, &tab_names, &tab_name_bufs);
 
+    const layers_possible = statusLayersPossible(state, cfg);
     const bar_x = state.statusBarX();
     const bar_w = state.statusBarWidth();
     var iter: HitIter = .{};
     if (!cfg.zonesEnabled()) {
-        const snap = registry.snapshot(specFor(cfg, cfg.view, bar_w, 1), ctx);
+        var spec = specFor(cfg, cfg.view, bar_w, 1);
+        spec.layer = layers_possible;
+        const snap = registry.snapshot(spec, ctx);
         iter.zones[0] = .{ .hits = snap.hits, .origin = bar_x, .width = bar_w };
         return iter;
     }
@@ -428,7 +435,9 @@ fn currentHits(state: *State, config: *const core.Config, term_width: u16, tabs:
         if (!slot.drawn) continue;
         const zone: layout.Zone = @enumFromInt(i);
         const view = zoneView(cfg, zone) orelse continue;
-        const snap = registry.snapshot(zoneSpec(cfg, zone, view, bar_w), ctx);
+        var spec = zoneSpec(cfg, zone, view, bar_w);
+        spec.layer = layers_possible;
+        const snap = registry.snapshot(spec, ctx);
         iter.zones[i] = .{ .hits = snap.hits, .origin = slot.x, .width = slot.width };
     }
     _ = term_width;
@@ -508,11 +517,14 @@ pub fn tabSpan(
     var ctx_tab_bufs: [16][96]u8 = undefined;
     const ctx = buildContext(state, tabs, active_tab, session_name, &ctx_tabs, &ctx_tab_bufs);
 
+    const layers_possible = statusLayersPossible(state, cfg);
     const bar_x = state.statusBarX();
     const bar_w = state.statusBarWidth();
     var spans: [16]TabSpan = undefined;
     if (!cfg.zonesEnabled()) {
-        const snap = registry.snapshot(specFor(cfg, cfg.view, bar_w, 1), ctx);
+        var spec = specFor(cfg, cfg.view, bar_w, 1);
+        spec.layer = layers_possible;
+        const snap = registry.snapshot(spec, ctx);
         if (snap.done and snap.runs.len > 0 and matchTabRunSpans(snap.runs, bar_x, bar_w, tab_names[0..count], spans[0..count])) {
             for (0..count) |k| {
                 if (tab_indices[k] == target_tab) return spans[k];
@@ -527,7 +539,9 @@ pub fn tabSpan(
         if (!slot.drawn or slot.width == 0) continue;
         const zone: layout.Zone = @enumFromInt(zi);
         const view = zoneView(cfg, zone) orelse continue;
-        const snap = registry.snapshot(zoneSpec(cfg, zone, view, bar_w), ctx);
+        var spec = zoneSpec(cfg, zone, view, bar_w);
+        spec.layer = layers_possible;
+        const snap = registry.snapshot(spec, ctx);
         if (!snap.done or snap.runs.len == 0) continue;
         if (!matchTabRunSpans(snap.runs, slot.x, slot.width, tab_names[0..count], spans[0..count])) continue;
         for (0..count) |k| {
@@ -581,12 +595,15 @@ fn hitTestTabByRuns(
     var ctx_tab_bufs: [16][96]u8 = undefined;
     const ctx = buildContext(state, tabs, active_tab, session_name, &ctx_tabs, &ctx_tab_bufs);
 
+    const layers_possible = statusLayersPossible(state, cfg);
     const bar_x = state.statusBarX();
     const bar_w = state.statusBarWidth();
     _ = term_width;
     var spans: [16]TabSpan = undefined;
     if (!cfg.zonesEnabled()) {
-        const snap = registry.snapshot(specFor(cfg, cfg.view, bar_w, 1), ctx);
+        var spec = specFor(cfg, cfg.view, bar_w, 1);
+        spec.layer = layers_possible;
+        const snap = registry.snapshot(spec, ctx);
         if (!snap.done or snap.runs.len == 0) return null;
         if (!matchTabRunSpans(snap.runs, bar_x, bar_w, tab_names[0..count], spans[0..count])) return null;
         for (0..count) |k| {
@@ -602,7 +619,9 @@ fn hitTestTabByRuns(
         if (!slot.drawn or slot.width == 0) continue;
         const zone: layout.Zone = @enumFromInt(zi);
         const view = zoneView(cfg, zone) orelse continue;
-        const snap = registry.snapshot(zoneSpec(cfg, zone, view, bar_w), ctx);
+        var spec = zoneSpec(cfg, zone, view, bar_w);
+        spec.layer = layers_possible;
+        const snap = registry.snapshot(spec, ctx);
         if (!snap.done or snap.runs.len == 0) continue;
         if (!matchTabRunSpans(snap.runs, slot.x, slot.width, tab_names[0..count], spans[0..count])) continue;
         for (0..count) |k| {

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.2] - 2026-12-19
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Keep layer flag on hover snapshots
+
 ## [0.9.1] - 2026-12-19
 
 ### <!-- 1 -->🐛 Bug Fixes
