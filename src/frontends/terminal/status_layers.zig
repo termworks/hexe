@@ -158,6 +158,58 @@ pub const StatusLayerState = struct {
         return null;
     }
 
+    /// Stage the full-width status bar container underneath zone islands (`z = 38`).
+    pub fn stageStatusBarBg(
+        self: *StatusLayerState,
+        x: u16,
+        y: u16,
+        width: u16,
+        modal_dim: bool,
+    ) void {
+        if (width == 0) return;
+
+        const name = regions.FixedStr.fromSlice("hexe.status");
+        const slot = self.findOrAllocSlot("hexe.status") orelse return;
+        var chrome = defaultChrome("hexe.status");
+        chrome.z = 38;
+        chrome.pad_x = 10;
+        chrome.pad_y = 5;
+
+        slot.name = name;
+        slot.x = x;
+        slot.y = y;
+        slot.width = width;
+        slot.height = 1;
+        slot.has_cells = false;
+        slot.ba_auto = false;
+        slot.cursor_vis = false;
+        slot.dimmed = modal_dim;
+        slot.unfocused = false;
+        slot.chrome = chrome;
+        slot.pill_count = 0;
+        slot.ansi.clearRetainingCapacity();
+
+        var h = std.hash.Wyhash.init(0x51a7b9);
+        h.update(slot.name.slice());
+        h.update(std.mem.asBytes(&slot.x));
+        h.update(std.mem.asBytes(&slot.y));
+        h.update(std.mem.asBytes(&slot.width));
+        h.update(std.mem.asBytes(&slot.height));
+        h.update(std.mem.asBytes(&slot.has_cells));
+        h.update(std.mem.asBytes(&slot.dimmed));
+        hashLayerChrome(&h, &slot.chrome);
+        const digest = h.final();
+
+        slot.pending = true;
+        if (!slot.active or digest != slot.last_hash) {
+            slot.last_hash = digest;
+            slot.cfg_dirty = true;
+            slot.cells_dirty = false;
+            slot.delta_cells = false;
+            slot.dirty = true;
+        }
+    }
+
     pub fn stageSlot(
         self: *StatusLayerState,
         default_name: []const u8,
@@ -175,6 +227,17 @@ pub const StatusLayerState = struct {
         var chrome = chrome_opt orelse defaultChrome(default_name);
         if (chrome.name.len == 0) chrome.name = regions.FixedStr.fromSlice(default_name);
         if (chrome.z < 30 or chrome.z > 49) chrome.z = 40;
+        if (std.mem.startsWith(u8, chrome.name.slice(), "hexe.status.")) {
+            chrome.z = 40;
+            chrome.pad_x = 6;
+            chrome.pad_y = 2;
+            chrome.backdrop_blur = 0;
+            chrome.shadow = 0;
+            chrome.shadow_a = 0;
+        } else if (std.mem.eql(u8, chrome.name.slice(), "hexe.status")) {
+            chrome.pad_x = @max(chrome.pad_x, 10);
+            chrome.pad_y = @max(chrome.pad_y, 5);
+        }
 
         const slot = self.findOrAllocSlot(chrome.name.slice()) orelse return;
         slot.name = chrome.name;
@@ -847,7 +910,8 @@ pub const StatusLayerState = struct {
 
 fn uikitRoleForLayer(name: []const u8) ?[]const u8 {
     if (std.mem.startsWith(u8, name, "hexe.fcells")) return null;
-    if (std.mem.startsWith(u8, name, "hexe.status")) return "bar";
+    if (std.mem.eql(u8, name, "hexe.status")) return "bar";
+    if (std.mem.startsWith(u8, name, "hexe.status.")) return "bar_island";
     if (std.mem.startsWith(u8, name, "hexe.ftitle") or std.mem.startsWith(u8, name, "hexe.float.tab")) return "pill";
     if (std.mem.startsWith(u8, name, "hexe.float")) return "float";
     if (std.mem.startsWith(u8, name, "hexe.popup")) return "modal";
@@ -915,19 +979,23 @@ test "StatusLayerState emits differential OSC 44200/44201/44300 and frees cleanl
     const caps: core.outer_caps.OuterExtOscCaps = .{ .has_44200 = true, .has_44300 = true, .has_44205 = true };
 
     st.beginFrame();
+    st.stageStatusBarBg(0, 23, 80, false);
     st.stageSlot("hexe.status.left", 1, 23, 6, &runs, null, &pills, false, false);
 
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
     try st.flush(&out.writer, caps);
     const first_bytes = out.written();
+    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44200;alloc;name=hexe.status;z=38;pin=1;quiet=1\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "backdrop_blur=14;radius=10;pad_x=10;pad_y=5") != null);
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44200;alloc;name=hexe.status.left;z=40;pin=1;quiet=1\x1b\\") != null);
-    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "backdrop_blur=14;radius=10") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "backdrop_blur=0;radius=10;pad_x=6;pad_y=2") != null);
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44300;rect;id=hexe.status.left_p0;layer=hexe.status.left;z=-1") != null);
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44201;use;layer=hexe.status.left;own_cursor=1\x1b\\") != null);
 
     // Identical next frame emits nothing.
     st.beginFrame();
+    st.stageStatusBarBg(0, 23, 80, false);
     st.stageSlot("hexe.status.left", 1, 23, 6, &runs, null, &pills, false, false);
     var out2: std.Io.Writer.Allocating = .init(alloc);
     defer out2.deinit();
@@ -939,6 +1007,7 @@ test "StatusLayerState emits differential OSC 44200/44201/44300 and frees cleanl
     var out3: std.Io.Writer.Allocating = .init(alloc);
     defer out3.deinit();
     try st.flush(&out3.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, out3.written(), "\x1b]44200;free;layer=hexe.status\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, out3.written(), "\x1b]44200;free;layer=hexe.status.left\x1b\\") != null);
 }
 
@@ -1076,6 +1145,9 @@ test "StatusLayerState OSC 44600 maps float card, skips fcells, and tags roles/f
     const uuid = "dddddddddddddddddddddddddddddddd".*;
 
     st.beginFrame();
+    st.stageStatusBarBg(0, 23, 80, false);
+    const sruns = [_]regions.Run{.{ .text = " tab ", .style = .{} }};
+    st.stageSlot("hexe.status.left", 1, 23, 5, &sruns, null, &.{}, false, false);
     st.stageFloatCard(uuid, 10, 5, 40, 12, true);
     st.stageFloatCells(uuid, 10, 5, 40, 12, true, "hello", true, 5, 0, 1);
     st.stageFloatTitlePill(uuid, 10, 17, 10, false, "float D", &.{});
@@ -1084,6 +1156,8 @@ test "StatusLayerState OSC 44600 maps float card, skips fcells, and tags roles/f
     defer out.deinit();
     try st.flush(&out.writer, caps);
     const w = out.written();
+    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.status;role=bar;layer=hexe.status;z=38;state=focused") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.status.left;role=bar_island;layer=hexe.status.left;z=40;state=focused") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.float.dddddd;role=float;layer=hexe.float.dddddd;z=25;state=focused") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "pad_x=16;pad_y=10") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.fcells.dddddd") == null);

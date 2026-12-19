@@ -924,11 +924,15 @@ pub fn computeOuterPlacement(
 
     var pad_x = layer.pad_x;
     var pad_y = layer.pad_y;
+    const is_inner_prompt = std.mem.eql(u8, layer.name.slice(), "oslo.prompt.left") or
+        std.mem.eql(u8, layer.name.slice(), "oslo.prompt.right");
     if ((vp.has_left_split and x0 == 0) or (vp.has_right_split and x1 == vp.w)) {
-        if (pad_x) |px| pad_x = @min(px, 2);
+        const cap_x: u8 = if (is_inner_prompt) 0 else 3;
+        if (pad_x) |px| pad_x = @min(px, cap_x);
     }
     if ((vp.has_top_split and y0 == 0) or (vp.has_bottom_split and y1 == vp.h)) {
-        if (pad_y) |py| pad_y = @min(py, 1);
+        const cap_y: u8 = if (is_inner_prompt) 0 else 3;
+        if (pad_y) |py| pad_y = @min(py, cap_y);
     }
 
     return .{
@@ -947,6 +951,7 @@ fn effectiveUikitRole(l: *const PaneLayer) []const u8 {
     if (l.uikit_role.len > 0) return l.uikit_role.slice();
     const nm = l.name.slice();
     if (std.mem.eql(u8, nm, "oslo.prompt")) return "prompt";
+    if (std.mem.eql(u8, nm, "oslo.prompt.left")) return "prompt_left";
     if (std.mem.eql(u8, nm, "oslo.prompt.right")) return "prompt_right";
     return "";
 }
