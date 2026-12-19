@@ -239,6 +239,250 @@ pub const PaneLayerStore = struct {
         self.dirty = true;
     }
 
+    pub fn hasAny(self: *const PaneLayerStore) bool {
+        for ([_]*const ScreenTable{ &self.main, &self.alt }) |tbl| {
+            for (tbl.layers) |l| if (l.active) return true;
+            for (tbl.pills) |p| if (p.active) return true;
+        }
+        return false;
+    }
+
+    pub fn shiftAnchorSrows(self: *PaneLayerStore, delta: i64) void {
+        if (delta == 0) return;
+        for (&self.main.layers) |*l| {
+            if (l.active and l.has_anchor_srow) {
+                l.anchor_srow = @max(@as(i64, 0), l.anchor_srow + delta);
+                self.dirty = true;
+            }
+        }
+    }
+
+    const SNAP_MAGIC = "HXPL";
+    const SNAP_VERSION: u8 = 1;
+
+    fn writeInt(out: *std.ArrayList(u8), allocator: std.mem.Allocator, comptime T: type, v: T) !void {
+        var buf: [@sizeOf(T)]u8 = undefined;
+        std.mem.writeInt(T, &buf, v, .little);
+        try out.appendSlice(allocator, &buf);
+    }
+
+    fn writeStr(out: *std.ArrayList(u8), allocator: std.mem.Allocator, s: []const u8) !void {
+        const n: u8 = @intCast(@min(s.len, 255));
+        try out.append(allocator, n);
+        if (n > 0) try out.appendSlice(allocator, s[0..n]);
+    }
+
+    fn readBytes(data: []const u8, pos: *usize, n: usize) ![]const u8 {
+        if (pos.* + n > data.len) return error.InvalidSnapshot;
+        const slice = data[pos.* .. pos.* + n];
+        pos.* += n;
+        return slice;
+    }
+
+    fn readInt(data: []const u8, pos: *usize, comptime T: type) !T {
+        const slice = try readBytes(data, pos, @sizeOf(T));
+        return std.mem.readInt(T, slice[0..@sizeOf(T)], .little);
+    }
+
+    fn readFixedStr(comptime N: usize, data: []const u8, pos: *usize, dst: *FixedStr(N)) !void {
+        const n = try readInt(data, pos, u8);
+        const slice = try readBytes(data, pos, n);
+        dst.set(slice);
+    }
+
+    fn encodeTable(out: *std.ArrayList(u8), allocator: std.mem.Allocator, tbl: *const ScreenTable) !void {
+        var lcount: u8 = 0;
+        for (tbl.layers) |l| if (l.active) {
+            lcount += 1;
+        };
+        try out.append(allocator, lcount);
+        for (tbl.layers, 0..) |l, idx| {
+            if (!l.active) continue;
+            try out.append(allocator, @intCast(idx));
+            try out.append(allocator, l.id);
+            try writeInt(out, allocator, i16, l.z);
+            const flags: u8 =
+                (@as(u8, @intFromBool(l.pin)) << 0) |
+                (@as(u8, @intFromBool(l.vis)) << 1) |
+                (@as(u8, @intFromBool(l.local_coords)) << 2) |
+                (@as(u8, @intFromBool(l.clip)) << 3) |
+                (@as(u8, @intFromBool(l.has_anchor_srow)) << 4);
+            try out.append(allocator, flags);
+            try writeInt(out, allocator, i32, l.rx);
+            try writeInt(out, allocator, i32, l.ry);
+            try writeInt(out, allocator, i32, l.rw);
+            try writeInt(out, allocator, i32, l.rh);
+            try writeInt(out, allocator, i64, l.anchor_srow);
+            try writeStr(out, allocator, l.name.slice());
+            try writeStr(out, allocator, l.panel_bg.slice());
+            try writeStr(out, allocator, l.panel_bg2.slice());
+            try writeStr(out, allocator, l.panel_grad.slice());
+            try writeStr(out, allocator, l.border.slice());
+            try writeStr(out, allocator, l.shadow.slice());
+            try writeStr(out, allocator, l.shader.slice());
+            try writeStr(out, allocator, l.dur.slice());
+            try writeStr(out, allocator, l.ease.slice());
+            try writeStr(out, allocator, l.uikit_role.slice());
+            try writeStr(out, allocator, l.uikit_state.slice());
+            var opt_mask: u16 = 0;
+            if (l.panel_a != null) opt_mask |= 1 << 0;
+            if (l.backdrop_blur != null) opt_mask |= 1 << 1;
+            if (l.border_a != null) opt_mask |= 1 << 2;
+            if (l.border_w != null) opt_mask |= 1 << 3;
+            if (l.radius != null) opt_mask |= 1 << 4;
+            if (l.pad_x != null) opt_mask |= 1 << 5;
+            if (l.pad_y != null) opt_mask |= 1 << 6;
+            if (l.shadow_a != null) opt_mask |= 1 << 7;
+            if (l.shadow_x != null) opt_mask |= 1 << 8;
+            if (l.shadow_y != null) opt_mask |= 1 << 9;
+            if (l.shadow_blur != null) opt_mask |= 1 << 10;
+            try writeInt(out, allocator, u16, opt_mask);
+            if (l.panel_a) |v| try out.append(allocator, v);
+            if (l.backdrop_blur) |v| try out.append(allocator, v);
+            if (l.border_a) |v| try out.append(allocator, v);
+            if (l.border_w) |v| try out.append(allocator, v);
+            if (l.radius) |v| try out.append(allocator, v);
+            if (l.pad_x) |v| try out.append(allocator, v);
+            if (l.pad_y) |v| try out.append(allocator, v);
+            if (l.shadow_a) |v| try out.append(allocator, v);
+            if (l.shadow_x) |v| try out.append(allocator, @bitCast(v));
+            if (l.shadow_y) |v| try out.append(allocator, @bitCast(v));
+            if (l.shadow_blur) |v| try out.append(allocator, v);
+            try writeInt(out, allocator, u16, l.content_len);
+            if (l.content_len > 0) try out.appendSlice(allocator, l.contentSlice());
+        }
+
+        var pcount: u8 = 0;
+        for (tbl.pills) |p| if (p.active) {
+            pcount += 1;
+        };
+        try out.append(allocator, pcount);
+        for (tbl.pills, 0..) |p, idx| {
+            if (!p.active) continue;
+            try out.append(allocator, @intCast(idx));
+            try writeInt(out, allocator, i16, p.z);
+            try out.append(allocator, @intFromBool(p.pin));
+            try writeInt(out, allocator, i32, p.x);
+            try writeInt(out, allocator, i32, p.y);
+            try writeInt(out, allocator, i32, p.w);
+            try writeInt(out, allocator, i32, p.h);
+            try out.append(allocator, p.fill_a);
+            try out.append(allocator, p.radius);
+            try out.append(allocator, p.pad_x);
+            try out.append(allocator, p.pad_y);
+            try out.append(allocator, p.border_a);
+            try out.append(allocator, p.border_w);
+            try writeStr(out, allocator, p.id.slice());
+            try writeStr(out, allocator, p.layer.slice());
+            try writeStr(out, allocator, p.fill.slice());
+            try writeStr(out, allocator, p.border.slice());
+        }
+    }
+
+    fn decodeTable(data: []const u8, pos: *usize, tbl: *ScreenTable) !void {
+        const lcount = try readInt(data, pos, u8);
+        if (lcount > MAX_PANE_LAYERS) return error.InvalidSnapshot;
+        var li: u8 = 0;
+        while (li < lcount) : (li += 1) {
+            const idx = try readInt(data, pos, u8);
+            if (idx >= MAX_PANE_LAYERS) return error.InvalidSnapshot;
+            var l: PaneLayer = .{ .active = true };
+            l.id = try readInt(data, pos, u8);
+            l.z = try readInt(data, pos, i16);
+            const flags = try readInt(data, pos, u8);
+            l.pin = (flags & (1 << 0)) != 0;
+            l.vis = (flags & (1 << 1)) != 0;
+            l.local_coords = (flags & (1 << 2)) != 0;
+            l.clip = (flags & (1 << 3)) != 0;
+            l.has_anchor_srow = (flags & (1 << 4)) != 0;
+            l.rx = try readInt(data, pos, i32);
+            l.ry = try readInt(data, pos, i32);
+            l.rw = try readInt(data, pos, i32);
+            l.rh = try readInt(data, pos, i32);
+            l.anchor_srow = try readInt(data, pos, i64);
+            try readFixedStr(32, data, pos, &l.name);
+            try readFixedStr(16, data, pos, &l.panel_bg);
+            try readFixedStr(16, data, pos, &l.panel_bg2);
+            try readFixedStr(8, data, pos, &l.panel_grad);
+            try readFixedStr(16, data, pos, &l.border);
+            try readFixedStr(16, data, pos, &l.shadow);
+            try readFixedStr(64, data, pos, &l.shader);
+            try readFixedStr(16, data, pos, &l.dur);
+            try readFixedStr(16, data, pos, &l.ease);
+            try readFixedStr(24, data, pos, &l.uikit_role);
+            try readFixedStr(16, data, pos, &l.uikit_state);
+            const opt_mask = try readInt(data, pos, u16);
+            if ((opt_mask & (1 << 0)) != 0) l.panel_a = try readInt(data, pos, u8);
+            if ((opt_mask & (1 << 1)) != 0) l.backdrop_blur = try readInt(data, pos, u8);
+            if ((opt_mask & (1 << 2)) != 0) l.border_a = try readInt(data, pos, u8);
+            if ((opt_mask & (1 << 3)) != 0) l.border_w = try readInt(data, pos, u8);
+            if ((opt_mask & (1 << 4)) != 0) l.radius = try readInt(data, pos, u8);
+            if ((opt_mask & (1 << 5)) != 0) l.pad_x = try readInt(data, pos, u8);
+            if ((opt_mask & (1 << 6)) != 0) l.pad_y = try readInt(data, pos, u8);
+            if ((opt_mask & (1 << 7)) != 0) l.shadow_a = try readInt(data, pos, u8);
+            if ((opt_mask & (1 << 8)) != 0) l.shadow_x = @bitCast(try readInt(data, pos, u8));
+            if ((opt_mask & (1 << 9)) != 0) l.shadow_y = @bitCast(try readInt(data, pos, u8));
+            if ((opt_mask & (1 << 10)) != 0) l.shadow_blur = try readInt(data, pos, u8);
+            const clen = try readInt(data, pos, u16);
+            if (clen > l.content_buf.len) return error.InvalidSnapshot;
+            const cslice = try readBytes(data, pos, clen);
+            if (clen > 0) {
+                @memcpy(l.content_buf[0..clen], cslice);
+                l.content_len = clen;
+                l.content_hash = hashBytes(l.contentSlice());
+            }
+            tbl.layers[idx] = l;
+        }
+
+        const pcount = try readInt(data, pos, u8);
+        if (pcount > MAX_PANE_PILLS) return error.InvalidSnapshot;
+        var pi: u8 = 0;
+        while (pi < pcount) : (pi += 1) {
+            const idx = try readInt(data, pos, u8);
+            if (idx >= MAX_PANE_PILLS) return error.InvalidSnapshot;
+            var p: PanePill = .{ .active = true };
+            p.z = try readInt(data, pos, i16);
+            p.pin = (try readInt(data, pos, u8)) != 0;
+            p.x = try readInt(data, pos, i32);
+            p.y = try readInt(data, pos, i32);
+            p.w = try readInt(data, pos, i32);
+            p.h = try readInt(data, pos, i32);
+            p.fill_a = try readInt(data, pos, u8);
+            p.radius = try readInt(data, pos, u8);
+            p.pad_x = try readInt(data, pos, u8);
+            p.pad_y = try readInt(data, pos, u8);
+            p.border_a = try readInt(data, pos, u8);
+            p.border_w = try readInt(data, pos, u8);
+            try readFixedStr(32, data, pos, &p.id);
+            try readFixedStr(32, data, pos, &p.layer);
+            try readFixedStr(16, data, pos, &p.fill);
+            try readFixedStr(16, data, pos, &p.border);
+            tbl.pills[idx] = p;
+        }
+    }
+
+    pub fn encodeSnapshot(self: *const PaneLayerStore, allocator: std.mem.Allocator) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(allocator);
+        try out.appendSlice(allocator, SNAP_MAGIC);
+        try out.append(allocator, SNAP_VERSION);
+        try encodeTable(&out, allocator, &self.main);
+        try encodeTable(&out, allocator, &self.alt);
+        return out.toOwnedSlice(allocator);
+    }
+
+    pub fn decodeSnapshot(data: []const u8) !PaneLayerStore {
+        var pos: usize = 0;
+        const magic = try readBytes(data, &pos, SNAP_MAGIC.len);
+        if (!std.mem.eql(u8, magic, SNAP_MAGIC)) return error.InvalidSnapshot;
+        const ver = try readInt(data, &pos, u8);
+        if (ver != SNAP_VERSION) return error.InvalidSnapshot;
+        var store: PaneLayerStore = .{ .dirty = true };
+        try decodeTable(data, &pos, &store.main);
+        try decodeTable(data, &pos, &store.alt);
+        return store;
+    }
+
     pub fn isCapturingOverlay(self: *const PaneLayerStore, in_alt: bool) bool {
         return self.tableConst(in_alt).draw_target != null;
     }
@@ -1027,4 +1271,43 @@ test "PaneLayerStore translates cur anchor, clamps z, isolates alt-screen, and h
     var vp_alt = vp;
     vp_alt.in_alt = true;
     try std.testing.expect(computeOuterPlacement(&store.alt.layers[0], vp_alt, &.{}) == null);
+}
+
+test "PaneLayerStore snapshot roundtrips layers, pills, uikit, and overlay content" {
+    const allocator = std.testing.allocator;
+    var src = PaneLayerStore{};
+    _ = src.applyOsc44200("alloc;name=oslo.prompt;z=-15;pin=0;quiet=1", false, 0, 4, 20, 80, 24);
+    _ = src.applyOsc44200(
+        "cfg;layer=oslo.prompt;rx=0c;ry=cur-0c;rw=80c;rh=1c;panel_bg=bg+8;panel_a=76;backdrop_blur=14;pad_x=8;pad_y=2",
+        false,
+        0,
+        4,
+        20,
+        80,
+        24,
+    );
+    try std.testing.expect(src.applyOsc44600("set;id=oslo.prompt;role=prompt;layer=oslo.prompt;state=focused", false));
+    src.applyOsc44300("rect;id=p0;layer=oslo.prompt;z=-14;x=0;y=0;w=10;h=1;fill=p1;fa=100;r=4", false);
+    _ = src.applyOsc44200("alloc;name=oslo.prompt.right;z=15;pin=0;quiet=1", false, 0, 4, 20, 80, 24);
+    src.applyOsc44201("use;layer=oslo.prompt.right", false);
+    try std.testing.expect(src.captureOverlayBytes("\x1b[32mok\x1b[0m", false));
+    src.applyOsc44201("end", false);
+
+    try std.testing.expect(src.hasAny());
+    const encoded = try src.encodeSnapshot(allocator);
+    defer allocator.free(encoded);
+
+    var dst = try PaneLayerStore.decodeSnapshot(encoded);
+    try std.testing.expect(dst.hasAny());
+    try std.testing.expectEqualStrings("oslo.prompt", dst.main.layers[0].name.slice());
+    try std.testing.expectEqual(@as(i64, 24), dst.main.layers[0].anchor_srow);
+    try std.testing.expectEqualStrings("prompt", dst.main.layers[0].uikit_role.slice());
+    try std.testing.expectEqualStrings("focused", dst.main.layers[0].uikit_state.slice());
+    try std.testing.expectEqual(@as(?u8, 76), dst.main.layers[0].panel_a);
+    try std.testing.expectEqualStrings("p1", dst.main.pills[0].fill.slice());
+    try std.testing.expectEqual(@as(i32, 10), dst.main.pills[0].w);
+    try std.testing.expectEqualStrings("\x1b[32mok\x1b[0m", dst.main.layers[1].contentSlice());
+
+    dst.shiftAnchorSrows(-3);
+    try std.testing.expectEqual(@as(i64, 21), dst.main.layers[0].anchor_srow);
 }

@@ -260,6 +260,13 @@ pub const Pane = struct {
         };
     }
 
+    fn vtScrollbackRows(self: *const Pane) i64 {
+        const screen = self.vt.terminal.screens.active;
+        const total: i64 = @intCast(screen.pages.total_rows);
+        const active: i64 = @intCast(screen.pages.rows);
+        return @max(@as(i64, 0), total - active);
+    }
+
     pub fn applyPendingSnapshot(self: *Pane) bool {
         defer {
             self.snapshot_buf.clearAndFree(self.allocator);
@@ -273,7 +280,10 @@ pub const Pane = struct {
             return false;
         };
         if (self.width > 0 and self.height > 0 and (self.vt.width != self.width or self.vt.height != self.height)) {
+            const pre_srow = self.vtScrollbackRows() + @as(i64, @intCast(self.vt.getCursor().y));
             self.vt.resize(self.width, self.height) catch {};
+            const post_srow = self.vtScrollbackRows() + @as(i64, @intCast(self.vt.getCursor().y));
+            self.pane_layers.shiftAnchorSrows(post_srow - pre_srow);
             const dropped = self.vt.takePtyResponses();
             if (dropped.len > 0) self.vt.allocator.free(dropped);
             self.syncBackendSize();
@@ -375,6 +385,7 @@ pub const Pane = struct {
 
         self.did_clear = false;
         self.did_full_clear = false;
+        self.pane_layers.resetAll();
         self.focus_reported = null;
         self.focus_sync_needed = false;
         self.esc_tail = .{ 0, 0, 0 };
@@ -411,6 +422,7 @@ pub const Pane = struct {
     pub fn feedPodOutput(self: *Pane, data: []const u8) void {
         self.did_clear = false;
         self.did_full_clear = false;
+        self.pane_layers.resetAll();
         self.focus_reported = null;
         self.focus_sync_needed = false;
         pane_output.feedOutput(self, data);

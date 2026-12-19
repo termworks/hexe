@@ -538,8 +538,9 @@ const Pod = struct {
     osc7_scanner: Osc7Scanner = .{},
     osc7_cwd: ?[]u8 = null,
     status_state: core.pane_status.State = .{},
+    pane_layers: core.pane_layers.PaneLayerStore = .{},
     osc_state: PodOscState = .idle,
-    osc_buf: [512]u8 = undefined,
+    osc_buf: [2048]u8 = undefined,
     osc_len: usize = 0,
     vt_client_ever_attached: bool = false,
 
@@ -663,6 +664,7 @@ const Pod = struct {
         const old = self.password_mode;
         applyPasswordMode(self.vt, &self.has_vt_output, &self.scrollback_truncated, &self.password_mode, enabled);
         if (old == self.password_mode) return;
+        if (enabled) self.pane_layers.resetAll();
         debugLog("password_mode: {}", .{enabled});
 
         // Tell observers, so a recorder stops writing keystrokes into its cast
@@ -1969,10 +1971,45 @@ const Pod = struct {
         if (dropped) self.publishObservers();
     }
 
+    fn podScrollbackRows(self: *const Pod) i64 {
+        const screen = self.vt.terminal.screens.active;
+        const total: i64 = @intCast(screen.pages.total_rows);
+        const active: i64 = @intCast(screen.pages.rows);
+        return @max(@as(i64, 0), total - active);
+    }
+
+    fn feedPodVtPlain(self: *Pod, data: []const u8) void {
+        if (data.len == 0) return;
+        if (self.pane_layers.captureOverlayBytes(data, self.vt.inAltScreen())) return;
+        self.vt.feed(data) catch {};
+    }
+
     fn applyPodOsc(self: *Pod, seq: []const u8) bool {
         const semi = std.mem.indexOfScalar(u8, seq, ';') orelse return false;
         const code = std.fmt.parseInt(u32, seq[0..semi], 10) catch return false;
         const params = seq[semi + 1 ..];
+
+        if (code == 44200) {
+            const cur = self.vt.getCursor();
+            const sb = self.podScrollbackRows();
+            _ = self.pane_layers.applyOsc44200(params, self.vt.inAltScreen(), cur.x, cur.y, sb, self.vt.width, self.vt.height);
+            return true;
+        }
+        if (code == 44201) {
+            self.pane_layers.applyOsc44201(params, self.vt.inAltScreen());
+            return true;
+        }
+        if (code == 44205) {
+            self.pane_layers.applyOsc44205(params, self.vt.inAltScreen());
+            return true;
+        }
+        if (code == 44300) {
+            self.pane_layers.applyOsc44300(params, self.vt.inAltScreen());
+            return true;
+        }
+        if (code == 44600) {
+            return self.pane_layers.applyOsc44600(params, self.vt.inAltScreen());
+        }
 
         if (code == core.stretch.OSC) {
             switch (self.vt.stretch.apply(params)) {
@@ -2014,7 +2051,7 @@ const Pod = struct {
 
     fn feedPodVt(self: *Pod, data: []const u8) void {
         if (self.osc_state == .idle and std.mem.indexOfScalar(u8, data, 0x1b) == null) {
-            self.vt.feed(data) catch {};
+            self.feedPodVtPlain(data);
             return;
         }
 
@@ -2025,7 +2062,7 @@ const Pod = struct {
             switch (self.osc_state) {
                 .idle => {
                     if (b == 0x1b) {
-                        if (i > plain_start) self.vt.feed(data[plain_start..i]) catch {};
+                        if (i > plain_start) self.feedPodVtPlain(data[plain_start..i]);
                         self.osc_state = .saw_esc;
                         plain_start = i + 1;
                     }
@@ -2037,11 +2074,11 @@ const Pod = struct {
                         plain_start = i + 1;
                     } else if (b == 0x1b) {
                         const esc = [_]u8{0x1b};
-                        self.vt.feed(&esc) catch {};
+                        self.feedPodVtPlain(&esc);
                         plain_start = i + 1;
                     } else {
                         const esc_pair = [_]u8{ 0x1b, b };
-                        self.vt.feed(&esc_pair) catch {};
+                        self.feedPodVtPlain(&esc_pair);
                         self.osc_state = .idle;
                         plain_start = i + 1;
                     }
@@ -2051,15 +2088,15 @@ const Pod = struct {
                         self.osc_len = 0;
                         self.osc_state = .idle;
                         const cur = [_]u8{b};
-                        self.vt.feed(&cur) catch {};
+                        self.feedPodVtPlain(&cur);
                         plain_start = i + 1;
                     } else if (b == 0x07) {
                         const seq = self.osc_buf[0..self.osc_len];
                         if (!self.applyPodOsc(seq)) {
-                            self.vt.feed("\x1b]") catch {};
-                            self.vt.feed(seq) catch {};
+                            self.feedPodVtPlain("\x1b]");
+                            self.feedPodVtPlain(seq);
                             const term = [_]u8{b};
-                            self.vt.feed(&term) catch {};
+                            self.feedPodVtPlain(&term);
                         }
                         self.osc_len = 0;
                         self.osc_state = .idle;
@@ -2072,10 +2109,10 @@ const Pod = struct {
                         self.osc_len += 1;
                         plain_start = i + 1;
                     } else {
-                        self.vt.feed("\x1b]") catch {};
-                        self.vt.feed(self.osc_buf[0..self.osc_len]) catch {};
+                        self.feedPodVtPlain("\x1b]");
+                        self.feedPodVtPlain(self.osc_buf[0..self.osc_len]);
                         const cur = [_]u8{b};
-                        self.vt.feed(&cur) catch {};
+                        self.feedPodVtPlain(&cur);
                         self.osc_len = 0;
                         self.osc_state = .idle;
                         plain_start = i + 1;
@@ -2085,9 +2122,9 @@ const Pod = struct {
                     if (b == '\\') {
                         const seq = self.osc_buf[0..self.osc_len];
                         if (!self.applyPodOsc(seq)) {
-                            self.vt.feed("\x1b]") catch {};
-                            self.vt.feed(seq) catch {};
-                            self.vt.feed("\x1b\\") catch {};
+                            self.feedPodVtPlain("\x1b]");
+                            self.feedPodVtPlain(seq);
+                            self.feedPodVtPlain("\x1b\\");
                         }
                         self.osc_len = 0;
                         self.osc_state = .idle;
@@ -2096,13 +2133,13 @@ const Pod = struct {
                         self.osc_len = 0;
                         self.osc_state = .idle;
                         const cur = [_]u8{b};
-                        self.vt.feed(&cur) catch {};
+                        self.feedPodVtPlain(&cur);
                         plain_start = i + 1;
                     } else {
-                        self.vt.feed("\x1b]") catch {};
-                        self.vt.feed(self.osc_buf[0..self.osc_len]) catch {};
+                        self.feedPodVtPlain("\x1b]");
+                        self.feedPodVtPlain(self.osc_buf[0..self.osc_len]);
                         const esc_pair = [_]u8{ 0x1b, b };
-                        self.vt.feed(&esc_pair) catch {};
+                        self.feedPodVtPlain(&esc_pair);
                         self.osc_len = 0;
                         self.osc_state = .idle;
                         plain_start = i + 1;
@@ -2111,7 +2148,7 @@ const Pod = struct {
             }
         }
         if (self.osc_state == .idle and plain_start < data.len) {
-            self.vt.feed(data[plain_start..]) catch {};
+            self.feedPodVtPlain(data[plain_start..]);
         }
     }
 
@@ -2181,9 +2218,12 @@ const Pod = struct {
             if (cell.w > 0 and cell.h > 0) {
                 _ = core.vt.setCellPixels(cell.w, cell.h);
             }
+            const pre_srow = self.podScrollbackRows() + @as(i64, @intCast(self.vt.getCursor().y));
             self.vt.resize(cols, rows) catch |err| {
                 debugLog("applyResize: vt resize to {d}x{d} failed: {s}", .{ cols, rows, @errorName(err) });
             };
+            const post_srow = self.podScrollbackRows() + @as(i64, @intCast(self.vt.getCursor().y));
+            self.pane_layers.shiftAnchorSrows(post_srow - pre_srow);
             self.vt.applyCellPixels();
             var dim: [4]u8 = undefined;
             std.mem.writeInt(u16, dim[0..2], cols, .big);
@@ -2267,6 +2307,12 @@ const Pod = struct {
                         if (!self.enqueueClientFrame(.output, vt_bytes[off .. off + chunk])) return;
                         off += chunk;
                     }
+                } else |_| {}
+            }
+            if (self.pane_layers.hasAny()) {
+                if (self.pane_layers.encodeSnapshot(self.allocator)) |layer_snap| {
+                    defer self.allocator.free(layer_snap);
+                    if (!self.enqueueClientFrame(.layers, layer_snap)) return;
                 } else |_| {}
             }
         }

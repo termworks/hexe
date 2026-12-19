@@ -14,6 +14,7 @@ pub const VtFrameKind = enum {
     backlog_end,
     password_mode,
     snapshot,
+    layers,
     ignored,
 };
 
@@ -35,6 +36,7 @@ pub fn vtFrameKindFromRaw(frame_type: u8) VtFrameKind {
     if (frame_type == @intFromEnum(pod_protocol.FrameType.backlog_end)) return .backlog_end;
     if (frame_type == @intFromEnum(pod_protocol.FrameType.password_mode)) return .password_mode;
     if (frame_type == @intFromEnum(pod_protocol.FrameType.snapshot)) return .snapshot;
+    if (frame_type == @intFromEnum(pod_protocol.FrameType.layers)) return .layers;
     return .ignored;
 }
 

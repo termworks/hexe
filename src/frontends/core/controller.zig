@@ -499,6 +499,7 @@ pub const SessionController = struct {
                 pane.appendSnapshotChunk(payload);
                 return false;
             },
+            .layers => return false,
             .backlog_end => {
                 _ = pane.applyPendingSnapshot();
                 return true;

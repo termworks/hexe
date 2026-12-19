@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.3] - 2026-12-19
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Use pane bg for legacy float card
+- Persist pane layers across reattach
+
 ## [0.9.2] - 2026-12-19
 
 ### <!-- 1 -->🐛 Bug Fixes
