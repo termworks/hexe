@@ -651,10 +651,25 @@ fn dispatchSesVtFrame(ctx: SesVtDispatchContext, vt_event: frontend_core.VtFrame
             .snapshot => {
                 pane.appendSnapshotChunk(payload);
             },
+            .layers => {
+                if (core.pane_layers.PaneLayerStore.decodeSnapshot(payload)) |store| {
+                    pane.pane_layers = store;
+                    pane.pane_layers.dirty = true;
+                    state.needs_render = true;
+                } else |_| {}
+            },
             .backlog_end => {
                 terminal_main.debugLogUuid(&pane.uuid, "vt recv: pane_id={d} backlog_end", .{vt_event.pane_id});
                 _ = pane.applyPendingSnapshot();
                 pane.backlog_replaying = false;
+                if (pane.vt.terminal.modes.get(.focus_event)) {
+                    const focused = if (state.getCurrentFocusedUuid()) |fu|
+                        std.mem.eql(u8, &fu, &pane.uuid)
+                    else
+                        pane.focused;
+                    pane.focus_reported = null;
+                    state_sync.sendFocusEventToPane(state, pane, if (focused and state.host_focused) .gained else .lost);
+                }
                 pane.vt.invalidateRenderState();
                 state.needs_render = true;
                 state.force_full_render = true;

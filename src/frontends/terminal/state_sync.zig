@@ -99,7 +99,7 @@ pub fn syncPaneAux(self: anytype, pane: *Pane, created_from: ?[32]u8) void {
             self.setActiveFloatingIndex(null);
         }
         self.runtime.setFocusedPaneUuid(pane.uuid);
-        self.unfocusAllPanes();
+        unfocusAllPanesExcept(self, pane);
         pane.focused = true;
     }
 
