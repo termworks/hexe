@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.4] - 2026-12-19
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Do not reset pane layers on output
+
 ## [0.9.3] - 2026-12-19
 
 ### <!-- 1 -->🐛 Bug Fixes
