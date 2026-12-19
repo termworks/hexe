@@ -358,6 +358,14 @@ fn drawZones(
     drawn_slots = placement.slots;
 
     const use_layers = layers_possible and (cfg.layer == .on or any_chrome);
+    if (use_layers and cfg.islands) {
+        for (placement.slots) |slot| {
+            if (slot.drawn) {
+                state.status_layers.stageStatusBarBg(bar_x, y, bar_w, modal_dim);
+                break;
+            }
+        }
+    }
     const default_names = [_][]const u8{ "hexe.status.left", "hexe.status.center", "hexe.status.right" };
     for (placement.slots, 0..) |slot, i| {
         if (!slot.drawn) continue;

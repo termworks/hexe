@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.5] - 2026-12-19
+
+### <!-- 0 -->⛰️  Features
+
+- Add full-width bar under islands
+
 ## [0.9.4] - 2026-12-19
 
 ### <!-- 1 -->🐛 Bug Fixes
