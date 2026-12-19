@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.6] - 2026-12-19
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Enable ba=auto on status overlays
+
 ## [0.9.5] - 2026-12-19
 
 ### <!-- 0 -->⛰️  Features

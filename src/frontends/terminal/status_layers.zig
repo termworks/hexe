@@ -246,7 +246,7 @@ pub const StatusLayerState = struct {
         slot.width = width;
         slot.height = 1;
         slot.has_cells = true;
-        slot.ba_auto = false;
+        slot.ba_auto = true;
         slot.cursor_vis = false;
         slot.dimmed = modal_dim;
         slot.unfocused = false;
@@ -626,7 +626,7 @@ pub const StatusLayerState = struct {
         slot.width = width;
         slot.height = height;
         slot.has_cells = true;
-        slot.ba_auto = false;
+        slot.ba_auto = true;
         slot.cursor_vis = false;
         slot.dimmed = false;
         slot.unfocused = unfocused;
@@ -991,7 +991,7 @@ test "StatusLayerState emits differential OSC 44200/44201/44300 and frees cleanl
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44200;alloc;name=hexe.status.left;z=40;pin=1;quiet=1\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "backdrop_blur=0;radius=10;pad_x=6;pad_y=2") != null);
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44300;rect;id=hexe.status.left_p0;layer=hexe.status.left;z=-1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44201;use;layer=hexe.status.left;own_cursor=1\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44201;use;layer=hexe.status.left;own_cursor=1;ba=auto\x1b\\") != null);
 
     // Identical next frame emits nothing.
     st.beginFrame();
