@@ -115,8 +115,8 @@ pub const StatusLayerState = struct {
             .border_a = 18,
             .border_w = 1,
             .radius = 10,
-            .pad_x = 10,
-            .pad_y = 3,
+            .pad_x = 4,
+            .pad_y = 2,
             .shadow = 12,
             .shadow_dy = 3,
             .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
@@ -172,8 +172,8 @@ pub const StatusLayerState = struct {
         const slot = self.findOrAllocSlot("hexe.status") orelse return;
         var chrome = defaultChrome("hexe.status");
         chrome.z = 38;
-        chrome.pad_x = 10;
-        chrome.pad_y = 5;
+        chrome.pad_x = 4;
+        chrome.pad_y = 2;
 
         slot.name = name;
         slot.x = x;
@@ -235,8 +235,8 @@ pub const StatusLayerState = struct {
             chrome.shadow = 0;
             chrome.shadow_a = 0;
         } else if (std.mem.eql(u8, chrome.name.slice(), "hexe.status")) {
-            chrome.pad_x = @max(chrome.pad_x, 10);
-            chrome.pad_y = @max(chrome.pad_y, 5);
+            chrome.pad_x = @min(chrome.pad_x, 4);
+            chrome.pad_y = @min(chrome.pad_y, 2);
         }
 
         const slot = self.findOrAllocSlot(chrome.name.slice()) orelse return;
@@ -987,7 +987,7 @@ test "StatusLayerState emits differential OSC 44200/44201/44300 and frees cleanl
     try st.flush(&out.writer, caps);
     const first_bytes = out.written();
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44200;alloc;name=hexe.status;z=38;pin=1;quiet=1\x1b\\") != null);
-    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "backdrop_blur=14;radius=10;pad_x=10;pad_y=5") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "backdrop_blur=14;radius=10;pad_x=4;pad_y=2") != null);
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44200;alloc;name=hexe.status.left;z=40;pin=1;quiet=1\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "backdrop_blur=0;radius=10;pad_x=6;pad_y=2") != null);
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44300;rect;id=hexe.status.left_p0;layer=hexe.status.left;z=-1") != null);
