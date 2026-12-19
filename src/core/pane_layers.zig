@@ -1106,7 +1106,7 @@ pub const PaneLayerProxy = struct {
             }
 
             if (l.content_len > 0 and l.content_hash != slot.content_hash) {
-                try appendFmt(&self.pending, allocator, "\x1b]44200;clear;layer={s}\x1b\\\x1b]44201;use;layer={s};own_cursor=1\x1b\\", .{ outer_name, outer_name });
+                try appendFmt(&self.pending, allocator, "\x1b]44200;clear;layer={s}\x1b\\\x1b]44201;use;layer={s};own_cursor=1;ba=auto\x1b\\", .{ outer_name, outer_name });
                 try self.pending.appendSlice(allocator, l.contentSlice());
                 try self.pending.appendSlice(allocator, "\x1b]44201;end\x1b\\");
                 slot.content_hash = l.content_hash;
