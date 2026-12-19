@@ -422,7 +422,6 @@ pub const Pane = struct {
     pub fn feedPodOutput(self: *Pane, data: []const u8) void {
         self.did_clear = false;
         self.did_full_clear = false;
-        self.pane_layers.resetAll();
         self.focus_reported = null;
         self.focus_sync_needed = false;
         pane_output.feedOutput(self, data);
