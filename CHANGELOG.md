@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.1] - 2026-12-19
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Probe 44600 and upgrade prompt role
+
 ## [0.9.0] - 2026-12-18
 
 ### <!-- 1 -->🐛 Bug Fixes
