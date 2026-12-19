@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.7] - 2026-12-19
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Tighten outer status bar padding
+
 ## [0.9.6] - 2026-12-19
 
 ### <!-- 1 -->🐛 Bug Fixes
