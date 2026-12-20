@@ -373,7 +373,7 @@ pub const StatusLayerState = struct {
         }
     }
 
-    /// Stage a frosted rounded glass overlay card (`z = 25` active / `20` inactive) behind float text and above splits.
+    /// Stage a frosted rounded glass overlay card (`z = 28` active / `20` inactive) behind float text and above splits.
     pub fn stageFloatCard(
         self: *StatusLayerState,
         uuid: [32]u8,
@@ -405,7 +405,7 @@ pub const StatusLayerState = struct {
 
         const fb = regions.LayerChrome{
             .name = name,
-            .z = if (focused) 25 else 20,
+            .z = if (focused) 28 else 20,
             .pin = true,
             .panel_bg = regions.FixedStr.fromSlice("bg"),
             .panel_bg2 = regions.FixedStr.fromSlice("bg"),
@@ -461,7 +461,7 @@ pub const StatusLayerState = struct {
         }
     }
 
-    /// Prepare a float cell overlay slot (`z = 27` active / `22` inactive) for row-differential encoding.
+    /// Prepare a float cell overlay slot (`z = 30` active / `22` inactive) for row-differential encoding.
     pub fn prepareFloatCells(
         self: *StatusLayerState,
         uuid: [32]u8,
@@ -536,7 +536,7 @@ pub const StatusLayerState = struct {
         cursor_shape: u8,
     ) void {
         const slot = prep.slot;
-        const want_z: i32 = if (focused) 27 else 22;
+        const want_z: i32 = if (focused) 30 else 22;
         const cfg_changed = !slot.active or prep.full_repaint or
             slot.chrome.z != want_z or
             slot.cursor_vis != cursor_vis or
@@ -586,7 +586,7 @@ pub const StatusLayerState = struct {
         slot.dirty = true;
     }
 
-    /// Stage a transparent cell overlay (`z = 27` active / `22` inactive) carrying a float pane's cells and cursor.
+    /// Stage a transparent cell overlay (`z = 30` active / `22` inactive) carrying a float pane's cells and cursor.
     pub fn stageFloatCells(
         self: *StatusLayerState,
         uuid: [32]u8,
@@ -610,7 +610,7 @@ pub const StatusLayerState = struct {
 
         const chrome = regions.LayerChrome{
             .name = name,
-            .z = if (focused) 27 else 22,
+            .z = if (focused) 30 else 22,
             .pin = true,
             .panel_a = 0,
             .backdrop_blur = 0,
@@ -811,7 +811,7 @@ pub const StatusLayerState = struct {
         self.stageOverlayCardWithChrome(name_slice, "", z, x, y, width, height, border_tok, border_a, panel_bg, panel_bg2, panel_a, blur, radius, pad_x, pad_y, unfocused, ansi_bytes, pills, null);
     }
 
-    /// Stage a frosted floating status/title pill on a visible hexe float (`z = 29` active / `24` inactive).
+    /// Stage a frosted floating status/title pill on a visible hexe float (`z = 35` active / `27` inactive).
     pub fn stageFloatTitlePill(
         self: *StatusLayerState,
         uuid: [32]u8,
@@ -896,7 +896,7 @@ pub const StatusLayerState = struct {
         self.stageOverlayRunsWithChrome(
             lname,
             pname,
-            if (focused) 29 else 24,
+            if (focused) 35 else 27,
             x,
             y,
             width,
@@ -936,7 +936,7 @@ pub const StatusLayerState = struct {
         self.stageOverlayCardWithChrome(
             lname,
             pname,
-            if (focused) 29 else 24,
+            if (focused) 35 else 27,
             x,
             y,
             width,
@@ -1316,11 +1316,11 @@ test "StatusLayerState tracks floats by name across focus swaps and closes witho
     var f1: std.Io.Writer.Allocating = .init(alloc);
     defer f1.deinit();
     try st.flush(&f1.writer, caps);
-    try std.testing.expect(std.mem.indexOf(u8, f1.written(), "alloc;name=hexe.float.aaaaaa;z=25") != null);
-    try std.testing.expect(std.mem.indexOf(u8, f1.written(), "alloc;name=hexe.fcells.aaaaaa;z=27") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f1.written(), "alloc;name=hexe.float.aaaaaa;z=28") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f1.written(), "alloc;name=hexe.fcells.aaaaaa;z=30") != null);
     try std.testing.expect(std.mem.indexOf(u8, f1.written(), "ba=auto") != null);
     try std.testing.expect(std.mem.indexOf(u8, f1.written(), "cursor_vis=1;cursor_shape=block;cursor_x=5;cursor_y=0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, f1.written(), "alloc;name=hexe.ftitle.aaaaaa;z=29") != null);
+    try std.testing.expect(std.mem.indexOf(u8, f1.written(), "alloc;name=hexe.ftitle.aaaaaa;z=35") != null);
 
     // Frame 2: open Float B (now A is inactive, B is active).
     st.beginFrame();
@@ -1446,12 +1446,12 @@ test "StatusLayerState OSC 44600 maps float card, skips fcells, and tags roles/f
     const w = out.written();
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.status;role=bar;layer=hexe.status;z=38;state=focused") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.status.left;role=bar_island;layer=hexe.status.left;z=40;state=focused") != null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.float.dddddd;role=float;layer=hexe.float.dddddd;z=25;state=focused\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.float.dddddd;role=float;layer=hexe.float.dddddd;z=28;state=focused\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "parent=hexe.float.dddddd;rx=0c;ry=0c") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, ";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "pad_x=16;pad_y=10") == null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.fcells.dddddd") == null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.ftitle.dddddd;role=pill;layer=hexe.ftitle.dddddd;parent=hexe.float.dddddd;z=24;state=unfocused\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.ftitle.dddddd;role=pill;layer=hexe.ftitle.dddddd;parent=hexe.float.dddddd;z=27;state=unfocused\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.pnotif.dddddd;role=toast;layer=hexe.pnotif.dddddd;z=55;state=focused\x1b\\") != null);
 
     // Plain 44200 layer chrome does not clobber 44600; only explicit layer.uikit opt-in overrides flow into 44600;set.

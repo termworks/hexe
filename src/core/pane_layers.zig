@@ -7,8 +7,8 @@ pub const MAX_ACTIVE_OUTER: usize = 32;
 
 pub const UNDERLAY_Z_MIN: i16 = -20;
 pub const UNDERLAY_Z_MAX: i16 = -1;
-pub const OVERLAY_Z_MIN: i16 = 10;
-pub const OVERLAY_Z_MAX: i16 = 29;
+pub const OVERLAY_Z_MIN: i16 = 1;
+pub const OVERLAY_Z_MAX: i16 = 19;
 
 pub fn FixedStr(comptime N: usize) type {
     return struct {
@@ -598,6 +598,23 @@ pub const PaneLayerStore = struct {
             }
             return .none;
         }
+        if (std.ascii.eqlIgnoreCase(op, "clear")) {
+            var target: []const u8 = "";
+            while (it.next()) |kv| {
+                const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
+                const k = std.mem.trim(u8, kv[0..eq], " \t");
+                const v = std.mem.trim(u8, kv[eq + 1 ..], " \t");
+                if (std.mem.eql(u8, k, "layer") or std.mem.eql(u8, k, "name") or std.mem.eql(u8, k, "id")) {
+                    target = v;
+                }
+            }
+            if (tbl.findLayerIdx(target)) |idx| {
+                tbl.layers[idx].content_len = 0;
+                tbl.layers[idx].content_hash = 0;
+                self.dirty = true;
+            }
+            return .none;
+        }
         if (std.ascii.eqlIgnoreCase(op, "cfg")) {
             var target: []const u8 = "";
             var scan = std.mem.splitScalar(u8, params, ';');
@@ -1003,6 +1020,28 @@ const ActiveOuterSlot = struct {
     has_uikit: bool = false,
 };
 
+fn overlayRank(tbl: *const ScreenTable, target_z: i16) i16 {
+    var rank: i16 = 0;
+    var seen: [MAX_PANE_LAYERS]i16 = undefined;
+    var seen_len: usize = 0;
+    for (tbl.layers) |other| {
+        if (!other.active or other.z < 0 or other.z >= target_z) continue;
+        var dup = false;
+        for (seen[0..seen_len]) |s| {
+            if (s == other.z) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup and seen_len < seen.len) {
+            seen[seen_len] = other.z;
+            seen_len += 1;
+            rank += 1;
+        }
+    }
+    return rank;
+}
+
 pub const PaneLayerProxy = struct {
     slots: [MAX_ACTIVE_OUTER]ActiveOuterSlot = @splat(.{}),
     pending: std.ArrayList(u8) = .empty,
@@ -1054,8 +1093,10 @@ pub const PaneLayerProxy = struct {
 
             const eff_z: i16 = if (l.z < 0)
                 (vp.z_underlay_override orelse l.z)
+            else if (vp.z_overlay_override) |base|
+                base + overlayRank(tbl, l.z)
             else
-                (vp.z_overlay_override orelse l.z);
+                l.z;
 
             if (found.created) {
                 try appendFmt(&self.pending, allocator, "\x1b]44200;alloc;name={s};z={d};pin=1;quiet=1\x1b\\", .{ outer_name, eff_z });
@@ -1137,6 +1178,9 @@ pub const PaneLayerProxy = struct {
                 try self.pending.appendSlice(allocator, "\x1b]44201;end\x1b\\");
                 slot.content_hash = l.content_hash;
                 slot.pills_hash = 0;
+            } else if (l.content_len == 0 and slot.content_hash != 0) {
+                try appendFmt(&self.pending, allocator, "\x1b]44200;clear;layer={s}\x1b\\", .{outer_name});
+                slot.content_hash = 0;
             }
 
             if (caps.has_44205) {
@@ -1342,4 +1386,41 @@ test "PaneLayerStore snapshot roundtrips layers, pills, uikit, and overlay conte
 
     dst.shiftAnchorSrows(-3);
     try std.testing.expectEqual(@as(i64, 21), dst.main.layers[0].anchor_srow);
+}
+
+test "PaneLayerProxy preserves relative overlay z order inside glass float" {
+    const allocator = std.testing.allocator;
+    var store = PaneLayerStore{};
+    _ = store.applyOsc44200("alloc;name=trek.sidebar;z=2;pin=1;quiet=1", true, 0, 0, 0, 30, 20);
+    _ = store.applyOsc44200("cfg;layer=trek.sidebar;rx=0c;ry=0c;rw=2c;rh=20c;local=1;clip=1", true, 0, 0, 0, 30, 20);
+    _ = store.applyOsc44200("alloc;name=trek.sb.hover;z=3;pin=1;quiet=1", true, 0, 0, 0, 30, 20);
+    _ = store.applyOsc44200("cfg;layer=trek.sb.hover;rx=0c;ry=4c;rw=2c;rh=2c;local=1;clip=1", true, 0, 0, 0, 30, 20);
+    _ = store.applyOsc44200("alloc;name=trek.sb.active;z=4;pin=1;quiet=1", true, 0, 0, 0, 30, 20);
+    _ = store.applyOsc44200("cfg;layer=trek.sb.active;rx=0c;ry=8c;rw=2c;rh=2c;local=1;clip=1", true, 0, 0, 0, 30, 20);
+
+    const uuid = "1234567890abcdef1234567890abcdef".*;
+    const vp = PaneViewport{
+        .uuid = uuid,
+        .x = 10,
+        .y = 5,
+        .w = 30,
+        .h = 20,
+        .in_alt = true,
+        .z_underlay_override = 29,
+        .z_overlay_override = 31,
+    };
+
+    var proxy = PaneLayerProxy{};
+    defer proxy.deinit(allocator);
+    const caps = outer_caps_mod.OuterExtOscCaps{ .has_44200 = true };
+
+    proxy.beginFrame();
+    try proxy.syncPane(allocator, &store, vp, &.{}, caps);
+    var out: [2048]u8 = undefined;
+    var w = std.Io.Writer.fixed(&out);
+    try proxy.endFrameAndFlush(&w);
+    const s = w.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, s, "alloc;name=p.123456.trek.sidebar;z=31;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s, "alloc;name=p.123456.trek.sb.hover;z=32;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s, "alloc;name=p.123456.trek.sb.active;z=33;") != null);
 }

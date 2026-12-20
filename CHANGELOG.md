@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.14] - 2026-12-20
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Capture osc 66 and preserve z order
+
 ## [0.9.13] - 2026-12-20
 
 ### <!-- 1 -->🐛 Bug Fixes

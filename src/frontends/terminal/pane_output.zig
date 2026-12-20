@@ -336,6 +336,10 @@ fn finishOsc(self: *Pane) void {
         consumeLayerOsc(self, code, self.osc_buf.items);
         return;
     }
+    if (self.pane_layers.isCapturingOverlay(self.vt.inAltScreen())) {
+        _ = self.pane_layers.captureOverlayBytes(self.osc_buf.items, self.vt.inAltScreen());
+        return;
+    }
     if (code == 44300) {
         consumeCanvasOsc(self, self.osc_buf.items);
         return;
@@ -1296,6 +1300,29 @@ test "pane_output intercepts OSC 44200/44201/44300 into pane_layers" {
     try std.testing.expectEqualStrings("overlay-payload", tbl.layers[0].contentSlice());
     try std.testing.expect(tbl.pills[0].active);
     try std.testing.expectEqual(@as(i32, 5), tbl.pills[0].w);
+}
+
+test "pane_output captures OSC 66 inside 44201 overlay without leaking to pane VT" {
+    var fds: [2]std.posix.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds));
+    defer core.compat.closeFd(fds[0]);
+    defer core.compat.closeFd(fds[1]);
+
+    setOuterExtCaps(.{ .has_44200 = true });
+    defer setOuterExtCaps(.{});
+
+    var pane: Pane = undefined;
+    try pane.initWithPod(std.testing.allocator, 1, 0, 0, 40, 20, 7, fds[0], @splat('0'));
+    defer pane.deinit();
+
+    pane.feedPodOutput("\x1b[?1049h\x1b[1;1H");
+    pane.feedPodOutput("\x1b]44200;alloc;name=trek.sidebar;z=2;pin=1;quiet=1\x1b\\");
+    pane.feedPodOutput("\x1b]44201;use;layer=trek.sidebar;own_cursor=1;ba=auto\x1b\\\x1b[3;1H\x1b]66;s=2:v=2:h=2;X\x1b\\\x1b]44201;end\x1b\\");
+
+    const tbl = pane.pane_layers.tableConst(true);
+    try std.testing.expect(tbl.layers[0].active);
+    try std.testing.expect(std.mem.indexOf(u8, tbl.layers[0].contentSlice(), "\x1b]66;s=2:v=2:h=2;X\x1b\\") != null);
+    try std.testing.expectEqual(@as(u16, 0), pane.vt.sized_text.count);
 }
 
 fn containsFullClearSeq(tail: []const u8, data: []const u8) bool {

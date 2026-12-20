@@ -666,7 +666,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
                     const nname = std.fmt.bufPrint(&nbuf, "hexe.pnotif.{s}", .{pane.uuid[0..6]}) catch "hexe.pnotif";
                     notification.renderInBoundsGlass(&pane.notifications, pane.x, pane.y, pane.width, pane.height, false, &state.status_layers, nname);
                 }
-                syncPaneLayers(state, pane, &.{}, false, 26, 28);
+                syncPaneLayers(state, pane, &.{}, false, 29, 31);
             } else {
                 borders.drawFloatingBorder(renderer, state.paneBorderX(pane), state.paneBorderY(pane), state.paneBorderW(pane), state.paneBorderH(pane), true, active_float_label, active_header.family, state.paneBorderColor(pane), state.paneFloatStyle(pane), state);
                 if (state.float_rename_uuid) |uuid| {
