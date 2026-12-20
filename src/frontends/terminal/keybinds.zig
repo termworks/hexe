@@ -214,6 +214,10 @@ fn currentFocusContext(state: *State) FocusContext {
 /// entire process environment, and a compiled Lua chunk to define `ctx.pane` —
 /// on every evaluation of every candidate bind. Now the callback is handed
 /// accessor functions and pays only for what it reads.
+pub fn evalWhen(state: *State, when: ?[]const u8) bool {
+    return matchesWhen(state, when);
+}
+
 fn matchesWhen(state: *State, when: ?[]const u8) bool {
     const code = when orelse return true; // No condition = always matches.
     const trace_start_ms = core.compat.milliTimestamp();

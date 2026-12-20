@@ -84,6 +84,18 @@ pub fn dispatchAction(state: *State, action: BindAction) bool {
     // A Lua action is handled here, before the shared mapping: it runs in this
     // frontend's Lua runtime and has no shared-view representation.
     if (action == .lua) return runLuaAction(state, action.lua);
+    if (action == .layer_push) {
+        @import("gesture_sync.zig").sendLayerPush(state, action.layer_push);
+        return true;
+    }
+    if (action == .layer_pop) {
+        @import("gesture_sync.zig").sendLayerPop(state);
+        return true;
+    }
+    if (action == .layer_clear) {
+        @import("gesture_sync.zig").sendLayerClear(state);
+        return true;
+    }
 
     const request = frontend_core.actionRequestFromBindAction(action);
 
@@ -477,6 +489,7 @@ pub fn performConfigReload(state: *State) void {
     if (state.config._lua_runtime) |rt| lua_api.install(rt);
     state.publishSelfSocket();
     applyPaletteConfig(state);
+    state.gesture_sync.markDirty();
     state.resizeFloatingPanes();
     state.renderer.invalidate();
     state.force_full_render = true;

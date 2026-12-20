@@ -437,8 +437,9 @@ pub const TerminalHost = struct {
         try self.state.renderer.vx.setBracketedPaste(&tty_init.interface, true);
         try self.state.renderer.vx.setMouseMode(&tty_init.interface, true);
 
-        // Probe outer terminal OSC 44000/44200/44600 capabilities in-band (works over SSH).
-        tty_init.interface.writeAll("\x1b]44000;ask\x1b\\\x1b]44200;ask\x1b\\\x1b]44600;ask\x1b\\") catch {};
+        // Probe outer terminal OSC 44000/44200/44600/44700 capabilities in-band (works over SSH).
+        tty_init.interface.writeAll("\x1b]44000;ask\x1b\\\x1b]44200;ask\x1b\\\x1b]44600;ask\x1b\\\x1b]44700;ask\x1b\\") catch {};
+        self.state.gesture_sync.markDirty();
 
         // Keep kitty keyboard available as baseline while capability probing runs.
         self.state.renderer.vx.caps.kitty_keyboard = true;
@@ -465,6 +466,7 @@ pub const TerminalHost = struct {
         var tty_restore_buf: [1024]u8 = undefined;
         var tty_restore = stdout.writerStreaming(core.compat.io(), &tty_restore_buf);
         self.state.status_layers.freeAll(&tty_restore.interface);
+        self.state.gesture_sync.clearAll(&tty_restore.interface, self.state.outer_ext_caps.has_44700);
         self.state.pane_layer_proxy.freeAll(&tty_restore.interface);
         if (self.state.view.tab_views.items.len > 0) {
             var split_it = self.state.currentLayout().splitIterator();

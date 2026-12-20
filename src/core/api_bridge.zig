@@ -318,6 +318,8 @@ fn parseSimpleAction(action_str: []const u8) ?config.Config.BindAction {
     if (std.mem.eql(u8, action_str, "tab.close")) return .tab_close;
     if (std.mem.eql(u8, action_str, "layout.save")) return .layout_save;
     if (std.mem.eql(u8, action_str, "layout.load")) return .layout_load;
+    if (std.mem.eql(u8, action_str, "layer.pop")) return .layer_pop;
+    if (std.mem.eql(u8, action_str, "layer.clear")) return .layer_clear;
     return null;
 }
 
@@ -428,6 +430,38 @@ pub fn parseAction(lua: *Lua, idx: i32) ?config.Config.BindAction {
             return .{ .focus_move = dir };
         }
 
+        if (std.mem.eql(u8, type_str, "layer.push")) {
+            const builder = getConfigBuilder(lua) orelse return null;
+            _ = lua.getField(idx, "layer");
+            const name_s = lua.toString(-1) catch {
+                lua.pop(1);
+                return null;
+            };
+            const name = builder.allocator.dupe(u8, name_s) catch {
+                lua.pop(1);
+                return null;
+            };
+            lua.pop(1);
+
+            _ = lua.getField(idx, "mode");
+            const mode_raw = if (lua.typeOf(-1) == .string) (lua.toString(-1) catch "locked") else "locked";
+            const mode = builder.allocator.dupe(u8, mode_raw) catch {
+                builder.allocator.free(name);
+                lua.pop(1);
+                return null;
+            };
+            lua.pop(1);
+
+            _ = lua.getField(idx, "timeout_ms");
+            var timeout_ms: u32 = 0;
+            if (lua.typeOf(-1) == .number) {
+                const n = lua.toNumber(-1) catch 0;
+                if (n > 0) timeout_ms = @intFromFloat(n);
+            }
+            lua.pop(1);
+            return .{ .layer_push = .{ .name = name, .mode = mode, .timeout_ms = timeout_ms } };
+        }
+
         // Fall back to simple action if type matches
         return parseSimpleAction(type_str);
     }
@@ -460,6 +494,377 @@ fn parseWhenNoRaise(lua: *Lua, idx: i32, allocator: std.mem.Allocator) !?[]const
     return parsePromptValueChunkValue(lua, allocator, false) orelse error.OutOfMemory;
 }
 
+fn parseOptStringField(lua: *Lua, tbl_idx: i32, field: [:0]const u8, alloc: std.mem.Allocator) !?[]const u8 {
+    _ = lua.getField(tbl_idx, field);
+    defer lua.pop(1);
+    if (lua.typeOf(-1) != .string) return null;
+    const s = lua.toString(-1) catch return null;
+    return try alloc.dupe(u8, s);
+}
+
+fn parseOptU32Field(lua: *Lua, tbl_idx: i32, field: [:0]const u8) ?u32 {
+    _ = lua.getField(tbl_idx, field);
+    defer lua.pop(1);
+    if (lua.typeOf(-1) != .number) return null;
+    const n = lua.toNumber(-1) catch return null;
+    if (n < 0) return null;
+    return @intFromFloat(n);
+}
+
+fn parseOptBoolField(lua: *Lua, tbl_idx: i32, field: [:0]const u8) ?bool {
+    _ = lua.getField(tbl_idx, field);
+    defer lua.pop(1);
+    if (lua.typeOf(-1) != .boolean) return null;
+    return lua.toBoolean(-1);
+}
+
+fn parseOptCallbackField(lua: *Lua, tbl_idx: i32, field: [:0]const u8, alloc: std.mem.Allocator) !?[]const u8 {
+    _ = lua.getField(tbl_idx, field);
+    defer lua.pop(1);
+    if (lua.typeOf(-1) == .nil) return null;
+    if (lua.typeOf(-1) != .function) return error.InvalidKeyBinding;
+    lua.pushValue(-1);
+    defer lua.pop(1);
+    return parsePromptValueChunkValue(lua, alloc, false) orelse error.OutOfMemory;
+}
+
+fn parseGestureTable(
+    lua: *Lua,
+    raw_idx: i32,
+    mux: *config_builder.MuxConfigBuilder,
+    dsl_override: ?[]const u8,
+) !config.Config.GestureBind {
+    const alloc = mux.allocator;
+    const tbl = lua.absIndex(raw_idx);
+
+    const raw_id = try parseOptStringField(lua, tbl, "id", alloc);
+    const id = if (raw_id) |rid| blk: {
+        if (std.mem.startsWith(u8, rid, "hexe.")) break :blk rid;
+        defer alloc.free(rid);
+        break :blk try std.fmt.allocPrint(alloc, "hexe.{s}", .{rid});
+    } else try std.fmt.allocPrint(alloc, "hexe.g.{d}", .{mux.gestures.items.len + 1});
+
+    var g = config.Config.GestureBind{ .id = id };
+    errdefer config.Config.freeGestureBind(alloc, g);
+
+    if (dsl_override) |d| {
+        g.dsl = try alloc.dupe(u8, d);
+    } else {
+        g.dsl = try parseOptStringField(lua, tbl, "dsl", alloc);
+        g.key = try parseOptStringField(lua, tbl, "key", alloc);
+    }
+
+    _ = lua.getField(tbl, "action");
+    if (lua.typeOf(-1) != .nil) {
+        g.action = parseAction(lua, -1) orelse {
+            lua.pop(1);
+            return error.InvalidKeyBinding;
+        };
+    }
+    lua.pop(1);
+
+    g.layer = try parseOptStringField(lua, tbl, "layer", alloc);
+    g.flavor = try parseOptStringField(lua, tbl, "flavor", alloc);
+    g.tap_window_ms = parseOptU32Field(lua, tbl, "tap_window_ms");
+    g.combo_window_ms = parseOptU32Field(lua, tbl, "combo_window_ms");
+    g.quick_tap_ms = parseOptU32Field(lua, tbl, "quick_tap_ms");
+    g.prior_idle_ms = parseOptU32Field(lua, tbl, "prior_idle_ms");
+    g.seq_timeout_ms = parseOptU32Field(lua, tbl, "seq_timeout_ms");
+    g.progress_interval_ms = parseOptU32Field(lua, tbl, "progress_interval_ms");
+    g.defer_key = parseOptBoolField(lua, tbl, "defer");
+    g.physical = parseOptBoolField(lua, tbl, "physical");
+    g.multi_subkey = parseOptBoolField(lua, tbl, "multi_subkey");
+    g.stage_highest_on_release = parseOptBoolField(lua, tbl, "stage_highest_on_release");
+    g.fallback_swallow = parseOptBoolField(lua, tbl, "fallback_swallow");
+    g.when = try parseOptCallbackField(lua, tbl, "when", alloc);
+    g.on_arm = try parseOptCallbackField(lua, tbl, "on_arm", alloc);
+    g.on_progress = try parseOptCallbackField(lua, tbl, "on_progress", alloc);
+    g.on_cancel = try parseOptCallbackField(lua, tbl, "on_cancel", alloc);
+
+    var taps_list: std.ArrayList(config.Config.GestureTapSlot) = .empty;
+    errdefer {
+        for (taps_list.items) |ts| {
+            if (ts.tap_action) |a| config.Config.freeBindAction(alloc, a);
+            if (ts.tap_layer) |s| alloc.free(s);
+            if (ts.tap_layer_mode) |s| alloc.free(s);
+            if (ts.hold_action) |a| config.Config.freeBindAction(alloc, a);
+            if (ts.hold_layer) |s| alloc.free(s);
+            if (ts.hold_mod) |s| alloc.free(s);
+        }
+        taps_list.deinit(alloc);
+    }
+
+    _ = lua.getField(tbl, "taps");
+    if (lua.typeOf(-1) == .table) {
+        const taps_tbl = lua.absIndex(-1);
+        lua.pushNil();
+        while (lua.next(taps_tbl)) {
+            const val_idx = lua.absIndex(-1);
+            if (lua.typeOf(-2) == .number) {
+                const n_f = lua.toNumber(-2) catch 0;
+                if (n_f >= 1 and n_f <= 8) {
+                    var slot = config.Config.GestureTapSlot{ .tap_count = @intFromFloat(n_f) };
+                    if (lua.typeOf(val_idx) == .string) {
+                        const s = lua.toString(val_idx) catch "";
+                        if (std.mem.eql(u8, s, "passthrough") or std.mem.eql(u8, s, "pass")) {
+                            slot.tap_passthrough = true;
+                        } else if (parseAction(lua, val_idx)) |a| {
+                            slot.tap_action = a;
+                        }
+                    } else if (lua.typeOf(val_idx) == .function) {
+                        slot.tap_action = parseAction(lua, val_idx);
+                    } else if (lua.typeOf(val_idx) == .table) {
+                        _ = lua.getField(val_idx, "type");
+                        const is_action_tbl = lua.typeOf(-1) == .string;
+                        lua.pop(1);
+                        if (is_action_tbl) {
+                            slot.tap_action = parseAction(lua, val_idx);
+                        } else {
+                            if (parseOptBoolField(lua, val_idx, "passthrough")) |p| slot.tap_passthrough = p;
+                            _ = lua.getField(val_idx, "tap");
+                            if (lua.typeOf(-1) == .string) {
+                                const ts_s = lua.toString(-1) catch "";
+                                if (std.mem.eql(u8, ts_s, "passthrough") or std.mem.eql(u8, ts_s, "pass")) {
+                                    slot.tap_passthrough = true;
+                                } else {
+                                    slot.tap_action = parseAction(lua, -1);
+                                }
+                            } else if (lua.typeOf(-1) != .nil) {
+                                slot.tap_action = parseAction(lua, -1);
+                            }
+                            lua.pop(1);
+                            slot.tap_layer = try parseOptStringField(lua, val_idx, "layer", alloc);
+                            slot.tap_layer_mode = try parseOptStringField(lua, val_idx, "mode", alloc);
+                            _ = lua.getField(val_idx, "hold");
+                            if (lua.typeOf(-1) == .table) {
+                                const ht = lua.absIndex(-1);
+                                slot.hold_ms = parseOptU32Field(lua, ht, "ms") orelse 300;
+                                slot.hold_on_release = parseOptBoolField(lua, ht, "on_release") orelse false;
+                                slot.hold_arm = parseOptBoolField(lua, ht, "arm") orelse false;
+                                slot.hold_layer = try parseOptStringField(lua, ht, "layer", alloc);
+                                slot.hold_mod = try parseOptStringField(lua, ht, "mod", alloc);
+                                _ = lua.getField(ht, "action");
+                                if (lua.typeOf(-1) != .nil) slot.hold_action = parseAction(lua, -1);
+                                lua.pop(1);
+                            }
+                            lua.pop(1);
+                        }
+                    }
+                    try taps_list.append(alloc, slot);
+                }
+            }
+            lua.pop(1);
+        }
+    }
+    lua.pop(1);
+
+    // Shorthand top-level `hold = { ms = 250, arm = true / action = ... / layer = ... / mod = ... }`.
+    _ = lua.getField(tbl, "hold");
+    if (lua.typeOf(-1) == .table) {
+        const ht = lua.absIndex(-1);
+        const h_ms = parseOptU32Field(lua, ht, "ms") orelse 300;
+        const h_rel = parseOptBoolField(lua, ht, "on_release") orelse false;
+        const h_arm = parseOptBoolField(lua, ht, "arm") orelse false;
+        const h_layer = try parseOptStringField(lua, ht, "layer", alloc);
+        const h_mod = try parseOptStringField(lua, ht, "mod", alloc);
+        _ = lua.getField(ht, "action");
+        const h_act = if (lua.typeOf(-1) != .nil) parseAction(lua, -1) else null;
+        lua.pop(1);
+
+        var merged = false;
+        for (taps_list.items) |*ts| {
+            if (ts.tap_count == 1) {
+                ts.hold_ms = h_ms;
+                ts.hold_on_release = h_rel;
+                ts.hold_arm = h_arm;
+                if (h_layer) |l| ts.hold_layer = l;
+                if (h_mod) |m| ts.hold_mod = m;
+                if (h_act) |a| ts.hold_action = a;
+                merged = true;
+                break;
+            }
+        }
+        if (!merged) {
+            try taps_list.append(alloc, .{
+                .tap_count = 1,
+                .tap_passthrough = true,
+                .hold_ms = h_ms,
+                .hold_on_release = h_rel,
+                .hold_arm = h_arm,
+                .hold_action = h_act,
+                .hold_layer = h_layer,
+                .hold_mod = h_mod,
+            });
+        }
+    }
+    lua.pop(1);
+    if (taps_list.items.len > 0) g.taps = try taps_list.toOwnedSlice(alloc);
+
+    var stages_list: std.ArrayList(config.Config.GestureStage) = .empty;
+    errdefer {
+        for (stages_list.items) |st| {
+            if (st.label) |s| alloc.free(s);
+            if (st.action) |a| config.Config.freeBindAction(alloc, a);
+        }
+        stages_list.deinit(alloc);
+    }
+    _ = lua.getField(tbl, "stages");
+    if (lua.typeOf(-1) == .table) {
+        const st_len = lua.lenRaw(-1);
+        var si: i32 = 1;
+        while (si <= st_len) : (si += 1) {
+            _ = lua.getIndexRaw(-1, si);
+            if (lua.typeOf(-1) == .table) {
+                const st_tbl = lua.absIndex(-1);
+                const ms = parseOptU32Field(lua, st_tbl, "ms") orelse 300;
+                const lbl = try parseOptStringField(lua, st_tbl, "label", alloc);
+                const arm_f = parseOptBoolField(lua, st_tbl, "arm") orelse false;
+                _ = lua.getField(st_tbl, "action");
+                const act = if (lua.typeOf(-1) != .nil) parseAction(lua, -1) else null;
+                lua.pop(1);
+                try stages_list.append(alloc, .{ .ms = ms, .label = lbl, .arm = arm_f, .action = act });
+            }
+            lua.pop(1);
+        }
+    }
+    lua.pop(1);
+    if (stages_list.items.len > 0) g.stages = try stages_list.toOwnedSlice(alloc);
+
+    var subkeys_list: std.ArrayList(config.Config.GestureSubkey) = .empty;
+    errdefer {
+        for (subkeys_list.items) |sk| {
+            alloc.free(sk.key);
+            config.Config.freeBindAction(alloc, sk.action);
+        }
+        subkeys_list.deinit(alloc);
+    }
+    _ = lua.getField(tbl, "subkeys");
+    if (lua.typeOf(-1) == .table) {
+        const sk_tbl = lua.absIndex(-1);
+        lua.pushNil();
+        while (lua.next(sk_tbl)) {
+            if (lua.typeOf(-2) == .string) {
+                const k_s = lua.toString(-2) catch "";
+                if (k_s.len > 0) {
+                    if (parseAction(lua, -1)) |act| {
+                        try subkeys_list.append(alloc, .{
+                            .key = try alloc.dupe(u8, k_s),
+                            .action = act,
+                        });
+                    }
+                }
+            }
+            lua.pop(1);
+        }
+    }
+    lua.pop(1);
+    if (subkeys_list.items.len > 0) g.subkeys = try subkeys_list.toOwnedSlice(alloc);
+
+    if (g.dsl == null and g.key == null) return error.InvalidKeyBinding;
+    return g;
+}
+
+pub fn appendGesturesFromArray(lua: *Lua, idx: i32, mux: *config_builder.MuxConfigBuilder) !void {
+    if (lua.typeOf(idx) != .table) return;
+    const len = lua.lenRaw(idx);
+    var i: i32 = 1;
+    while (i <= len) : (i += 1) {
+        _ = lua.getIndexRaw(idx, i);
+        if (lua.typeOf(-1) != .table) {
+            lua.pop(1);
+            return error.InvalidKeyBinding;
+        }
+        const g = parseGestureTable(lua, -1, mux, null) catch |err| {
+            lua.pop(1);
+            return err;
+        };
+        mux.gestures.append(mux.allocator, g) catch |err| {
+            config.Config.freeGestureBind(mux.allocator, g);
+            lua.pop(1);
+            return err;
+        };
+        lua.pop(1);
+    }
+}
+
+pub fn appendLayersFromArray(lua: *Lua, idx: i32, mux: *config_builder.MuxConfigBuilder) !void {
+    if (lua.typeOf(idx) != .table) return;
+    const alloc = mux.allocator;
+    const len = lua.lenRaw(idx);
+    var i: i32 = 1;
+    while (i <= len) : (i += 1) {
+        _ = lua.getIndexRaw(idx, i);
+        if (lua.typeOf(-1) != .table) {
+            lua.pop(1);
+            return error.InvalidKeyBinding;
+        }
+        const tbl = lua.absIndex(-1);
+        const name = (try parseOptStringField(lua, tbl, "name", alloc)) orelse {
+            lua.pop(1);
+            return error.InvalidKeyBinding;
+        };
+        var ly = config.Config.GestureLayer{
+            .name = name,
+            .transparent = parseOptBoolField(lua, tbl, "transparent") orelse true,
+            .timeout_ms = parseOptU32Field(lua, tbl, "timeout_ms") orelse 0,
+            .on_enter = try parseOptCallbackField(lua, tbl, "on_enter", alloc),
+            .on_exit = try parseOptCallbackField(lua, tbl, "on_exit", alloc),
+        };
+        errdefer config.Config.freeGestureLayer(alloc, ly);
+
+        var keys_list: std.ArrayList(config.Config.GestureLayerKey) = .empty;
+        errdefer {
+            for (keys_list.items) |lk| {
+                alloc.free(lk.key);
+                if (lk.action) |a| config.Config.freeBindAction(alloc, a);
+            }
+            keys_list.deinit(alloc);
+        }
+        _ = lua.getField(tbl, "keys");
+        if (lua.typeOf(-1) == .table) {
+            const ktbl = lua.absIndex(-1);
+            lua.pushNil();
+            while (lua.next(ktbl)) {
+                if (lua.typeOf(-2) == .string) {
+                    const k_s = lua.toString(-2) catch "";
+                    if (k_s.len > 0) {
+                        var lk = config.Config.GestureLayerKey{ .key = try alloc.dupe(u8, k_s) };
+                        if (lua.typeOf(-1) == .string) {
+                            const vs = lua.toString(-1) catch "";
+                            if (std.mem.eql(u8, vs, "pop") or std.mem.eql(u8, vs, "exit")) {
+                                lk.exit_layer = true;
+                            } else {
+                                lk.action = parseAction(lua, -1);
+                            }
+                        } else if (lua.typeOf(-1) == .function) {
+                            lk.action = parseAction(lua, -1);
+                        } else if (lua.typeOf(-1) == .table) {
+                            _ = lua.getField(-1, "type");
+                            const is_act = lua.typeOf(-1) == .string;
+                            lua.pop(1);
+                            if (is_act) {
+                                lk.action = parseAction(lua, -1);
+                            } else {
+                                lk.exit_layer = parseOptBoolField(lua, -1, "exit") orelse
+                                    parseOptBoolField(lua, -1, "exit_layer") orelse false;
+                                _ = lua.getField(-1, "action");
+                                if (lua.typeOf(-1) != .nil) lk.action = parseAction(lua, -1);
+                                lua.pop(1);
+                            }
+                        }
+                        try keys_list.append(alloc, lk);
+                    }
+                }
+                lua.pop(1);
+            }
+        }
+        lua.pop(1);
+        if (keys_list.items.len > 0) ly.keys = try keys_list.toOwnedSlice(alloc);
+        try mux.layers.append(alloc, ly);
+        lua.pop(1);
+    }
+}
+
 pub fn appendKeyBindingsFromArray(lua: *Lua, idx: i32, mux: *config_builder.MuxConfigBuilder) !void {
     if (lua.typeOf(idx) != .table) return;
 
@@ -474,6 +879,24 @@ pub fn appendKeyBindingsFromArray(lua: *Lua, idx: i32, mux: *config_builder.MuxC
         }
 
         _ = lua.getField(-1, "key");
+        if (lua.typeOf(-1) == .string) {
+            const dsl_s = lua.toString(-1) catch {
+                lua.pop(2);
+                return error.InvalidKeyBinding;
+            };
+            lua.pop(1);
+            const g = parseGestureTable(lua, -1, mux, dsl_s) catch |err| {
+                lua.pop(1);
+                return err;
+            };
+            mux.gestures.append(mux.allocator, g) catch |err| {
+                config.Config.freeGestureBind(mux.allocator, g);
+                lua.pop(1);
+                return err;
+            };
+            lua.pop(1);
+            continue;
+        }
         const parsed_key = parseKeyArray(lua, -1) orelse {
             lua.pop(2);
             return error.InvalidKeyBinding;

@@ -52,6 +52,7 @@ pub fn updateOverlaysPopupsAndKeyTimers(state: *State, now_ms: i64) void {
         state.pending_config_reload = false;
         @import("keybinds_actions.zig").performConfigReload(state);
     }
+    state.gesture_sync.syncTick(state, now_ms);
 
     // Update MUX realm notifications.
     if (state.notifications.update()) {

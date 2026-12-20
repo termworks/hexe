@@ -6,6 +6,7 @@ pub const OuterExtOscCaps = struct {
     has_44205: bool = false,
     has_44300: bool = false,
     has_44600: bool = false,
+    has_44700: bool = false,
     has_cur_anchor: bool = false,
     has_panel_grad: bool = false,
     uikit_have_buf: [96]u8 = undefined,
@@ -38,6 +39,8 @@ pub const OuterExtOscCaps = struct {
                 caps.has_44300 = true;
             } else if (std.mem.eql(u8, code, "44600")) {
                 caps.has_44600 = true;
+            } else if (std.mem.eql(u8, code, "44700")) {
+                caps.has_44700 = true;
             }
         }
         return caps;
@@ -52,6 +55,11 @@ pub const OuterExtOscCaps = struct {
             self.has_44205 = self.has_44205 or parsed.has_44205;
             self.has_44300 = self.has_44300 or parsed.has_44300;
             self.has_44600 = self.has_44600 or parsed.has_44600;
+            self.has_44700 = self.has_44700 or parsed.has_44700;
+            return true;
+        }
+        if (std.mem.startsWith(u8, body, "44700;have;")) {
+            self.has_44700 = true;
             return true;
         }
         if (std.mem.startsWith(u8, body, "44600;have;")) {
@@ -106,9 +114,13 @@ test "OuterExtOscCaps parses TERM_EXT_OSC and OSC replies" {
     try std.testing.expect(caps.has_cur_anchor);
     try std.testing.expect(caps.has_panel_grad);
 
+    try std.testing.expect(caps.applyOscReply("44700;have;1;hold,tap-dance,combo,sequence,layer,wheel,stages,prior-idle"));
+    try std.testing.expect(caps.has_44700);
+
     var buf: [160]u8 = undefined;
     const child = caps.childExtOscSpec(&buf);
     try std.testing.expect(std.mem.indexOf(u8, child, "44200:1") != null);
     try std.testing.expect(std.mem.indexOf(u8, child, "44205:1") != null);
     try std.testing.expect(std.mem.indexOf(u8, child, "44300:1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, child, "44700:1") == null);
 }
