@@ -64,6 +64,27 @@ fn applyInputFlagsForEvent(state: *State, event: vaxis.Event) void {
     }
 }
 
+fn isPopupBypassProtocolEvent(event: vaxis.Event, query_in_flight: bool) bool {
+    return switch (event) {
+        .paste_start,
+        .paste_end,
+        .cursor_position,
+        .terminal_version,
+        .cap_kitty_keyboard,
+        .cap_kitty_graphics,
+        .cap_rgb,
+        .cap_unicode,
+        .cap_sgr_pixels,
+        .cap_color_scheme_updates,
+        .cap_multi_cursor,
+        .cap_program_status,
+        .cap_da1,
+        => true,
+        .key_press => |k| query_in_flight and k.codepoint == vaxis.Key.f3,
+        else => false,
+    };
+}
+
 fn isModifierOnlyKey(cp: u21) bool {
     return cp == vaxis.Key.left_shift or cp == vaxis.Key.left_control or cp == vaxis.Key.left_alt or cp == vaxis.Key.left_super or
         cp == vaxis.Key.right_shift or cp == vaxis.Key.right_control or cp == vaxis.Key.right_alt or cp == vaxis.Key.right_super or
@@ -1254,6 +1275,7 @@ fn handlePaneSelectLoop(state: *State, inp: []const u8, first_parsed: ?ParsedEve
         const parsed = firstOrParseAt(state, inp, i, first_parsed);
         if (parsed) |res| {
             i += res.n;
+            if (res.event) |ev| applyInputFlagsForEvent(state, ev);
             _ = actions.handlePaneSelectEvent(state, res.event);
             freeParsedEventPayload(state, res.event);
             continue;
@@ -1695,19 +1717,22 @@ pub fn handleInput(state: *State, input_bytes: []const u8) void {
             const parsed = parseEventHead(state, inp[pos..]) orelse break;
             const raw_ev = inp[pos .. pos + parsed.n];
             pos += parsed.n;
-            const ev = parsed.event;
-            if (ev) |event| {
-                switch (event) {
-                    .winsize => |ws| {
-                        applyInBandWinsize(state, ws);
+            const ev = parsed.event orelse continue;
+            switch (ev) {
+                .winsize => |ws| {
+                    applyInBandWinsize(state, ws);
+                    continue;
+                },
+                .color_report => |report| {
+                    _ = handleHostColorReport(state, report, raw_ev);
+                    continue;
+                },
+                else => {
+                    if (isPopupBypassProtocolEvent(ev, state.terminal_query_in_flight)) {
+                        applyInputFlagsForEvent(state, ev);
                         continue;
-                    },
-                    .color_report => |report| {
-                        _ = handleHostColorReport(state, report, raw_ev);
-                        continue;
-                    },
-                    else => {},
-                }
+                    }
+                },
             }
             if (handleMuxLevelPopup(state, ev)) {
                 if (!state.popups.isBlocked()) break;
@@ -2277,4 +2302,14 @@ test "isTerminatedOscBytes accepts terminated OSC and rejects unterminated prefi
     try std.testing.expect(!isTerminatedOscBytes("\x9d4;1;rgb:12"));
     try std.testing.expect(!isPaneFeedbackOscEvent(null, "\x1b]4;1;rgb:12"));
     try std.testing.expect(isPaneFeedbackOscEvent(null, "\x1b]52;c;YQ==\x1b\\"));
+}
+
+test "isPopupBypassProtocolEvent passes capability replies through blocked popups" {
+    try std.testing.expect(isPopupBypassProtocolEvent(.cap_kitty_graphics, true));
+    try std.testing.expect(isPopupBypassProtocolEvent(.cap_kitty_graphics, false));
+    try std.testing.expect(isPopupBypassProtocolEvent(.cap_da1, true));
+    try std.testing.expect(isPopupBypassProtocolEvent(.{ .terminal_version = "term 0.11.0" }, true));
+    try std.testing.expect(isPopupBypassProtocolEvent(.{ .key_press = .{ .codepoint = vaxis.Key.f3 } }, true));
+    try std.testing.expect(!isPopupBypassProtocolEvent(.{ .key_press = .{ .codepoint = vaxis.Key.f3 } }, false));
+    try std.testing.expect(!isPopupBypassProtocolEvent(.{ .key_press = .{ .codepoint = 'j' } }, true));
 }
