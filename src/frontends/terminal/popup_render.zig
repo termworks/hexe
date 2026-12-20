@@ -228,8 +228,24 @@ pub fn drawInBoundsGlass(
         var ansi: std.ArrayList(u8) = .empty;
         serializeVaxisRect(arena, &ansi, &renderer.vx.screen, rect);
         @memcpy(renderer.vx.screen.buf, saved);
-        layers.stageOverlayCard(
+        var pop_chrome: ?core.regions.LayerChrome = null;
+        if (core.regions.active) |registry| {
+            const snap = registry.snapshot(.{
+                .selector = "hexe.popup",
+                .mode = .run,
+                .width = rect.w,
+                .height = 1,
+                .key_suffix = layer_name,
+                .exec = layers.painter_exec,
+                .layer = true,
+            }, .{
+                .now_ms = @intCast(core.compat.milliTimestamp()),
+            });
+            if (snap.done) pop_chrome = snap.layer_chrome;
+        }
+        layers.stageOverlayCardWithChrome(
             layer_name,
+            "",
             50,
             rect.x,
             rect.y,
@@ -244,8 +260,10 @@ pub fn drawInBoundsGlass(
             12,
             16,
             10,
+            false,
             ansi.items,
             g_glass_pills[0..g_glass_pill_count],
+            pop_chrome,
         );
     } else {
         @memcpy(renderer.vx.screen.buf, saved);
