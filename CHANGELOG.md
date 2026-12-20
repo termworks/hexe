@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.13] - 2026-12-20
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Preserve term caps during popups
+
 ## [0.9.12] - 2026-12-20
 
 ### <!-- 0 -->⛰️  Features
