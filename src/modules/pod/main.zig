@@ -2003,6 +2003,9 @@ const Pod = struct {
             self.pane_layers.applyOsc44205(params, self.vt.inAltScreen());
             return true;
         }
+        if (self.pane_layers.isCapturingOverlay(self.vt.inAltScreen())) {
+            return false;
+        }
         if (code == 44300) {
             self.pane_layers.applyOsc44300(params, self.vt.inAltScreen());
             return true;
