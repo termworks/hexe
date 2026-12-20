@@ -86,11 +86,26 @@ pub const FixedStr = struct {
     }
 };
 
+/// Explicit opt-in overrides for `OSC 44600` declared by `pixy.zone(..., { layer = { uikit = { ... } } })`.
+pub const UikitOverrides = struct {
+    role: FixedStr = .{},
+    decor: FixedStr = .{},
+    bg: FixedStr = .{},
+    panel_a: ?u8 = null,
+    blur: ?u8 = null,
+    border: FixedStr = .{},
+    border_a: ?u8 = null,
+    border_w: ?u8 = null,
+    radius: ?u16 = null,
+    pad_x: ?u8 = null,
+    pad_y: ?u8 = null,
+    shadow: ?u8 = null,
+    shadow_a: ?u8 = null,
+};
+
 /// Optional OSC 44200/44600 layer chrome declared by `pixy.zone(..., { layer = ... })`.
 pub const LayerChrome = struct {
     name: FixedStr = .{},
-    role: FixedStr = .{},
-    decor: FixedStr = .{},
     z: i32 = 40,
     pin: bool = true,
     panel_bg: FixedStr = .{},
@@ -114,6 +129,7 @@ pub const LayerChrome = struct {
     shader_animate: bool = false,
     anim_dur_ms: u16 = 0,
     anim_ease: FixedStr = .{},
+    uikit: UikitOverrides = .{},
 };
 
 /// Optional OSC 44300 rounded pill badge emitted by `pixy.pill(...)`.
@@ -1365,8 +1381,6 @@ pub const Registry = struct {
                 const o = lv.object;
                 var c: LayerChrome = .{};
                 if (jsonStr(o, "name")) |s| c.name = FixedStr.fromSlice(s);
-                if (jsonStr(o, "role")) |s| c.role = FixedStr.fromSlice(s);
-                if (jsonStr(o, "decor")) |s| c.decor = FixedStr.fromSlice(s);
                 if (jsonInt(o, "z")) |n| c.z = @intCast(std.math.clamp(n, -1_000_000, 1_000_000));
                 if (o.get("pin")) |pv| if (pv == .bool) {
                     c.pin = pv.bool;
@@ -1407,6 +1421,29 @@ pub const Registry = struct {
                     if (av == .object) {
                         if (jsonInt(av.object, "dur")) |n| c.anim_dur_ms = @intCast(std.math.clamp(n, 0, 10000));
                         if (jsonStr(av.object, "ease")) |s| c.anim_ease = FixedStr.fromSlice(s);
+                    }
+                }
+                if (o.get("uikit")) |uv| {
+                    if (uv == .object) {
+                        const uo = uv.object;
+                        if (jsonStr(uo, "role")) |s| c.uikit.role = FixedStr.fromSlice(s);
+                        if (jsonStr(uo, "decor")) |s| c.uikit.decor = FixedStr.fromSlice(s);
+                        if (jsonStr(uo, "bg") orelse jsonStr(uo, "panel_bg")) |s| c.uikit.bg = FixedStr.fromSlice(s);
+                        if (jsonInt(uo, "panel_a") orelse jsonInt(uo, "a")) |n| c.uikit.panel_a = @intCast(std.math.clamp(n, 0, 100));
+                        if (jsonInt(uo, "blur") orelse jsonInt(uo, "backdrop_blur")) |n| c.uikit.blur = @intCast(std.math.clamp(n, 0, 48));
+                        if (jsonStr(uo, "border") orelse jsonStr(uo, "border_rgb")) |s| c.uikit.border = FixedStr.fromSlice(s);
+                        if (jsonInt(uo, "border_a")) |n| c.uikit.border_a = @intCast(std.math.clamp(n, 0, 100));
+                        if (jsonInt(uo, "border_w")) |n| c.uikit.border_w = @intCast(std.math.clamp(n, 0, 16));
+                        if (jsonInt(uo, "radius") orelse jsonInt(uo, "r")) |n| c.uikit.radius = @intCast(std.math.clamp(n, 0, 64));
+                        if (jsonInt(uo, "pad")) |n| {
+                            const pv: u8 = @intCast(std.math.clamp(n, 0, 64));
+                            c.uikit.pad_x = pv;
+                            c.uikit.pad_y = pv;
+                        }
+                        if (jsonInt(uo, "pad_x")) |n| c.uikit.pad_x = @intCast(std.math.clamp(n, 0, 64));
+                        if (jsonInt(uo, "pad_y")) |n| c.uikit.pad_y = @intCast(std.math.clamp(n, 0, 64));
+                        if (jsonInt(uo, "shadow")) |n| c.uikit.shadow = @intCast(std.math.clamp(n, 0, 64));
+                        if (jsonInt(uo, "shadow_a")) |n| c.uikit.shadow_a = @intCast(std.math.clamp(n, 0, 100));
                     }
                 }
                 r.layer_chrome = c;
