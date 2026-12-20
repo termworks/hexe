@@ -25,6 +25,7 @@ pub const segment_render = @import("segment_render.zig");
 pub const palette = @import("palette.zig");
 pub const blend = @import("blend.zig");
 pub const stretch = @import("stretch.zig");
+pub const sized_text = @import("sized_text.zig");
 pub const pane_status = @import("pane_status.zig");
 pub const pane_events = @import("pane_events.zig");
 pub const outer_caps = @import("outer_caps.zig");
@@ -124,6 +125,7 @@ test {
     _ = @import("palette.zig");
     _ = @import("blend.zig");
     _ = @import("stretch.zig");
+    _ = @import("sized_text.zig");
     _ = @import("pane_status.zig");
     _ = @import("prompt_marks.zig");
     _ = @import("config.zig");
