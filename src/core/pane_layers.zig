@@ -100,6 +100,8 @@ pub const PaneLayer = struct {
     ease: FixedStr(16) = .{},
     uikit_role: FixedStr(24) = .{},
     uikit_state: FixedStr(16) = .{},
+    uikit_parent: FixedStr(32) = .{},
+    uikit_extra: FixedStr(160) = .{},
     content_buf: [2048]u8 = undefined,
     content_len: u16 = 0,
     content_hash: u64 = 0,
@@ -336,6 +338,8 @@ pub const PaneLayerStore = struct {
             if (l.shadow_x != null) opt_mask |= 1 << 8;
             if (l.shadow_y != null) opt_mask |= 1 << 9;
             if (l.shadow_blur != null) opt_mask |= 1 << 10;
+            if (l.uikit_extra.len > 0) opt_mask |= 1 << 11;
+            if (l.uikit_parent.len > 0) opt_mask |= 1 << 12;
             try writeInt(out, allocator, u16, opt_mask);
             if (l.panel_a) |v| try out.append(allocator, v);
             if (l.backdrop_blur) |v| try out.append(allocator, v);
@@ -348,6 +352,8 @@ pub const PaneLayerStore = struct {
             if (l.shadow_x) |v| try out.append(allocator, @bitCast(v));
             if (l.shadow_y) |v| try out.append(allocator, @bitCast(v));
             if (l.shadow_blur) |v| try out.append(allocator, v);
+            if (l.uikit_extra.len > 0) try writeStr(out, allocator, l.uikit_extra.slice());
+            if (l.uikit_parent.len > 0) try writeStr(out, allocator, l.uikit_parent.slice());
             try writeInt(out, allocator, u16, l.content_len);
             if (l.content_len > 0) try out.appendSlice(allocator, l.contentSlice());
         }
@@ -423,6 +429,8 @@ pub const PaneLayerStore = struct {
             if ((opt_mask & (1 << 8)) != 0) l.shadow_x = @bitCast(try readInt(data, pos, u8));
             if ((opt_mask & (1 << 9)) != 0) l.shadow_y = @bitCast(try readInt(data, pos, u8));
             if ((opt_mask & (1 << 10)) != 0) l.shadow_blur = try readInt(data, pos, u8);
+            if ((opt_mask & (1 << 11)) != 0) try readFixedStr(160, data, pos, &l.uikit_extra);
+            if ((opt_mask & (1 << 12)) != 0) try readFixedStr(32, data, pos, &l.uikit_parent);
             const clen = try readInt(data, pos, u16);
             if (clen > l.content_buf.len) return error.InvalidSnapshot;
             const cslice = try readBytes(data, pos, clen);
@@ -725,6 +733,9 @@ pub const PaneLayerStore = struct {
             var target_layer: []const u8 = "";
             var role: []const u8 = "";
             var state_v: []const u8 = "";
+            var parent_v: []const u8 = "";
+            var extra_buf: [160]u8 = undefined;
+            var extra_w = std.Io.Writer.fixed(&extra_buf);
             while (it.next()) |kv| {
                 const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
                 const k = std.mem.trim(u8, kv[0..eq], " \t");
@@ -735,6 +746,12 @@ pub const PaneLayerStore = struct {
                     role = v;
                 } else if (std.mem.eql(u8, k, "state")) {
                     state_v = v;
+                } else if (std.mem.eql(u8, k, "parent")) {
+                    parent_v = v;
+                } else if (std.mem.eql(u8, k, "id") or std.mem.eql(u8, k, "z") or std.mem.eql(u8, k, "anim")) {
+                    // Re-emitted by proxy with translated outer identity/z.
+                } else if (k.len > 0 and v.len > 0) {
+                    extra_w.print(";{s}={s}", .{ k, v }) catch {};
                 }
             }
             if (target_layer.len == 0) return false;
@@ -742,6 +759,8 @@ pub const PaneLayerStore = struct {
                 var l = &tbl.layers[idx];
                 if (role.len > 0) l.uikit_role.set(role) else if (l.uikit_role.len == 0) l.uikit_role.set("panel");
                 if (state_v.len > 0) l.uikit_state.set(state_v) else if (l.uikit_state.len == 0) l.uikit_state.set("focused");
+                if (parent_v.len > 0) l.uikit_parent.set(parent_v) else l.uikit_parent.clear();
+                l.uikit_extra.set(extra_w.buffered());
                 self.dirty = true;
             }
             return true;
@@ -758,6 +777,8 @@ pub const PaneLayerStore = struct {
                 if (tbl.findLayerIdx(target_id)) |idx| {
                     tbl.layers[idx].uikit_role.clear();
                     tbl.layers[idx].uikit_state.clear();
+                    tbl.layers[idx].uikit_parent.clear();
+                    tbl.layers[idx].uikit_extra.clear();
                     self.dirty = true;
                     return true;
                 }
@@ -1084,13 +1105,20 @@ pub const PaneLayerProxy = struct {
                 slot.cfg_hash = cfg_h;
             }
             if (use_uikit) {
-                var ubuf: [192]u8 = undefined;
+                var ubuf: [384]u8 = undefined;
+                var uw = std.Io.Writer.fixed(&ubuf);
                 const st_s = if (l.uikit_state.len > 0) l.uikit_state.slice() else "focused";
-                const uikit_slice = std.fmt.bufPrint(
-                    &ubuf,
-                    "set;id={s};role={s};layer={s};z={d};state={s};anim=0",
-                    .{ outer_name, ui_role, outer_name, eff_z, st_s },
-                ) catch "";
+                uw.print(
+                    "set;id={s};role={s};layer={s}",
+                    .{ outer_name, ui_role, outer_name },
+                ) catch {};
+                if (l.uikit_parent.len > 0) {
+                    var pbuf: [32]u8 = undefined;
+                    const oparent = formatOuterName(&pbuf, vp.uuid, l.uikit_parent.slice());
+                    uw.print(";parent={s}", .{oparent}) catch {};
+                }
+                uw.print(";z={d};state={s};anim=0{s}", .{ eff_z, st_s, l.uikit_extra.slice() }) catch {};
+                const uikit_slice = uw.buffered();
                 const uh = hashBytes(uikit_slice);
                 if (uikit_slice.len > 0 and uh != slot.uikit_hash) {
                     try appendFmt(&self.pending, allocator, "\x1b]44600;{s}\x1b\\", .{uikit_slice});
@@ -1289,7 +1317,7 @@ test "PaneLayerStore snapshot roundtrips layers, pills, uikit, and overlay conte
         80,
         24,
     );
-    try std.testing.expect(src.applyOsc44600("set;id=oslo.prompt;role=prompt;layer=oslo.prompt;state=focused", false));
+    try std.testing.expect(src.applyOsc44600("set;id=oslo.prompt;role=prompt;layer=oslo.prompt;state=focused;pad_x=2;pad_y=0;border_w=0", false));
     src.applyOsc44300("rect;id=p0;layer=oslo.prompt;z=-14;x=0;y=0;w=10;h=1;fill=p1;fa=100;r=4", false);
     _ = src.applyOsc44200("alloc;name=oslo.prompt.right;z=15;pin=0;quiet=1", false, 0, 4, 20, 80, 24);
     src.applyOsc44201("use;layer=oslo.prompt.right", false);
@@ -1306,6 +1334,7 @@ test "PaneLayerStore snapshot roundtrips layers, pills, uikit, and overlay conte
     try std.testing.expectEqual(@as(i64, 24), dst.main.layers[0].anchor_srow);
     try std.testing.expectEqualStrings("prompt", dst.main.layers[0].uikit_role.slice());
     try std.testing.expectEqualStrings("focused", dst.main.layers[0].uikit_state.slice());
+    try std.testing.expectEqualStrings(";pad_x=2;pad_y=0;border_w=0", dst.main.layers[0].uikit_extra.slice());
     try std.testing.expectEqual(@as(?u8, 76), dst.main.layers[0].panel_a);
     try std.testing.expectEqualStrings("p1", dst.main.pills[0].fill.slice());
     try std.testing.expectEqual(@as(i32, 10), dst.main.pills[0].w);

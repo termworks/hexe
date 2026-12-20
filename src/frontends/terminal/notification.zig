@@ -6,7 +6,23 @@ const vaxis = @import("vaxis");
 const Renderer = @import("render_core.zig").Renderer;
 const Color = core.style.Color;
 const status_layers_mod = @import("status_layers.zig");
+const statusbar = @import("statusbar.zig");
 const text_width = @import("text_width.zig");
+
+fn writeJsonStrVal(w: anytype, s: []const u8) void {
+    w.writeByte('"') catch return;
+    for (s) |ch| {
+        switch (ch) {
+            '"' => w.writeAll("\\\"") catch return,
+            '\\' => w.writeAll("\\\\") catch return,
+            '\n' => w.writeAll("\\n") catch return,
+            '\r' => w.writeAll("\\r") catch return,
+            '\t' => w.writeAll("\\t") catch return,
+            else => if (ch >= 0x20) w.writeByte(ch) catch return,
+        }
+    }
+    w.writeByte('"') catch return;
+}
 
 fn putChar(renderer: *Renderer, x: u16, y: u16, cp: u21, fg: ?Color, bg: ?Color, bold: bool) void {
     var buf: [4]u8 = undefined;
@@ -68,10 +84,67 @@ pub fn renderInBoundsGlass(
     else
         bounds_y + bounds_height -| 1 -| style.offset;
 
+    var notif_chrome: ?core.regions.LayerChrome = null;
+    if (core.regions.active) |registry| {
+        var extra_buf: [512]u8 = undefined;
+        var ew = std.Io.Writer.fixed(&extra_buf);
+        ew.writeAll("\"message\":") catch {};
+        writeJsonStrVal(&ew, clipped);
+        ew.print(",\"realm\":\"{s}\"", .{if (is_mux_realm) "mux" else "pane"}) catch {};
+        const snap = registry.snapshot(.{
+            .selector = "hexe.notif",
+            .mode = .run,
+            .width = bounds_width,
+            .height = 1,
+            .key_suffix = layer_name,
+            .exec = layers.painter_exec,
+            .layer = true,
+        }, .{
+            .now_ms = @intCast(core.compat.milliTimestamp()),
+            .extra_json = ew.buffered(),
+        });
+        if (snap.done) {
+            notif_chrome = snap.layer_chrome;
+            const rw = statusbar.runsWidth(snap.runs);
+            if (rw > 0) {
+                const pbox_w = @min(rw, bounds_width);
+                const px: u16 = switch (style.alignment) {
+                    .left => bounds_x,
+                    .center => bounds_x + (bounds_width -| pbox_w) / 2,
+                    .right => bounds_x + bounds_width -| pbox_w,
+                };
+                layers.stageOverlayRunsWithChrome(
+                    layer_name,
+                    "",
+                    55,
+                    px,
+                    y,
+                    pbox_w,
+                    "p1",
+                    55,
+                    "bg+10",
+                    "bg+4",
+                    88,
+                    18,
+                    10,
+                    16,
+                    6,
+                    false,
+                    snap.runs,
+                    snap.stale,
+                    snap.pills,
+                    snap.layer_chrome,
+                );
+                return;
+            }
+        }
+    }
+
     var buf: [512]u8 = undefined;
     const ansi = std.fmt.bufPrint(&buf, "\x1b[1;1H\x1b[38;5;1m● \x1b[1;39m{s} \x1b[0m", .{clipped}) catch return;
-    layers.stageOverlayCard(
+    layers.stageOverlayCardWithChrome(
         layer_name,
+        "",
         55,
         x,
         y,
@@ -86,8 +159,10 @@ pub fn renderInBoundsGlass(
         10,
         16,
         6,
+        false,
         ansi,
         &.{},
+        notif_chrome,
     );
 }
 

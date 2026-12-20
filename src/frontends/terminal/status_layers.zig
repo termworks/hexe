@@ -8,11 +8,37 @@ inline fn hashFixedStr(h: *std.hash.Wyhash, s: *const regions.FixedStr) void {
     h.update(s.slice());
 }
 
+inline fn hashOptU8(h: *std.hash.Wyhash, v: ?u8) void {
+    h.update(&[_]u8{ if (v != null) 1 else 0, v orelse 0 });
+}
+
+inline fn hashOptI8(h: *std.hash.Wyhash, v: ?i8) void {
+    h.update(&[_]u8{ if (v != null) 1 else 0, @bitCast(v orelse 0) });
+}
+
+inline fn hashOptU16(h: *std.hash.Wyhash, v: ?u16) void {
+    h.update(&[_]u8{if (v != null) 1 else 0});
+    const val: u16 = v orelse 0;
+    h.update(std.mem.asBytes(&val));
+}
+
 fn hashLayerChrome(h: *std.hash.Wyhash, c: *const regions.LayerChrome) void {
     hashFixedStr(h, &c.name);
+    hashFixedStr(h, &c.role);
+    hashFixedStr(h, &c.decor);
     h.update(std.mem.asBytes(&c.z));
-    h.update(&[_]u8{ if (c.pin) 1 else 0, c.panel_a, c.backdrop_blur, c.border_a, c.border_w, c.pad_x, c.pad_y, c.shadow, @bitCast(c.shadow_dx), @bitCast(c.shadow_dy), c.shadow_a, if (c.shader_animate) 1 else 0 });
-    h.update(std.mem.asBytes(&c.radius));
+    h.update(&[_]u8{ if (c.pin) 1 else 0, if (c.shader_animate) 1 else 0 });
+    hashOptU8(h, c.panel_a);
+    hashOptU8(h, c.backdrop_blur);
+    hashOptU8(h, c.border_a);
+    hashOptU8(h, c.border_w);
+    hashOptU8(h, c.pad_x);
+    hashOptU8(h, c.pad_y);
+    hashOptU8(h, c.shadow);
+    hashOptI8(h, c.shadow_dx);
+    hashOptI8(h, c.shadow_dy);
+    hashOptU8(h, c.shadow_a);
+    hashOptU16(h, c.radius);
     h.update(std.mem.asBytes(&c.anim_dur_ms));
     hashFixedStr(h, &c.panel_bg);
     hashFixedStr(h, &c.panel_bg2);
@@ -22,6 +48,52 @@ fn hashLayerChrome(h: *std.hash.Wyhash, c: *const regions.LayerChrome) void {
     hashFixedStr(h, &c.blend);
     hashFixedStr(h, &c.shader_path);
     hashFixedStr(h, &c.anim_ease);
+}
+
+fn mergeFallbackChrome(explicit: regions.LayerChrome, fallback: regions.LayerChrome) regions.LayerChrome {
+    var out = fallback;
+    if (explicit.name.len > 0) out.name = explicit.name;
+    if (explicit.role.len > 0) out.role = explicit.role;
+    if (explicit.decor.len > 0) out.decor = explicit.decor;
+    if (explicit.z != 40) out.z = explicit.z;
+    out.pin = explicit.pin;
+    if (explicit.panel_bg.len > 0) out.panel_bg = explicit.panel_bg;
+    if (explicit.panel_bg2.len > 0) out.panel_bg2 = explicit.panel_bg2;
+    if (explicit.panel_grad.len > 0) out.panel_grad = explicit.panel_grad;
+    if (explicit.panel_a != null) out.panel_a = explicit.panel_a;
+    if (explicit.backdrop_blur != null) out.backdrop_blur = explicit.backdrop_blur;
+    if (explicit.border.len > 0) out.border = explicit.border;
+    if (explicit.border_a != null) out.border_a = explicit.border_a;
+    if (explicit.border_w != null) out.border_w = explicit.border_w;
+    if (explicit.radius != null) out.radius = explicit.radius;
+    if (explicit.pad_x != null) out.pad_x = explicit.pad_x;
+    if (explicit.pad_y != null) out.pad_y = explicit.pad_y;
+    if (explicit.shadow != null) out.shadow = explicit.shadow;
+    if (explicit.shadow_dx != null) out.shadow_dx = explicit.shadow_dx;
+    if (explicit.shadow_dy != null) out.shadow_dy = explicit.shadow_dy;
+    if (explicit.shadow_rgb.len > 0) out.shadow_rgb = explicit.shadow_rgb;
+    if (explicit.shadow_a != null) out.shadow_a = explicit.shadow_a;
+    if (explicit.blend.len > 0) out.blend = explicit.blend;
+    if (explicit.shader_path.len > 0) out.shader_path = explicit.shader_path;
+    out.shader_animate = explicit.shader_animate;
+    if (explicit.anim_dur_ms > 0) out.anim_dur_ms = explicit.anim_dur_ms;
+    if (explicit.anim_ease.len > 0) out.anim_ease = explicit.anim_ease;
+    return out;
+}
+
+fn writeUikitOverrides(writer: anytype, c: *const regions.LayerChrome) !void {
+    if (c.panel_bg.len > 0) try writer.print(";bg={s}", .{c.panel_bg.slice()});
+    if (c.panel_a) |a| try writer.print(";panel_a={d}", .{a});
+    if (c.backdrop_blur) |b| try writer.print(";blur={d}", .{b});
+    if (c.border.len > 0) try writer.print(";border={s}", .{c.border.slice()});
+    if (c.border_a) |ba| try writer.print(";border_a={d}", .{ba});
+    if (c.border_w) |bw| try writer.print(";border_w={d}", .{bw});
+    if (c.radius) |r| try writer.print(";radius={d}", .{r});
+    if (c.pad_x) |px| try writer.print(";pad_x={d}", .{px});
+    if (c.pad_y) |py| try writer.print(";pad_y={d}", .{py});
+    if (c.shadow) |sh| try writer.print(";shadow={d}", .{sh});
+    if (c.shadow_a) |sa| try writer.print(";shadow_a={d}", .{sa});
+    if (c.decor.len > 0) try writer.print(";decor={s}", .{c.decor.slice()});
 }
 
 fn hashPillChrome(h: *std.hash.Wyhash, p: *const regions.PillChrome) void {
@@ -41,6 +113,7 @@ fn hashPillChrome(h: *std.hash.Wyhash, p: *const regions.PillChrome) void {
 /// floating pane cards/title pills, popups, and notifications.
 pub const StatusLayerState = struct {
     allocator: std.mem.Allocator,
+    painter_exec: ?[]const u8 = null,
     slots: [MAX_SLOTS]SlotState = @splat(.{}),
     float_ansi_scratch: std.ArrayList(u8) = .empty,
     float_row_scratch: std.ArrayList(u8) = .empty,
@@ -70,6 +143,8 @@ pub const StatusLayerState = struct {
         had_selection: bool = false,
         was_scrolled: bool = false,
         name: regions.FixedStr = .{},
+        parent_name: regions.FixedStr = .{},
+        parent_44200: bool = false,
         x: u16 = 0,
         y: u16 = 0,
         width: u16 = 0,
@@ -77,6 +152,7 @@ pub const StatusLayerState = struct {
         dimmed: bool = false,
         unfocused: bool = false,
         chrome: regions.LayerChrome = .{},
+        uikit_chrome: regions.LayerChrome = .{},
         pills: [regions.MAX_PILLS]regions.PillChrome = undefined,
         pill_count: usize = 0,
         row_hashes: [MAX_DIFF_ROWS]u64 = @splat(0),
@@ -176,6 +252,8 @@ pub const StatusLayerState = struct {
         chrome.pad_y = 2;
 
         slot.name = name;
+        slot.parent_name = .{};
+        slot.parent_44200 = false;
         slot.x = x;
         slot.y = y;
         slot.width = width;
@@ -186,6 +264,7 @@ pub const StatusLayerState = struct {
         slot.dimmed = modal_dim;
         slot.unfocused = false;
         slot.chrome = chrome;
+        slot.uikit_chrome = .{};
         slot.pill_count = 0;
         slot.ansi.clearRetainingCapacity();
 
@@ -224,7 +303,8 @@ pub const StatusLayerState = struct {
     ) void {
         if (width == 0) return;
 
-        var chrome = chrome_opt orelse defaultChrome(default_name);
+        const fb = defaultChrome(default_name);
+        var chrome = if (chrome_opt) |co| mergeFallbackChrome(co, fb) else fb;
         if (chrome.name.len == 0) chrome.name = regions.FixedStr.fromSlice(default_name);
         if (chrome.z < 30 or chrome.z > 49) chrome.z = 40;
         if (std.mem.startsWith(u8, chrome.name.slice(), "hexe.status.")) {
@@ -236,6 +316,8 @@ pub const StatusLayerState = struct {
 
         const slot = self.findOrAllocSlot(chrome.name.slice()) orelse return;
         slot.name = chrome.name;
+        slot.parent_name = .{};
+        slot.parent_44200 = false;
         slot.x = x;
         slot.y = y;
         slot.width = width;
@@ -246,6 +328,7 @@ pub const StatusLayerState = struct {
         slot.dimmed = modal_dim;
         slot.unfocused = false;
         slot.chrome = chrome;
+        slot.uikit_chrome = chrome_opt orelse .{};
         slot.pill_count = @min(pills.len, regions.MAX_PILLS);
         for (0..slot.pill_count) |pi| slot.pills[pi] = pills[pi];
 
@@ -261,6 +344,7 @@ pub const StatusLayerState = struct {
         h.update(std.mem.asBytes(&slot.has_cells));
         h.update(std.mem.asBytes(&slot.dimmed));
         hashLayerChrome(&h, &slot.chrome);
+        hashLayerChrome(&h, &slot.uikit_chrome);
         for (slot.pills[0..slot.pill_count]) |*p| hashPillChrome(&h, p);
         h.update(slot.ansi.items);
         const digest = h.final();
@@ -285,6 +369,19 @@ pub const StatusLayerState = struct {
         height: u16,
         focused: bool,
     ) void {
+        self.stageFloatCardEx(uuid, x, y, width, height, focused, null);
+    }
+
+    pub fn stageFloatCardEx(
+        self: *StatusLayerState,
+        uuid: [32]u8,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        focused: bool,
+        chrome_opt: ?regions.LayerChrome,
+    ) void {
         if (width == 0 or height == 0) return;
 
         var name_buf: [32]u8 = undefined;
@@ -292,7 +389,7 @@ pub const StatusLayerState = struct {
         const slot = self.findOrAllocSlot(lname) orelse return;
         const name = regions.FixedStr.fromSlice(lname);
 
-        const chrome = regions.LayerChrome{
+        const fb = regions.LayerChrome{
             .name = name,
             .z = if (focused) 25 else 20,
             .pin = true,
@@ -312,8 +409,11 @@ pub const StatusLayerState = struct {
             .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
             .shadow_a = if (focused) 52 else 34,
         };
+        const chrome = if (chrome_opt) |co| mergeFallbackChrome(co, fb) else fb;
 
         slot.name = name;
+        slot.parent_name = .{};
+        slot.parent_44200 = false;
         slot.x = x;
         slot.y = y;
         slot.width = width;
@@ -324,6 +424,7 @@ pub const StatusLayerState = struct {
         slot.dimmed = false;
         slot.unfocused = !focused;
         slot.chrome = chrome;
+        slot.uikit_chrome = chrome_opt orelse .{};
         slot.pill_count = 0;
         slot.ansi.clearRetainingCapacity();
 
@@ -336,6 +437,7 @@ pub const StatusLayerState = struct {
         h.update(std.mem.asBytes(&slot.has_cells));
         h.update(std.mem.asBytes(&slot.unfocused));
         hashLayerChrome(&h, &slot.chrome);
+        hashLayerChrome(&h, &slot.uikit_chrome);
         const digest = h.final();
 
         slot.pending = true;
@@ -358,6 +460,10 @@ pub const StatusLayerState = struct {
         var name_buf: [32]u8 = undefined;
         const lname = std.fmt.bufPrint(&name_buf, "hexe.fcells.{s}", .{uuid[0..6]}) catch "hexe.fcells";
         const slot = self.findOrAllocSlot(lname) orelse return null;
+        var pbuf: [32]u8 = undefined;
+        const pname = std.fmt.bufPrint(&pbuf, "hexe.float.{s}", .{uuid[0..6]}) catch "hexe.float";
+        slot.parent_name = regions.FixedStr.fromSlice(pname);
+        slot.parent_44200 = true;
         const geom_changed = !slot.active or slot.x != x or slot.y != y or slot.width != width or slot.height != height;
         const full_repaint = geom_changed or height > MAX_DIFF_ROWS;
         return .{ .slot = slot, .full_repaint = full_repaint };
@@ -435,6 +541,7 @@ pub const StatusLayerState = struct {
         slot.dimmed = false;
         slot.unfocused = false;
         slot.pill_count = 0;
+        slot.uikit_chrome = .{};
         slot.chrome = .{
             .name = slot.name,
             .z = want_z,
@@ -502,7 +609,11 @@ pub const StatusLayerState = struct {
             .shadow_a = 0,
         };
 
+        var pbuf: [32]u8 = undefined;
+        const pname = std.fmt.bufPrint(&pbuf, "hexe.float.{s}", .{uuid[0..6]}) catch "hexe.float";
         slot.name = name;
+        slot.parent_name = regions.FixedStr.fromSlice(pname);
+        slot.parent_44200 = true;
         slot.x = x;
         slot.y = y;
         slot.width = width;
@@ -516,6 +627,7 @@ pub const StatusLayerState = struct {
         slot.dimmed = false;
         slot.unfocused = false;
         slot.chrome = chrome;
+        slot.uikit_chrome = .{};
         slot.pill_count = 0;
         slot.ansi.clearRetainingCapacity();
         slot.ansi.appendSlice(self.allocator, ansi_bytes) catch return;
@@ -569,6 +681,98 @@ pub const StatusLayerState = struct {
         self.stageOverlayCardEx(name_slice, z, x, y, width, height, border_tok, border_a, panel_bg, panel_bg2, panel_a, blur, radius, pad_x, pad_y, false, ansi_bytes, pills);
     }
 
+    pub fn stageOverlayCardWithChrome(
+        self: *StatusLayerState,
+        name_slice: []const u8,
+        parent_slice: []const u8,
+        z: i32,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        border_tok: []const u8,
+        border_a: u8,
+        panel_bg: []const u8,
+        panel_bg2: []const u8,
+        panel_a: u8,
+        blur: u8,
+        radius: u8,
+        pad_x: u8,
+        pad_y: u8,
+        unfocused: bool,
+        ansi_bytes: []const u8,
+        pills: []const regions.PillChrome,
+        chrome_opt: ?regions.LayerChrome,
+    ) void {
+        if (width == 0 or height == 0) return;
+        const slot = self.findOrAllocSlot(name_slice) orelse return;
+        const name = regions.FixedStr.fromSlice(name_slice);
+
+        const fb = regions.LayerChrome{
+            .name = name,
+            .z = z,
+            .pin = true,
+            .panel_bg = regions.FixedStr.fromSlice(panel_bg),
+            .panel_bg2 = regions.FixedStr.fromSlice(panel_bg2),
+            .panel_grad = regions.FixedStr.fromSlice("v"),
+            .panel_a = panel_a,
+            .backdrop_blur = blur,
+            .border = regions.FixedStr.fromSlice(border_tok),
+            .border_a = border_a,
+            .border_w = 1,
+            .radius = radius,
+            .pad_x = pad_x,
+            .pad_y = pad_y,
+            .shadow = 18,
+            .shadow_dy = 4,
+            .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
+            .shadow_a = 44,
+        };
+        const chrome = if (chrome_opt) |co| mergeFallbackChrome(co, fb) else fb;
+
+        slot.name = name;
+        slot.parent_name = regions.FixedStr.fromSlice(parent_slice);
+        slot.parent_44200 = false;
+        slot.x = x;
+        slot.y = y;
+        slot.width = width;
+        slot.height = height;
+        slot.has_cells = true;
+        slot.ba_auto = true;
+        slot.cursor_vis = false;
+        slot.dimmed = false;
+        slot.unfocused = unfocused;
+        slot.chrome = chrome;
+        slot.uikit_chrome = chrome_opt orelse .{};
+        slot.pill_count = @min(pills.len, regions.MAX_PILLS);
+        for (0..slot.pill_count) |pi| slot.pills[pi] = pills[pi];
+        slot.ansi.clearRetainingCapacity();
+        slot.ansi.appendSlice(self.allocator, ansi_bytes) catch return;
+
+        var h = std.hash.Wyhash.init(0x90909);
+        h.update(slot.name.slice());
+        h.update(slot.parent_name.slice());
+        h.update(std.mem.asBytes(&slot.x));
+        h.update(std.mem.asBytes(&slot.y));
+        h.update(std.mem.asBytes(&slot.width));
+        h.update(std.mem.asBytes(&slot.height));
+        h.update(std.mem.asBytes(&slot.unfocused));
+        hashLayerChrome(&h, &slot.chrome);
+        hashLayerChrome(&h, &slot.uikit_chrome);
+        for (slot.pills[0..slot.pill_count]) |*p| hashPillChrome(&h, p);
+        h.update(slot.ansi.items);
+        const digest = h.final();
+
+        slot.pending = true;
+        if (!slot.active or digest != slot.last_hash) {
+            slot.last_hash = digest;
+            slot.cfg_dirty = true;
+            slot.cells_dirty = true;
+            slot.delta_cells = false;
+            slot.dirty = true;
+        }
+    }
+
     pub fn stageOverlayCardEx(
         self: *StatusLayerState,
         name_slice: []const u8,
@@ -590,67 +794,7 @@ pub const StatusLayerState = struct {
         ansi_bytes: []const u8,
         pills: []const regions.PillChrome,
     ) void {
-        if (width == 0 or height == 0) return;
-        const slot = self.findOrAllocSlot(name_slice) orelse return;
-        const name = regions.FixedStr.fromSlice(name_slice);
-
-        const chrome = regions.LayerChrome{
-            .name = name,
-            .z = z,
-            .pin = true,
-            .panel_bg = regions.FixedStr.fromSlice(panel_bg),
-            .panel_bg2 = regions.FixedStr.fromSlice(panel_bg2),
-            .panel_grad = regions.FixedStr.fromSlice("v"),
-            .panel_a = panel_a,
-            .backdrop_blur = blur,
-            .border = regions.FixedStr.fromSlice(border_tok),
-            .border_a = border_a,
-            .border_w = 1,
-            .radius = radius,
-            .pad_x = pad_x,
-            .pad_y = pad_y,
-            .shadow = 18,
-            .shadow_dy = 4,
-            .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
-            .shadow_a = 44,
-        };
-
-        slot.name = name;
-        slot.x = x;
-        slot.y = y;
-        slot.width = width;
-        slot.height = height;
-        slot.has_cells = true;
-        slot.ba_auto = true;
-        slot.cursor_vis = false;
-        slot.dimmed = false;
-        slot.unfocused = unfocused;
-        slot.chrome = chrome;
-        slot.pill_count = @min(pills.len, regions.MAX_PILLS);
-        for (0..slot.pill_count) |pi| slot.pills[pi] = pills[pi];
-        slot.ansi.clearRetainingCapacity();
-        slot.ansi.appendSlice(self.allocator, ansi_bytes) catch return;
-
-        var h = std.hash.Wyhash.init(0x90909);
-        h.update(slot.name.slice());
-        h.update(std.mem.asBytes(&slot.x));
-        h.update(std.mem.asBytes(&slot.y));
-        h.update(std.mem.asBytes(&slot.width));
-        h.update(std.mem.asBytes(&slot.height));
-        h.update(std.mem.asBytes(&slot.unfocused));
-        hashLayerChrome(&h, &slot.chrome);
-        for (slot.pills[0..slot.pill_count]) |*p| hashPillChrome(&h, p);
-        h.update(slot.ansi.items);
-        const digest = h.final();
-
-        slot.pending = true;
-        if (!slot.active or digest != slot.last_hash) {
-            slot.last_hash = digest;
-            slot.cfg_dirty = true;
-            slot.cells_dirty = true;
-            slot.delta_cells = false;
-            slot.dirty = true;
-        }
+        self.stageOverlayCardWithChrome(name_slice, "", z, x, y, width, height, border_tok, border_a, panel_bg, panel_bg2, panel_a, blur, radius, pad_x, pad_y, unfocused, ansi_bytes, pills, null);
     }
 
     /// Stage a frosted floating status/title pill on a visible hexe float (`z = 29` active / `24` inactive).
@@ -664,11 +808,120 @@ pub const StatusLayerState = struct {
         ansi_bytes: []const u8,
         pills: []const regions.PillChrome,
     ) void {
+        self.stageFloatTitlePillEx(uuid, x, y, width, focused, ansi_bytes, pills, null);
+    }
+
+    pub fn stageOverlayRunsWithChrome(
+        self: *StatusLayerState,
+        name_slice: []const u8,
+        parent_slice: []const u8,
+        z: i32,
+        x: u16,
+        y: u16,
+        width: u16,
+        border_tok: []const u8,
+        border_a: u8,
+        panel_bg: []const u8,
+        panel_bg2: []const u8,
+        panel_a: u8,
+        blur: u8,
+        radius: u8,
+        pad_x: u8,
+        pad_y: u8,
+        unfocused: bool,
+        runs: []const regions.Run,
+        stale: bool,
+        pills: []const regions.PillChrome,
+        chrome_opt: ?regions.LayerChrome,
+    ) void {
+        if (width == 0) return;
+        self.float_row_scratch.clearRetainingCapacity();
+        self.float_row_scratch.appendSlice(self.allocator, "\x1b[1;1H") catch return;
+        encodeRunsAnsi(self.allocator, &self.float_row_scratch, runs, width, stale);
+        self.stageOverlayCardWithChrome(
+            name_slice,
+            parent_slice,
+            z,
+            x,
+            y,
+            width,
+            1,
+            border_tok,
+            border_a,
+            panel_bg,
+            panel_bg2,
+            panel_a,
+            blur,
+            radius,
+            pad_x,
+            pad_y,
+            unfocused,
+            self.float_row_scratch.items,
+            pills,
+            chrome_opt,
+        );
+    }
+
+    pub fn stageFloatTitleRuns(
+        self: *StatusLayerState,
+        uuid: [32]u8,
+        x: u16,
+        y: u16,
+        width: u16,
+        focused: bool,
+        runs: []const regions.Run,
+        stale: bool,
+        pills: []const regions.PillChrome,
+        chrome_opt: ?regions.LayerChrome,
+    ) void {
+        if (width == 0 or runs.len == 0) return;
+        var name_buf: [32]u8 = undefined;
+        const lname = std.fmt.bufPrint(&name_buf, "hexe.ftitle.{s}", .{uuid[0..6]}) catch "hexe.ftitle";
+        var pbuf: [32]u8 = undefined;
+        const pname = std.fmt.bufPrint(&pbuf, "hexe.float.{s}", .{uuid[0..6]}) catch "hexe.float";
+        self.stageOverlayRunsWithChrome(
+            lname,
+            pname,
+            if (focused) 29 else 24,
+            x,
+            y,
+            width,
+            if (focused) "p1" else "fg",
+            if (focused) 58 else 18,
+            if (focused) "bg+10" else "bg+6",
+            if (focused) "bg+4" else "bg+2",
+            if (focused) 88 else 72,
+            16,
+            8,
+            8,
+            2,
+            !focused,
+            runs,
+            stale,
+            pills,
+            chrome_opt,
+        );
+    }
+
+    pub fn stageFloatTitlePillEx(
+        self: *StatusLayerState,
+        uuid: [32]u8,
+        x: u16,
+        y: u16,
+        width: u16,
+        focused: bool,
+        ansi_bytes: []const u8,
+        pills: []const regions.PillChrome,
+        chrome_opt: ?regions.LayerChrome,
+    ) void {
         if (width == 0 or ansi_bytes.len == 0) return;
         var name_buf: [32]u8 = undefined;
         const lname = std.fmt.bufPrint(&name_buf, "hexe.ftitle.{s}", .{uuid[0..6]}) catch "hexe.ftitle";
-        self.stageOverlayCardEx(
+        var pbuf: [32]u8 = undefined;
+        const pname = std.fmt.bufPrint(&pbuf, "hexe.float.{s}", .{uuid[0..6]}) catch "hexe.float";
+        self.stageOverlayCardWithChrome(
             lname,
+            pname,
             if (focused) 29 else 24,
             x,
             y,
@@ -686,6 +939,7 @@ pub const StatusLayerState = struct {
             !focused,
             ansi_bytes,
             pills,
+            chrome_opt,
         );
     }
 
@@ -743,10 +997,17 @@ pub const StatusLayerState = struct {
                     try writer.print("\x1b]44200;clear;layer={s}\x1b\\", .{name});
                 }
                 if (slot.cfg_dirty) {
-                    try writer.print(
-                        "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}",
-                        .{ name, c.z, slot.x, slot.y, slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
-                    );
+                    if (slot.parent_44200 and slot.parent_name.len > 0) {
+                        try writer.print(
+                            "\x1b]44200;cfg;layer={s};z={d};pin=1;parent={s};rx=0c;ry=0c;rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}",
+                            .{ name, c.z, slot.parent_name.slice(), slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
+                        );
+                    } else {
+                        try writer.print(
+                            "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}",
+                            .{ name, c.z, slot.x, slot.y, slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
+                        );
+                    }
                     if (slot.cursor_vis) {
                         const shape_str: []const u8 = switch (slot.cursor_shape) {
                             1 => "block",
@@ -762,28 +1023,39 @@ pub const StatusLayerState = struct {
                     }
                     if (caps.has_44600) {
                         try writer.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\");
-                        if (uikitRoleForLayer(name)) |ui_role| {
+                        if (uikitRoleForLayer(name)) |def_role| {
+                            const ui_role = if (slot.uikit_chrome.role.len > 0) slot.uikit_chrome.role.slice() else def_role;
                             const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
                             try writer.print(
-                                "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}{s}\x1b\\",
-                                .{ name, ui_role, name, c.z, ui_state, anim_tail },
+                                "\x1b]44600;set;id={s};role={s};layer={s}",
+                                .{ name, ui_role, name },
                             );
+                            if (!slot.parent_44200 and slot.parent_name.len > 0) {
+                                try writer.print(";parent={s}", .{slot.parent_name.slice()});
+                            }
+                            try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, anim_tail });
+                            try writeUikitOverrides(writer, &slot.uikit_chrome);
+                            try writer.writeAll("\x1b\\");
                         }
                     } else {
                         if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
                         if (c.panel_bg2.len > 0) try writer.print(";panel_bg2={s}", .{c.panel_bg2.slice()});
                         if (c.panel_grad.len > 0) try writer.print(";panel_grad={s}", .{c.panel_grad.slice()});
                         try writer.print(";panel_a={d};backdrop_blur={d};radius={d};pad_x={d};pad_y={d}", .{
-                            c.panel_a, c.backdrop_blur, c.radius, c.pad_x, c.pad_y,
+                            c.panel_a orelse 76,
+                            c.backdrop_blur orelse 14,
+                            c.radius orelse 10,
+                            c.pad_x orelse 4,
+                            c.pad_y orelse 2,
                         });
-                        if (c.border.len > 0 and c.border_w > 0) {
+                        if (c.border.len > 0 and (c.border_w orelse 0) > 0) {
                             try writer.print(";border={s};border_a={d};border_w={d}", .{
-                                c.border.slice(), c.border_a, c.border_w,
+                                c.border.slice(), c.border_a orelse 45, c.border_w orelse 1,
                             });
                         }
-                        if (c.shadow > 0 and c.shadow_a > 0) {
+                        if ((c.shadow orelse 0) > 0 and (c.shadow_a orelse 0) > 0) {
                             try writer.print(";shadow={d};shadow_dx={d};shadow_dy={d};shadow_a={d}", .{
-                                c.shadow, c.shadow_dx, c.shadow_dy, c.shadow_a,
+                                c.shadow orelse 12, c.shadow_dx orelse 0, c.shadow_dy orelse 3, c.shadow_a orelse 38,
                             });
                             if (c.shadow_rgb.len > 0) try writer.print(";shadow_rgb={s}", .{c.shadow_rgb.slice()});
                         }
@@ -802,28 +1074,35 @@ pub const StatusLayerState = struct {
                 );
                 if (caps.has_44600) {
                     try writer.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\");
-                    if (uikitRoleForLayer(name)) |ui_role| {
+                    if (uikitRoleForLayer(name)) |def_role| {
+                        const ui_role = if (slot.uikit_chrome.role.len > 0) slot.uikit_chrome.role.slice() else def_role;
                         const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
                         try writer.print(
-                            "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}{s}\x1b\\",
+                            "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}{s}",
                             .{ name, ui_role, name, c.z, ui_state, anim_tail },
                         );
+                        try writeUikitOverrides(writer, &slot.uikit_chrome);
+                        try writer.writeAll("\x1b\\");
                     }
                 } else {
                     if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
                     if (c.panel_bg2.len > 0) try writer.print(";panel_bg2={s}", .{c.panel_bg2.slice()});
                     if (c.panel_grad.len > 0) try writer.print(";panel_grad={s}", .{c.panel_grad.slice()});
                     try writer.print(";panel_a={d};backdrop_blur={d};radius={d};pad_x={d};pad_y={d}", .{
-                        c.panel_a, c.backdrop_blur, c.radius, c.pad_x, c.pad_y,
+                        c.panel_a orelse 76,
+                        c.backdrop_blur orelse 14,
+                        c.radius orelse 10,
+                        c.pad_x orelse 4,
+                        c.pad_y orelse 2,
                     });
-                    if (c.border.len > 0 and c.border_w > 0) {
+                    if (c.border.len > 0 and (c.border_w orelse 0) > 0) {
                         try writer.print(";border={s};border_a={d};border_w={d}", .{
-                            c.border.slice(), c.border_a, c.border_w,
+                            c.border.slice(), c.border_a orelse 45, c.border_w orelse 1,
                         });
                     }
-                    if (c.shadow > 0 and c.shadow_a > 0) {
+                    if ((c.shadow orelse 0) > 0 and (c.shadow_a orelse 0) > 0) {
                         try writer.print(";shadow={d};shadow_dx={d};shadow_dy={d};shadow_a={d}", .{
-                            c.shadow, c.shadow_dx, c.shadow_dy, c.shadow_a,
+                            c.shadow orelse 12, c.shadow_dx orelse 0, c.shadow_dy orelse 3, c.shadow_a orelse 38,
                         });
                         if (c.shadow_rgb.len > 0) try writer.print(";shadow_rgb={s}", .{c.shadow_rgb.slice()});
                     }
@@ -909,7 +1188,7 @@ fn uikitRoleForLayer(name: []const u8) ?[]const u8 {
     if (std.mem.startsWith(u8, name, "hexe.status.")) return "bar_island";
     if (std.mem.startsWith(u8, name, "hexe.ftitle") or std.mem.startsWith(u8, name, "hexe.float.tab")) return "pill";
     if (std.mem.startsWith(u8, name, "hexe.float")) return "float";
-    if (std.mem.startsWith(u8, name, "hexe.popup")) return "modal";
+    if (std.mem.startsWith(u8, name, "hexe.popup") or std.mem.startsWith(u8, name, "hexe.pop.")) return "modal";
     if (std.mem.startsWith(u8, name, "hexe.notif") or std.mem.startsWith(u8, name, "hexe.pnotif")) return "toast";
     return "panel";
 }
@@ -1153,10 +1432,20 @@ test "StatusLayerState OSC 44600 maps float card, skips fcells, and tags roles/f
     const w = out.written();
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.status;role=bar;layer=hexe.status;z=38;state=focused") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.status.left;role=bar_island;layer=hexe.status.left;z=40;state=focused") != null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.float.dddddd;role=float;layer=hexe.float.dddddd;z=25;state=focused") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.float.dddddd;role=float;layer=hexe.float.dddddd;z=25;state=focused\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "parent=hexe.float.dddddd;rx=0c;ry=0c") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, ";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "pad_x=16;pad_y=10") == null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.fcells.dddddd") == null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.ftitle.dddddd;role=pill;layer=hexe.ftitle.dddddd;z=24;state=unfocused") != null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.pnotif.dddddd;role=toast;layer=hexe.pnotif.dddddd;z=55;state=focused") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.ftitle.dddddd;role=pill;layer=hexe.ftitle.dddddd;parent=hexe.float.dddddd;z=24;state=unfocused\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.pnotif.dddddd;role=toast;layer=hexe.pnotif.dddddd;z=55;state=focused\x1b\\") != null);
+
+    // Explicit pixy chrome overrides flow verbatim into 44600;set.
+    st.beginFrame();
+    const custom = regions.LayerChrome{ .pad_x = 2, .pad_y = 0, .border_w = 0 };
+    st.stageSlot("hexe.status", 0, 23, 80, &sruns, custom, &.{}, false, false);
+    var out2: std.Io.Writer.Allocating = .init(alloc);
+    defer out2.deinit();
+    try st.flush(&out2.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, out2.written(), "44600;set;id=hexe.status;role=bar;layer=hexe.status;z=40;state=focused;border_w=0;pad_x=2;pad_y=0\x1b\\") != null);
 }

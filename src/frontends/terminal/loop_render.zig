@@ -380,6 +380,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
 
     // Begin a new frame.
     state.status_layers.beginFrame();
+    state.status_layers.painter_exec = state.config.tabs.status.exec;
     state.pane_layer_proxy.beginFrame();
 
     // Tab-less frame: the bare-`hexe` startup chooser is asking whether to
@@ -1055,6 +1056,21 @@ fn stageGlassFloatOverlay(
     );
 }
 
+fn writeJsonStrVal(w: anytype, s: []const u8) void {
+    w.writeByte('"') catch return;
+    for (s) |ch| {
+        switch (ch) {
+            '"' => w.writeAll("\\\"") catch return,
+            '\\' => w.writeAll("\\\\") catch return,
+            '\n' => w.writeAll("\\n") catch return,
+            '\r' => w.writeAll("\\r") catch return,
+            '\t' => w.writeAll("\\t") catch return,
+            else => if (ch >= 0x20) w.writeByte(ch) catch return,
+        }
+    }
+    w.writeByte('"') catch return;
+}
+
 fn stageGlassFloatChrome(
     state: *State,
     pane: *const Pane,
@@ -1062,13 +1078,41 @@ fn stageGlassFloatChrome(
     family: borders.FloatFamilyChips,
     focused: bool,
 ) void {
-    state.status_layers.stageFloatCard(
+    const title = if (label.len > 0) label else "float";
+    const painter_exec = state.config.tabs.status.exec;
+    state.status_layers.painter_exec = painter_exec;
+
+    var card_chrome: ?core.regions.LayerChrome = null;
+    if (core.regions.active) |registry| {
+        var cextra_buf: [256]u8 = undefined;
+        var cw = std.Io.Writer.fixed(&cextra_buf);
+        cw.writeAll("\"title\":") catch {};
+        writeJsonStrVal(&cw, title);
+        cw.print(",\"focused\":{s}", .{if (focused) "true" else "false"}) catch {};
+        const csnap = registry.snapshot(.{
+            .selector = "hexe.float.card",
+            .mode = .run,
+            .width = pane.width,
+            .height = 1,
+            .key_suffix = pane.uuid[0..8],
+            .exec = painter_exec,
+            .layer = true,
+        }, .{
+            .now_ms = @intCast(core.compat.milliTimestamp()),
+            .active = focused,
+            .extra_json = cw.buffered(),
+        });
+        if (csnap.done) card_chrome = csnap.layer_chrome;
+    }
+
+    state.status_layers.stageFloatCardEx(
         pane.uuid,
         pane.x,
         pane.y,
         pane.width,
         pane.height,
         focused,
+        card_chrome,
     );
 
     const style = state.paneFloatStyle(pane);
@@ -1079,6 +1123,57 @@ fn stageGlassFloatChrome(
     const bh = state.paneBorderH(pane);
     const inner_w = borders.floatTitleInnerWidth(bw);
     if (inner_w == 0) return;
+
+    var title_chrome: ?core.regions.LayerChrome = null;
+    if (core.regions.active) |registry| {
+        var textra_buf: [320]u8 = undefined;
+        var tw = std.Io.Writer.fixed(&textra_buf);
+        tw.writeAll("\"title\":") catch {};
+        writeJsonStrVal(&tw, title);
+        tw.print(",\"focused\":{s},\"chip_index\":{d},\"chip_count\":{d}", .{
+            if (focused) "true" else "false",
+            family.active_index,
+            family.len,
+        }) catch {};
+        const tsnap = registry.snapshot(.{
+            .selector = "hexe.float.title",
+            .mode = .run,
+            .width = inner_w,
+            .height = 1,
+            .key_suffix = pane.uuid[0..8],
+            .exec = painter_exec,
+            .layer = true,
+        }, .{
+            .now_ms = @intCast(core.compat.milliTimestamp()),
+            .active = focused,
+            .extra_json = tw.buffered(),
+        });
+        if (tsnap.done) {
+            title_chrome = tsnap.layer_chrome;
+            const rw = statusbar.runsWidth(tsnap.runs);
+            if (rw > 0) {
+                const pill_w = @min(rw, inner_w);
+                const base_place = borders.floatTitlePlacement(bx, by, bw, bh, pos, pill_w);
+                const pill_x: u16 = switch (pos) {
+                    .topleft, .bottomleft => pane.x,
+                    .topcenter, .bottomcenter => pane.x + (pane.width -| pill_w) / 2,
+                    .topright, .bottomright => pane.x + pane.width -| pill_w,
+                };
+                state.status_layers.stageFloatTitleRuns(
+                    pane.uuid,
+                    pill_x,
+                    base_place.y,
+                    pill_w,
+                    focused,
+                    tsnap.runs,
+                    tsnap.stale,
+                    tsnap.pills,
+                    tsnap.layer_chrome,
+                );
+                return;
+            }
+        }
+    }
 
     var ansi_buf: [512]u8 = undefined;
     var w = std.Io.Writer.fixed(&ansi_buf);
@@ -1094,7 +1189,6 @@ fn stageGlassFloatChrome(
     }
     vis_w += 2;
 
-    const title = if (label.len > 0) label else "float";
     var chips_w: u16 = 0;
     if (family.len >= 2) {
         chips_w += 3; // " │ "
@@ -1147,7 +1241,7 @@ fn stageGlassFloatChrome(
         .topcenter, .bottomcenter => pane.x + (pane.width -| pill_w) / 2,
         .topright, .bottomright => pane.x + pane.width -| pill_w,
     };
-    state.status_layers.stageFloatTitlePill(
+    state.status_layers.stageFloatTitlePillEx(
         pane.uuid,
         pill_x,
         base_place.y,
@@ -1155,6 +1249,7 @@ fn stageGlassFloatChrome(
         focused,
         w.buffered(),
         pills[0..pill_count],
+        title_chrome,
     );
 }
 
