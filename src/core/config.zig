@@ -817,10 +817,19 @@ pub const Config = struct {
         prompt_previous,
         prompt_next,
         prompt_copy_output,
+        layer_push,
+        layer_pop,
+        layer_clear,
         /// Run a Lua function. The escape hatch that makes the action side as
         /// open as the condition side: anything the query API can see, the
         /// callback can act on.
         lua,
+    };
+
+    pub const LayerPushArgs = struct {
+        name: []const u8,
+        mode: []const u8 = "locked",
+        timeout_ms: u32 = 0,
     };
 
     pub const BindAction = union(BindActionTag) {
@@ -871,6 +880,9 @@ pub const Config = struct {
         prompt_previous,
         prompt_next,
         prompt_copy_output,
+        layer_push: LayerPushArgs,
+        layer_pop,
+        layer_clear,
         /// Callback-registry reference (`__hexe_cb_ref:<id>`) for the function
         /// to run. Owned by Config; freed with the bind.
         lua: []const u8,
@@ -905,8 +917,144 @@ pub const Config = struct {
         return mods_mask;
     }
 
+    pub const GestureTapSlot = struct {
+        tap_count: u8 = 1,
+        tap_passthrough: bool = false,
+        tap_action: ?BindAction = null,
+        tap_layer: ?[]const u8 = null,
+        tap_layer_mode: ?[]const u8 = null,
+        hold_ms: u32 = 0,
+        hold_on_release: bool = false,
+        hold_arm: bool = false,
+        hold_action: ?BindAction = null,
+        hold_layer: ?[]const u8 = null,
+        hold_mod: ?[]const u8 = null,
+    };
+
+    pub const GestureStage = struct {
+        ms: u32,
+        label: ?[]const u8 = null,
+        arm: bool = false,
+        action: ?BindAction = null,
+    };
+
+    pub const GestureSubkey = struct {
+        key: []const u8,
+        action: BindAction,
+    };
+
+    pub const GestureBind = struct {
+        id: []const u8,
+        dsl: ?[]const u8 = null,
+        key: ?[]const u8 = null,
+        action: ?BindAction = null,
+        layer: ?[]const u8 = null,
+        flavor: ?[]const u8 = null,
+        tap_window_ms: ?u32 = null,
+        combo_window_ms: ?u32 = null,
+        quick_tap_ms: ?u32 = null,
+        prior_idle_ms: ?u32 = null,
+        seq_timeout_ms: ?u32 = null,
+        progress_interval_ms: ?u32 = null,
+        defer_key: ?bool = null,
+        physical: ?bool = null,
+        multi_subkey: ?bool = null,
+        stage_highest_on_release: ?bool = null,
+        fallback_swallow: ?bool = null,
+        when: ?[]const u8 = null,
+        on_arm: ?[]const u8 = null,
+        on_progress: ?[]const u8 = null,
+        on_cancel: ?[]const u8 = null,
+        taps: []const GestureTapSlot = &.{},
+        stages: []const GestureStage = &.{},
+        subkeys: []const GestureSubkey = &.{},
+    };
+
+    pub const GestureLayerKey = struct {
+        key: []const u8,
+        action: ?BindAction = null,
+        exit_layer: bool = false,
+    };
+
+    pub const GestureLayer = struct {
+        name: []const u8,
+        transparent: bool = true,
+        timeout_ms: u32 = 0,
+        on_enter: ?[]const u8 = null,
+        on_exit: ?[]const u8 = null,
+        keys: []const GestureLayerKey = &.{},
+    };
+
+    pub fn freeBindAction(alloc: std.mem.Allocator, action: BindAction) void {
+        switch (action) {
+            .lua => |code| freeSlice(alloc, @constCast(code)),
+            .layer_push => |lp| {
+                freeSlice(alloc, @constCast(lp.name));
+                freeSlice(alloc, @constCast(lp.mode));
+            },
+            else => {},
+        }
+    }
+
+    pub fn dupeBindAction(alloc: std.mem.Allocator, action: BindAction) !BindAction {
+        return switch (action) {
+            .lua => |code| .{ .lua = try alloc.dupe(u8, code) },
+            .layer_push => |lp| .{ .layer_push = .{
+                .name = try alloc.dupe(u8, lp.name),
+                .mode = try alloc.dupe(u8, lp.mode),
+                .timeout_ms = lp.timeout_ms,
+            } },
+            else => action,
+        };
+    }
+
+    pub fn freeGestureBind(alloc: std.mem.Allocator, g: GestureBind) void {
+        freeSlice(alloc, @constCast(g.id));
+        if (g.dsl) |s| freeSlice(alloc, @constCast(s));
+        if (g.key) |s| freeSlice(alloc, @constCast(s));
+        if (g.action) |a| freeBindAction(alloc, a);
+        if (g.layer) |s| freeSlice(alloc, @constCast(s));
+        if (g.flavor) |s| freeSlice(alloc, @constCast(s));
+        if (g.when) |s| freeSlice(alloc, @constCast(s));
+        if (g.on_arm) |s| freeSlice(alloc, @constCast(s));
+        if (g.on_progress) |s| freeSlice(alloc, @constCast(s));
+        if (g.on_cancel) |s| freeSlice(alloc, @constCast(s));
+        for (g.taps) |ts| {
+            if (ts.tap_action) |a| freeBindAction(alloc, a);
+            if (ts.tap_layer) |s| freeSlice(alloc, @constCast(s));
+            if (ts.tap_layer_mode) |s| freeSlice(alloc, @constCast(s));
+            if (ts.hold_action) |a| freeBindAction(alloc, a);
+            if (ts.hold_layer) |s| freeSlice(alloc, @constCast(s));
+            if (ts.hold_mod) |s| freeSlice(alloc, @constCast(s));
+        }
+        if (g.taps.len > 0) freeSlice(alloc, g.taps);
+        for (g.stages) |st| {
+            if (st.label) |s| freeSlice(alloc, @constCast(s));
+            if (st.action) |a| freeBindAction(alloc, a);
+        }
+        if (g.stages.len > 0) freeSlice(alloc, g.stages);
+        for (g.subkeys) |sk| {
+            freeSlice(alloc, @constCast(sk.key));
+            freeBindAction(alloc, sk.action);
+        }
+        if (g.subkeys.len > 0) freeSlice(alloc, g.subkeys);
+    }
+
+    pub fn freeGestureLayer(alloc: std.mem.Allocator, ly: GestureLayer) void {
+        freeSlice(alloc, @constCast(ly.name));
+        if (ly.on_enter) |s| freeSlice(alloc, @constCast(s));
+        if (ly.on_exit) |s| freeSlice(alloc, @constCast(s));
+        for (ly.keys) |lk| {
+            freeSlice(alloc, @constCast(lk.key));
+            if (lk.action) |a| freeBindAction(alloc, a);
+        }
+        if (ly.keys.len > 0) freeSlice(alloc, ly.keys);
+    }
+
     pub const InputConfig = struct {
         binds: []const Bind = &[_]Bind{},
+        gestures: []const GestureBind = &[_]GestureBind{},
+        layers: []const GestureLayer = &[_]GestureLayer{},
 
         // Two thresholds define three modes:
         // < tap_ms = REPEAT (no action)
@@ -1135,9 +1283,17 @@ pub const Config = struct {
             if (self.input.binds.len > 0) {
                 for (self.input.binds) |b| {
                     if (b.when) |code| freeSlice(alloc, @constCast(code));
-                    if (b.action == .lua) freeSlice(alloc, @constCast(b.action.lua));
+                    freeBindAction(alloc, b.action);
                 }
                 freeSlice(alloc, self.input.binds);
+            }
+            if (self.input.gestures.len > 0) {
+                for (self.input.gestures) |g| freeGestureBind(alloc, g);
+                freeSlice(alloc, self.input.gestures);
+            }
+            if (self.input.layers.len > 0) {
+                for (self.input.layers) |ly| freeGestureLayer(alloc, ly);
+                freeSlice(alloc, self.input.layers);
             }
 
             if (self._lua_runtime) |rt| {

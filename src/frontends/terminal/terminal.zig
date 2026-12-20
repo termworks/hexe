@@ -55,7 +55,7 @@ pub fn disableRawMode(fd: posix.fd_t, orig: posix.termios) !void {
 /// Probe the outer terminal for OSC 44000/44200 capabilities when TERM_EXT_OSC lacks 44200.
 pub fn probeOuterExtOscIfNeeded() void {
     const env_caps = core.outer_caps.OuterExtOscCaps.fromEnv();
-    if (env_caps.has_44200 and env_caps.has_44600) return;
+    if (env_caps.has_44200 and env_caps.has_44600 and env_caps.has_44700) return;
     if (!core.compat.isatty(posix.STDIN_FILENO) or !core.compat.isatty(posix.STDOUT_FILENO)) return;
     if (core.compat.getenv("TERM")) |term_env| {
         if (std.mem.eql(u8, term_env, "dumb")) return;
@@ -64,7 +64,7 @@ pub fn probeOuterExtOscIfNeeded() void {
     const orig = enableRawMode(posix.STDIN_FILENO) catch return;
     defer disableRawMode(posix.STDIN_FILENO, orig) catch {};
 
-    const probe = "\x1b]44000;ask\x1b\\\x1b]44200;ask\x1b\\\x1b]44600;ask\x1b\\\x1b[c";
+    const probe = "\x1b]44000;ask\x1b\\\x1b]44200;ask\x1b\\\x1b]44600;ask\x1b\\\x1b]44700;ask\x1b\\\x1b[c";
     var wrote: usize = 0;
     while (wrote < probe.len) {
         const n = core.compat.writeFd(posix.STDOUT_FILENO, probe[wrote..]) catch return;

@@ -223,10 +223,8 @@ pub fn actionRequestFromBindAction(action: BindAction) ActionRequest {
             .invalid_direction,
         .layout_save => .layout_save,
         .layout_load => .layout_load,
-        // A Lua action runs in the terminal frontend's own runtime and has no
-        // shared-view equivalent; the terminal dispatcher handles it before
-        // reaching here.
-        .lua => .frontend_local,
+        // Lua and OSC 44700 layer actions run directly in the terminal frontend.
+        .lua, .layer_push, .layer_pop, .layer_clear => .frontend_local,
     };
 }
 

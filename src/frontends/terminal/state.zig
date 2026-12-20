@@ -18,6 +18,7 @@ const drawings_mod = @import("drawings.zig");
 const overlay_engine_mod = @import("overlay_engine.zig");
 const host_colors_mod = @import("host_colors.zig");
 const status_layers_mod = @import("status_layers.zig");
+const gesture_sync_mod = @import("gesture_sync.zig");
 const pane_output = @import("pane_output.zig");
 
 const state_types = @import("state_types.zig");
@@ -474,6 +475,8 @@ pub const State = struct {
     outer_ext_caps: core.outer_caps.OuterExtOscCaps = .{},
     /// Differential OSC 44200 frosted layer state for hexe's status bar.
     status_layers: status_layers_mod.StatusLayerState,
+    /// OSC 44700 temporal gesture & modal layer sync with outer host terminal.
+    gesture_sync: gesture_sync_mod.GestureSyncState,
     /// Proxied OSC 44200/44300 layers emitted by apps inside child panes.
     pane_layer_proxy: core.pane_layers.PaneLayerProxy = .{},
     /// The control socket, once a session name exists to name it after.
@@ -716,6 +719,7 @@ pub const State = struct {
             .region_surfaces = @import("region_render.zig").SurfaceCache.init(allocator),
             .outer_ext_caps = outer_caps,
             .status_layers = status_layers_mod.StatusLayerState.init(allocator),
+            .gesture_sync = gesture_sync_mod.GestureSyncState.init(allocator),
             .mux_vt_write_overflow_notified = false,
 
             .held_escape_deadline_ms = 0,
@@ -1599,6 +1603,7 @@ pub const State = struct {
 
     pub fn deinit(self: *State) void {
         self.status_layers.deinit();
+        self.gesture_sync.deinit();
         self.pane_layer_proxy.deinit(self.allocator);
         for (self.stream_plugins.items) |*p| {
             if (p.cast) |*c| c.deinit();

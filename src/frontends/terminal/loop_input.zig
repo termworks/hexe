@@ -1774,16 +1774,36 @@ const OscConsumeResult = struct {
     owned: ?[]u8 = null,
 };
 
-/// Consume outer terminal `OSC 44000;have;...` / `OSC 44200;have;...` capability replies.
-fn consumeOuterExtOscReplies(state: *State, inp: []const u8) OscConsumeResult {
+/// Consume outer terminal `OSC 44000/44200/44600/44700` replies and `OSC 44700;ev;` gesture events.
+fn consumeOuterExtOscReplies(state: *State, raw_inp: []const u8) OscConsumeResult {
     const p44000 = "\x1b]44000;have;";
     const p44200 = "\x1b]44200;have;";
     const p44600 = "\x1b]44600;have;";
-    if (std.mem.indexOf(u8, inp, p44000) == null and std.mem.indexOf(u8, inp, p44200) == null and std.mem.indexOf(u8, inp, p44600) == null) {
+    const p44700_have = "\x1b]44700;have;";
+    const p44700_ev = "\x1b]44700;ev;";
+
+    var combined: ?[]u8 = null;
+    defer if (combined) |c| state.allocator.free(c);
+    var inp: []const u8 = raw_inp;
+    if (state.gesture_sync.partial_osc.items.len > 0) {
+        const plen = state.gesture_sync.partial_osc.items.len;
+        const buf = state.allocator.alloc(u8, plen + raw_inp.len) catch return .{ .bytes = raw_inp };
+        @memcpy(buf[0..plen], state.gesture_sync.partial_osc.items);
+        @memcpy(buf[plen..], raw_inp);
+        state.gesture_sync.partial_osc.clearRetainingCapacity();
+        combined = buf;
+        inp = buf;
+    }
+
+    if (std.mem.indexOf(u8, inp, "\x1b]44") == null) {
+        if (combined) |c| {
+            combined = null;
+            return .{ .bytes = c, .owned = c };
+        }
         return .{ .bytes = inp };
     }
 
-    const out = state.allocator.alloc(u8, inp.len) catch return .{ .bytes = inp };
+    const out = state.allocator.alloc(u8, inp.len) catch return .{ .bytes = raw_inp };
     var out_i: usize = 0;
     var consumed_any = false;
     var i: usize = 0;
@@ -1792,8 +1812,9 @@ fn consumeOuterExtOscReplies(state: *State, inp: []const u8) OscConsumeResult {
         const is_44000 = std.mem.startsWith(u8, rest, p44000);
         const is_44200 = !is_44000 and std.mem.startsWith(u8, rest, p44200);
         const is_44600 = !is_44000 and !is_44200 and std.mem.startsWith(u8, rest, p44600);
-        if (is_44000 or is_44200 or is_44600) {
-            // Find ST (`\x1b\\`) or BEL (`\x07`) terminator.
+        const is_44700_have = !is_44000 and !is_44200 and !is_44600 and std.mem.startsWith(u8, rest, p44700_have);
+        const is_44700_ev = !is_44000 and !is_44200 and !is_44600 and !is_44700_have and std.mem.startsWith(u8, rest, p44700_ev);
+        if (is_44000 or is_44200 or is_44600 or is_44700_have or is_44700_ev) {
             var j: usize = 2;
             var term_len: usize = 0;
             while (j < rest.len) : (j += 1) {
@@ -1808,26 +1829,39 @@ fn consumeOuterExtOscReplies(state: *State, inp: []const u8) OscConsumeResult {
             }
             if (term_len > 0) {
                 const body = rest[2..j];
-                const prev = state.outer_ext_caps;
-                if (state.outer_ext_caps.applyOscReply(body)) {
-                    const changed = prev.has_44200 != state.outer_ext_caps.has_44200 or
-                        prev.has_44300 != state.outer_ext_caps.has_44300 or
-                        prev.has_44205 != state.outer_ext_caps.has_44205 or
-                        prev.has_44600 != state.outer_ext_caps.has_44600;
-                    if (changed) {
-                        @import("pane_output.zig").setOuterExtCaps(state.outer_ext_caps);
-                        if (state.outer_ext_caps.has_44200) {
-                            var spec_buf: [160]u8 = undefined;
-                            core.compat.setEnvVar("TERM_EXT_OSC", state.outer_ext_caps.childExtOscSpec(&spec_buf));
+                if (is_44700_ev) {
+                    state.gesture_sync.handleEvent(state, body);
+                } else {
+                    const prev = state.outer_ext_caps;
+                    if (state.outer_ext_caps.applyOscReply(body)) {
+                        const changed = prev.has_44200 != state.outer_ext_caps.has_44200 or
+                            prev.has_44300 != state.outer_ext_caps.has_44300 or
+                            prev.has_44205 != state.outer_ext_caps.has_44205 or
+                            prev.has_44600 != state.outer_ext_caps.has_44600 or
+                            prev.has_44700 != state.outer_ext_caps.has_44700;
+                        if (prev.has_44700 != state.outer_ext_caps.has_44700 and state.outer_ext_caps.has_44700) {
+                            state.gesture_sync.markDirty();
                         }
-                        state.last_z0_valid = false;
-                        state.force_full_render = true;
-                        state.needs_render = true;
+                        if (changed) {
+                            @import("pane_output.zig").setOuterExtCaps(state.outer_ext_caps);
+                            if (state.outer_ext_caps.has_44200) {
+                                var spec_buf: [160]u8 = undefined;
+                                core.compat.setEnvVar("TERM_EXT_OSC", state.outer_ext_caps.childExtOscSpec(&spec_buf));
+                            }
+                            state.last_z0_valid = false;
+                            state.force_full_render = true;
+                            state.needs_render = true;
+                        }
                     }
                 }
                 consumed_any = true;
                 i += j + term_len;
                 continue;
+            } else if (rest.len < 512) {
+                // Split read across chunks: hold incomplete OSC 44xxx tail until next read.
+                state.gesture_sync.partial_osc.appendSlice(state.allocator, rest) catch {};
+                consumed_any = true;
+                break;
             }
         }
         out[out_i] = inp[i];
@@ -1836,8 +1870,13 @@ fn consumeOuterExtOscReplies(state: *State, inp: []const u8) OscConsumeResult {
     }
 
     if (!consumed_any) {
+        if (combined) |c| {
+            state.allocator.free(out);
+            combined = null;
+            return .{ .bytes = c, .owned = c };
+        }
         state.allocator.free(out);
-        return .{ .bytes = inp };
+        return .{ .bytes = raw_inp };
     }
     if (out_i == 0) {
         state.allocator.free(out);

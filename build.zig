@@ -733,6 +733,30 @@ pub fn build(b: *std.Build) void {
     const overlay_test_step = b.step("test-overlay", "Run overlay engine unit tests");
     overlay_test_step.dependOn(&run_overlay_engine_tests.step);
 
+    const gesture_sync_test_module = b.createModule(.{
+        .root_source_file = b.path("src/frontends/terminal/gesture_sync.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    gesture_sync_test_module.addIncludePath(b.path("src/frontends/terminal"));
+    gesture_sync_test_module.addImport("core", core_module);
+    gesture_sync_test_module.addImport("frontend_core", frontend_core_module);
+    gesture_sync_test_module.addImport("xev", xev_mod);
+    gesture_sync_test_module.addImport("shp", shp_module);
+    gesture_sync_test_module.addImport("pop", pop_module);
+    gesture_sync_test_module.addImport("vaxis", vaxis_mod);
+    if (ghostty_vt_mod) |vt| {
+        gesture_sync_test_module.addImport("ghostty-vt", vt);
+    }
+    if (ziglua_dep) |dep| {
+        gesture_sync_test_module.addImport("zlua", dep.module("zlua"));
+    }
+    const gesture_sync_tests = b.addTest(.{
+        .root_module = gesture_sync_test_module,
+    });
+    const run_gesture_sync_tests = b.addRunArtifact(gesture_sync_tests);
+
     // Frontend-core host boundary tests.
     const frontend_core_test_module = b.createModule(.{
         .root_source_file = b.path("src/frontends/core/mod.zig"),
@@ -787,6 +811,9 @@ pub fn build(b: *std.Build) void {
         .root_module = core_module,
     });
     const run_core_tests = b.addRunArtifact(core_tests);
+    const gesture_test_step = b.step("test-gestures", "Run OSC 44700 gesture sync and core Lua tests");
+    gesture_test_step.dependOn(&run_gesture_sync_tests.step);
+    gesture_test_step.dependOn(&run_core_tests.step);
 
     // POD output-buffering tests (ring buffer + OSC7 cwd scanner). Self-
     // contained (std only), so it roots directly at the module file.
@@ -845,6 +872,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_pane_search_tests.step);
     test_step.dependOn(&run_reattach_reconcile_tests.step);
     test_step.dependOn(&run_overlay_engine_tests.step);
+    test_step.dependOn(&run_gesture_sync_tests.step);
     const pop_tests = b.addTest(.{
         .root_module = pop_module,
     });

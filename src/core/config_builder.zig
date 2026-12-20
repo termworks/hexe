@@ -71,8 +71,10 @@ pub const MuxConfigBuilder = struct {
     margin: ?config.Config.MarginConfig = null,
     mouse_selection_override_mods: ?u8 = null,
 
-    // Keybindings
+    // Keybindings, OSC 44700 temporal gestures, and modal layers
     binds: std.ArrayList(config.Config.Bind),
+    gestures: std.ArrayList(config.Config.GestureBind),
+    layers: std.ArrayList(config.Config.GestureLayer),
 
     // Floats
     float_defaults: ?FloatVisualConfig = null,
@@ -144,6 +146,8 @@ pub const MuxConfigBuilder = struct {
         self.* = .{
             .allocator = allocator,
             .binds = .empty,
+            .gestures = .empty,
+            .layers = .empty,
             .float_matches = .empty,
             .tabs_config = .{},
             .splits_config = .{},
@@ -169,9 +173,13 @@ pub const MuxConfigBuilder = struct {
         // them, so these are the builder's own and nothing else frees them.
         for (self.binds.items) |bind| {
             if (bind.when) |code| self.allocator.free(code);
-            if (bind.action == .lua) self.allocator.free(bind.action.lua);
+            config.Config.freeBindAction(self.allocator, bind.action);
         }
         self.binds.deinit(self.allocator);
+        for (self.gestures.items) |g| config.Config.freeGestureBind(self.allocator, g);
+        self.gestures.deinit(self.allocator);
+        for (self.layers.items) |ly| config.Config.freeGestureLayer(self.allocator, ly);
+        self.layers.deinit(self.allocator);
     }
 
     /// Helper: Deep copy a Bind to prevent use-after-free
@@ -182,12 +190,84 @@ pub const MuxConfigBuilder = struct {
         if (bind.when) |code| {
             result.when = try allocator.dupe(u8, code);
         }
-        // A Lua action carries an owned reference of the same kind.
-        if (bind.action == .lua) {
-            result.action = .{ .lua = try allocator.dupe(u8, bind.action.lua) };
-        }
+        result.action = try config.Config.dupeBindAction(allocator, bind.action);
 
         return result;
+    }
+
+    fn duplicateGestureBind(g: config.Config.GestureBind, alloc: std.mem.Allocator) !config.Config.GestureBind {
+        var r = g;
+        r.id = try alloc.dupe(u8, g.id);
+        r.dsl = if (g.dsl) |s| try alloc.dupe(u8, s) else null;
+        r.key = if (g.key) |s| try alloc.dupe(u8, s) else null;
+        r.action = if (g.action) |a| try config.Config.dupeBindAction(alloc, a) else null;
+        r.layer = if (g.layer) |s| try alloc.dupe(u8, s) else null;
+        r.flavor = if (g.flavor) |s| try alloc.dupe(u8, s) else null;
+        r.when = if (g.when) |s| try alloc.dupe(u8, s) else null;
+        r.on_arm = if (g.on_arm) |s| try alloc.dupe(u8, s) else null;
+        r.on_progress = if (g.on_progress) |s| try alloc.dupe(u8, s) else null;
+        r.on_cancel = if (g.on_cancel) |s| try alloc.dupe(u8, s) else null;
+        if (g.taps.len > 0) {
+            const taps = try alloc.alloc(config.Config.GestureTapSlot, g.taps.len);
+            for (g.taps, 0..) |ts, i| {
+                taps[i] = .{
+                    .tap_count = ts.tap_count,
+                    .tap_passthrough = ts.tap_passthrough,
+                    .tap_action = if (ts.tap_action) |a| try config.Config.dupeBindAction(alloc, a) else null,
+                    .tap_layer = if (ts.tap_layer) |s| try alloc.dupe(u8, s) else null,
+                    .tap_layer_mode = if (ts.tap_layer_mode) |s| try alloc.dupe(u8, s) else null,
+                    .hold_ms = ts.hold_ms,
+                    .hold_on_release = ts.hold_on_release,
+                    .hold_arm = ts.hold_arm,
+                    .hold_action = if (ts.hold_action) |a| try config.Config.dupeBindAction(alloc, a) else null,
+                    .hold_layer = if (ts.hold_layer) |s| try alloc.dupe(u8, s) else null,
+                    .hold_mod = if (ts.hold_mod) |s| try alloc.dupe(u8, s) else null,
+                };
+            }
+            r.taps = taps;
+        } else r.taps = &.{};
+        if (g.stages.len > 0) {
+            const stages = try alloc.alloc(config.Config.GestureStage, g.stages.len);
+            for (g.stages, 0..) |st, i| {
+                stages[i] = .{
+                    .ms = st.ms,
+                    .label = if (st.label) |s| try alloc.dupe(u8, s) else null,
+                    .arm = st.arm,
+                    .action = if (st.action) |a| try config.Config.dupeBindAction(alloc, a) else null,
+                };
+            }
+            r.stages = stages;
+        } else r.stages = &.{};
+        if (g.subkeys.len > 0) {
+            const subkeys = try alloc.alloc(config.Config.GestureSubkey, g.subkeys.len);
+            for (g.subkeys, 0..) |sk, i| {
+                subkeys[i] = .{
+                    .key = try alloc.dupe(u8, sk.key),
+                    .action = try config.Config.dupeBindAction(alloc, sk.action),
+                };
+            }
+            r.subkeys = subkeys;
+        } else r.subkeys = &.{};
+        return r;
+    }
+
+    fn duplicateGestureLayer(ly: config.Config.GestureLayer, alloc: std.mem.Allocator) !config.Config.GestureLayer {
+        var r = ly;
+        r.name = try alloc.dupe(u8, ly.name);
+        r.on_enter = if (ly.on_enter) |s| try alloc.dupe(u8, s) else null;
+        r.on_exit = if (ly.on_exit) |s| try alloc.dupe(u8, s) else null;
+        if (ly.keys.len > 0) {
+            const keys = try alloc.alloc(config.Config.GestureLayerKey, ly.keys.len);
+            for (ly.keys, 0..) |lk, i| {
+                keys[i] = .{
+                    .key = try alloc.dupe(u8, lk.key),
+                    .action = if (lk.action) |a| try config.Config.dupeBindAction(alloc, a) else null,
+                    .exit_layer = lk.exit_layer,
+                };
+            }
+            r.keys = keys;
+        } else r.keys = &.{};
+        return r;
     }
 
     /// Helper: Deep copy a FloatStyle. Nothing in it is heap-owned any more --
@@ -259,6 +339,20 @@ pub const MuxConfigBuilder = struct {
                 binds[i] = try duplicateBind(bind, self.allocator);
             }
             result.input.binds = binds;
+        }
+        if (self.gestures.items.len > 0) {
+            var gestures = try self.allocator.alloc(config.Config.GestureBind, self.gestures.items.len);
+            for (self.gestures.items, 0..) |g, i| {
+                gestures[i] = try duplicateGestureBind(g, self.allocator);
+            }
+            result.input.gestures = gestures;
+        }
+        if (self.layers.items.len > 0) {
+            var layers = try self.allocator.alloc(config.Config.GestureLayer, self.layers.items.len);
+            for (self.layers.items, 0..) |ly, i| {
+                layers[i] = try duplicateGestureLayer(ly, self.allocator);
+            }
+            result.input.layers = layers;
         }
 
         // Apply float defaults

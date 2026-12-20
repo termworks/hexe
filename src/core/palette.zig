@@ -494,7 +494,7 @@ pub fn isReservedOsc(code: u32) bool {
         44200...44205 => true, // multi-layer compositing and layer shaders
         44300 => true, // vector canvas
         44400...44402 => true, // lifecycle status, semantic events, transcript frames
-        44500...44503, 44600 => true, // native UI overlays & themed UI kit
+        44500...44503, 44600, 44700 => true, // native UI overlays, themed UI kit & gestures
         else => false,
     };
 }

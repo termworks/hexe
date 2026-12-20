@@ -677,6 +677,8 @@ pub const LuaRuntime = struct {
 
         try self.applyMuxConfigV2();
         try self.applyKeysConfigV2();
+        try self.applyGesturesConfigV2();
+        try self.applyLayersConfigV2();
         try self.applyStatusConfigV2();
         try self.applyPaletteConfigV2();
         try self.applyNamesConfigV2();
@@ -852,6 +854,28 @@ pub const LuaRuntime = struct {
         const mux = try self.getOrCreateMuxBuilder();
         api_bridge.appendKeyBindingsFromArray(self.lua, -1, mux) catch |err| {
             self.last_error = try std.fmt.allocPrint(self.allocator, "config error: failed to apply keys: {}", .{err});
+            return error.LuaError;
+        };
+    }
+
+    fn applyGesturesConfigV2(self: *Self) !void {
+        if (!self.pushTable(-1, "gestures")) return;
+        defer self.pop();
+
+        const mux = try self.getOrCreateMuxBuilder();
+        api_bridge.appendGesturesFromArray(self.lua, -1, mux) catch |err| {
+            self.last_error = try std.fmt.allocPrint(self.allocator, "config error: failed to apply gestures: {}", .{err});
+            return error.LuaError;
+        };
+    }
+
+    fn applyLayersConfigV2(self: *Self) !void {
+        if (!self.pushTable(-1, "layers")) return;
+        defer self.pop();
+
+        const mux = try self.getOrCreateMuxBuilder();
+        api_bridge.appendLayersFromArray(self.lua, -1, mux) catch |err| {
+            self.last_error = try std.fmt.allocPrint(self.allocator, "config error: failed to apply layers: {}", .{err});
             return error.LuaError;
         };
     }
@@ -1677,7 +1701,9 @@ fn injectSetupHelpers(lua: *Lua) void {
         "local function validate_float_preset(path, preset) if preset==nil then return end; expect_table(path, preset, false); reject_unknown_fields(path, preset, { border=true, shadow=true, position=true, size=true, padding=true, color=true, attrs=true, style=true }); validate_float_attrs(path..'.attrs', preset.attrs) end; " ++
         "local function mod_value(path,v) if type(v)=='number' then if v==1 or v==2 or v==4 or v==8 then return v end; error('config error: '..path..' must be one of hexe.mod.alt/ctrl/shift/super',3) end; if type(v)=='string' then local s=v:gsub('^mod:',''); if s=='alt' then return 1 elseif s=='ctrl' then return 2 elseif s=='shift' then return 4 elseif s=='super' then return 8 end end; type_error(path,'modifier name or hexe.mod value',type(v)) end; " ++
         "local function mod_mask(path,list) expect_array(path,list,false); local seen={}; local mask=0; for i,v in ipairs(list) do local m=mod_value(path..'['..i..']',v); if not seen[m] then seen[m]=true; mask=mask+m end end; return mask end; " ++
-        "local function validate_keybindings(path, list) if list==nil then return end; expect_array(path, list, false); for i,b in ipairs(list) do local p=path..'['..i..']'; if type(b)~='table' then type_error(p, 'keybinding table', type(b)) end; if b.__hexe_type~='keybinding' then type_error(p, 'hexe.key(...)', type(b.__hexe_type)) end; if type(b.key)~='table' then type_error(p..'.key', 'table', type(b.key)) end; if b.action==nil and b.mode=='passthrough_only' then -- passthrough guard only\n elseif type(b.action)=='function' then -- a Lua function IS the action\n elseif type(b.action)~='table' then type_error(p..'.action', 'hexe.action.* or function', type(b.action)) elseif type(b.action.type)~='string' then type_error(p..'.action.type', 'string', type(b.action.type)) end end end; " ++
+        "local function validate_keybindings(path, list) if list==nil then return end; expect_array(path, list, false); for i,b in ipairs(list) do local p=path..'['..i..']'; if type(b)~='table' then type_error(p, 'keybinding table', type(b)) end; if b.__hexe_type~='keybinding' then type_error(p, 'hexe.key(...)', type(b.__hexe_type)) end; if type(b.key)~='table' and type(b.key)~='string' then type_error(p..'.key', 'table or gesture string', type(b.key)) end; if b.action==nil and b.mode=='passthrough_only' then -- passthrough guard only\n elseif type(b.action)=='function' then -- a Lua function IS the action\n elseif type(b.action)~='table' then type_error(p..'.action', 'hexe.action.* or function', type(b.action)) elseif type(b.action.type)~='string' then type_error(p..'.action.type', 'string', type(b.action.type)) end end end; " ++
+        "local function validate_gestures(path, list) if list==nil then return end; expect_array(path, list, false); for i,g in ipairs(list) do local p=path..'['..i..']'; if type(g)~='table' then type_error(p, 'gesture table', type(g)) end; if type(g.dsl)~='string' and type(g.key)~='string' then error('config error: '..p..' must specify dsl or key string',3) end end end; " ++
+        "local function validate_layers(path, list) if list==nil then return end; expect_array(path, list, false); for i,ly in ipairs(list) do local p=path..'['..i..']'; if type(ly)~='table' then type_error(p, 'layer table', type(ly)) end; if type(ly.name)~='string' or #ly.name==0 then type_error(p..'.name', 'non-empty string', type(ly.name)) end end end; " ++
         "local validate_layout_node; validate_layout_node=function(path,node) if type(node)~='table' then type_error(path,'pane or split table',type(node)) end; local kind=node.__hexe_type; if kind=='pane' then if node.command~=nil and type(node.command)~='string' then type_error(path..'.command','string',type(node.command)) end; if node.cwd~=nil and type(node.cwd)~='string' then type_error(path..'.cwd','string',type(node.cwd)) end; return end; if kind=='split' then if type(node.dir)~='string' then type_error(path..'.dir','string',type(node.dir)) end; if #node==0 then error('config error: '..path..' must contain at least one child',3) end; for i,child in ipairs(node) do validate_layout_node(path..'['..i..']',child) end; return end; type_error(path,'pane or split',type(kind)) end; " ++
         "local function validate_layout(path, layout) if type(layout)~='table' then type_error(path,'layout table',type(layout)) end; if layout.__hexe_type~='layout' then type_error(path,'hexe.layout(...)',type(layout.__hexe_type)) end; if type(layout.name)~='string' then type_error(path..'.name','string',type(layout.name)) end; local tabs=expect_array(path..'.tabs',layout.tabs,true); if tabs then for i,tab in ipairs(tabs) do local p=path..'.tabs['..i..']'; if type(tab)~='table' then type_error(p,'tab table',type(tab)) end; if tab.__hexe_type~='tab' then type_error(p,'hexe.tab(...)',type(tab.__hexe_type)) end; if type(tab.name)~='string' then type_error(p..'.name','string',type(tab.name)) end; validate_layout_node(p..'.root',tab.root) end end; local floats=expect_array(path..'.floats',layout.floats,true); if floats then for i,float in ipairs(floats) do local p=path..'.floats['..i..']'; if type(float)~='table' then type_error(p,'float table',type(float)) end; if float.__hexe_type~='float' then type_error(p,'hexe.float(...)',type(float.__hexe_type)) end; if type(float.name)~='string' then type_error(p..'.name','string',type(float.name)) end; if float.key~=nil and type(float.key)~='string' then type_error(p..'.key','string',type(float.key)) end; if float.command~=nil and type(float.command)~='string' then type_error(p..'.command','string',type(float.command)) end; validate_float_attrs(p..'.attrs',float.attrs); local fsize=expect_table(p..'.size',float.size,true); if fsize then reject_unknown_fields(p..'.size',fsize,{ width=true, height=true }) end; local fpos=expect_table(p..'.position',float.position,true); if fpos then reject_unknown_fields(p..'.position',fpos,{ x=true, y=true }) end; expect_table(p..'.add_env',float.add_env,true); if float.add_path~=nil and type(float.add_path)~='string' then expect_table(p..'.add_path',float.add_path,false) end end end end; " ++
         "local function validate_theme(path, theme) if theme==nil then return end; if type(theme)~='table' then type_error(path,'theme table',type(theme)) end; if theme.__hexe_type~='theme' then type_error(path,'hexe.theme(...)',type(theme.__hexe_type)) end; local colors=expect_table(path..'.colors',theme.colors,true); if colors then for k,v in pairs(colors) do if type(k)~='string' then type_error(path..'.colors key','string',type(k)) end; if type(v)~='number' then type_error(path..'.colors.'..k,'number',type(v)) end; if v<0 or v>255 or v%1~=0 then error('config error: '..path..'.colors.'..k..' must be integer 0..255',3) end end end; local styles=expect_table(path..'.styles',theme.styles,true); if styles then for k,v in pairs(styles) do if type(k)~='string' then type_error(path..'.styles key','string',type(k)) end; if type(v)~='string' then type_error(path..'.styles.'..k,'string',type(v)) end end end; local chars=expect_table(path..'.chars',theme.chars,true); if chars then for k,v in pairs(chars) do if type(k)~='string' then type_error(path..'.chars key','string',type(k)) end; if type(v)~='string' then type_error(path..'.chars.'..k,'string',type(v)) end end end end; " ++
@@ -1685,13 +1711,15 @@ fn injectSetupHelpers(lua: *Lua) void {
         "hexe.validate=hexe.validate or function(cfg) " ++
         "expect_table('config', cfg, false); " ++
         "scan_removed('config', cfg); " ++
-        "local allowed={ theme=true, keys=true, mux=true, status=true, pop=true, ses=true, palette=true, names=true, decor=true, plugins=true }; " ++
+        "local allowed={ theme=true, keys=true, gestures=true, layers=true, mux=true, status=true, pop=true, ses=true, palette=true, names=true, decor=true, plugins=true }; " ++
         "for k,_ in pairs(cfg) do if type(k)=='string' and k:sub(1,2)~='__' and not allowed[k] then error('config error: '..k..' is not a supported top-level section',2) end end; " ++
         "validate_theme('theme', cfg.theme); " ++
         "validate_keybindings('keys', cfg.keys); " ++
+        "validate_gestures('gestures', cfg.gestures); " ++
+        "validate_layers('layers', cfg.layers); " ++
         "local mux=expect_table('mux', cfg.mux, true); if mux then reject_unknown_fields('mux', mux, { confirm=true, mouse=true, splits=true, floats=true, selection_color=true, margin=true, float=true, keybindings=true, keymaps=true, config=true, options=true, tabs=true }); local confirm=expect_table('mux.confirm', mux.confirm, true); if confirm then reject_unknown_fields('mux.confirm', confirm, { exit=true, detach=true, disown=true, close=true }) end; if mux.margin~=nil then if type(mux.margin)=='number' then if mux.margin<0 or mux.margin>8 or mux.margin%1~=0 then error('config error: mux.margin must be integer 0..8',2) end elseif type(mux.margin)=='table' then reject_unknown_fields('mux.margin', mux.margin, { x=true, y=true, top=true, bottom=true, left=true, right=true }); for _,k in ipairs({'x','y','top','bottom','left','right'}) do local v=mux.margin[k]; if v~=nil then if type(v)~='number' or v<0 or v>8 or v%1~=0 then error('config error: mux.margin.'..k..' must be integer 0..8',2) end end end else type_error('mux.margin','number or table',type(mux.margin)) end end; local mouse=expect_table('mux.mouse', mux.mouse, true); if mouse then reject_unknown_fields('mux.mouse', mouse, { selection_override=true }); if mouse.selection_override~=nil then mod_mask('mux.mouse.selection_override', mouse.selection_override) end end; local mfloats=expect_table('mux.floats', mux.floats, true); if mfloats then reject_unknown_fields('mux.floats', mfloats, { defaults=true, adhoc=true, match=true }); validate_float_preset('mux.floats.defaults', mfloats.defaults); validate_float_preset('mux.floats.adhoc', mfloats.adhoc) end; local msplits=expect_table('mux.splits', mux.splits, true); if msplits then reject_unknown_fields('mux.splits', msplits, { color=true, chars=true }); local scolor=expect_table('mux.splits.color', msplits.color, true); if scolor then reject_unknown_fields('mux.splits.color', scolor, { active=true, passive=true }) end; local schars=expect_table('mux.splits.chars', msplits.chars, true); if schars then reject_unknown_fields('mux.splits.chars', schars, { vertical=true, horizontal=true }) end end; local mtabs=expect_table('mux.tabs', mux.tabs, true); if mtabs then if mtabs.status~=nil then error('config error: mux.tabs.status is removed; use top-level status',2) end; reject_unknown_fields('mux.tabs', mtabs, { wrap=true }); if mtabs.wrap~=nil and type(mtabs.wrap)~='boolean' then type_error('mux.tabs.wrap','boolean',type(mtabs.wrap)) end end; if mux.selection_color~=nil and type(mux.selection_color)~='number' then type_error('mux.selection_color','number',type(mux.selection_color)) end; if mux.float~=nil then error('config error: mux.float is removed; use mux.floats',2) end; if mux.keybindings~=nil then error('config error: mux.keybindings is removed; use top-level keys',2) end; if mux.keymaps~=nil then error('config error: mux.keymaps is removed; use top-level keys',2) end; if mux.config~=nil then error('config error: mux.config is removed; use canonical mux fields',2) end; if mux.options~=nil then error('config error: mux.options is removed; use canonical mux fields',2) end end; " ++
         "local status=expect_table('status', cfg.status, true); if status then reject_unknown_fields('status', status, { enabled=true, view=true, exec=true, refresh_ms=true, stale_ms=true, layer=true, floating=true, islands=true, float_title_view=true, container_title_view=true, sprite_view=true, zones=true, shrink=true }); local zones=expect_table('status.zones', status.zones, true); if zones then if status.view~=nil then error('config error: status.view and status.zones are mutually exclusive; a bar is either one full-width view or three zones',2) end; reject_unknown_fields('status.zones', zones, { left=true, center=true, right=true }); local any=false; for _,k in ipairs({'left','center','right'}) do local z=expect_table('status.zones.'..k, zones[k], true); if z then reject_unknown_fields('status.zones.'..k, z, { view=true }); if type(z.view)~='string' or #z.view==0 then type_error('status.zones.'..k..'.view','non-empty string',type(z.view)) end; any=true end end; if not any then error('config error: status.zones names no zone; give at least one of left, center, right',2) end end; if status.shrink~=nil then if type(status.shrink)~='table' or #status.shrink~=3 then error('config error: status.shrink must list all three zones, e.g. { \"center\", \"right\", \"left\" }',2) end; local sawz={} for _,v in ipairs(status.shrink) do if v~='left' and v~='center' and v~='right' then error('config error: status.shrink entries must be left, center or right',2) end; if sawz[v] then error('config error: status.shrink lists '..v..' twice',2) end; sawz[v]=true end end end; " ++
-        "local palette=expect_table('palette', cfg.palette, true); if palette then reject_unknown_fields('palette', palette, { namespaces=true, osc=true }); if palette.namespaces~=nil and type(palette.namespaces)~='boolean' then type_error('palette.namespaces','boolean',type(palette.namespaces)) end; if palette.osc~=nil then if type(palette.osc)~='number' then type_error('palette.osc','number',type(palette.osc)) end; if palette.osc<1 or palette.osc>65535 or palette.osc%1~=0 then error('config error: palette.osc must be integer 1..65535',2) end; local reserved={[0]=true,[1]=true,[2]=true,[4]=true,[5]=true,[7]=true,[9]=true,[99]=true,[104]=true,[105]=true,[133]=true,[777]=true,[44000]=true,[44001]=true,[44101]=true,[44102]=true,[44103]=true,[44200]=true,[44201]=true,[44202]=true,[44203]=true,[44204]=true,[44205]=true,[44300]=true,[44400]=true,[44401]=true,[44402]=true,[44500]=true,[44501]=true,[44502]=true,[44503]=true,[44600]=true}; if reserved[palette.osc] or (palette.osc>=10 and palette.osc<=19) or (palette.osc>=50 and palette.osc<=59) or (palette.osc>=110 and palette.osc<=119) then error('config error: palette.osc '..palette.osc..' is reserved; hexe already forwards or consumes that OSC',2) end end end; " ++
+        "local palette=expect_table('palette', cfg.palette, true); if palette then reject_unknown_fields('palette', palette, { namespaces=true, osc=true }); if palette.namespaces~=nil and type(palette.namespaces)~='boolean' then type_error('palette.namespaces','boolean',type(palette.namespaces)) end; if palette.osc~=nil then if type(palette.osc)~='number' then type_error('palette.osc','number',type(palette.osc)) end; if palette.osc<1 or palette.osc>65535 or palette.osc%1~=0 then error('config error: palette.osc must be integer 1..65535',2) end; local reserved={[0]=true,[1]=true,[2]=true,[4]=true,[5]=true,[7]=true,[9]=true,[99]=true,[104]=true,[105]=true,[133]=true,[777]=true,[44000]=true,[44001]=true,[44101]=true,[44102]=true,[44103]=true,[44200]=true,[44201]=true,[44202]=true,[44203]=true,[44204]=true,[44205]=true,[44300]=true,[44400]=true,[44401]=true,[44402]=true,[44500]=true,[44501]=true,[44502]=true,[44503]=true,[44600]=true,[44700]=true}; if reserved[palette.osc] or (palette.osc>=10 and palette.osc<=19) or (palette.osc>=50 and palette.osc<=59) or (palette.osc>=110 and palette.osc<=119) then error('config error: palette.osc '..palette.osc..' is reserved; hexe already forwards or consumes that OSC',2) end end end; " ++
         "local names=expect_table('names', cfg.names, true); if names then reject_unknown_fields('names', names, { session=true, pane=true, order=true, suffix=true }); for _,k in ipairs({'session','pane'}) do local d=names[k]; if d~=nil then if type(d)=='table' then if #d==0 then error('config error: names.'..k..' is an empty list; omit it to use the built-in pool',2) end; for i,v in ipairs(d) do if type(v)~='string' then type_error('names.'..k..'['..i..']','string',type(v)) end; if not v:match('^[a-z0-9][a-z0-9._%-]*$') then error('config error: names.'..k..'['..i..']=\"'..v..'\" must match [a-z0-9][a-z0-9._-]* -- a name is also a filename and a CLI argument',2) end; if #v>32 then error('config error: names.'..k..'['..i..'] is longer than 32 characters',2) end end elseif type(d)~='string' then type_error('names.'..k,'list of names or hexe.command(...)',type(d)) end end end; if names.order~=nil then if type(names.order)~='string' then type_error('names.order','string',type(names.order)) end; if names.order~='random' and names.order~='sequential' then error('config error: names.order must be \"random\" or \"sequential\"',2) end end; if names.suffix~=nil then if type(names.suffix)~='string' then type_error('names.suffix','string',type(names.suffix)) end; if #names.suffix==0 then error('config error: names.suffix must not be empty',2) end end end; " ++
         "local pop=expect_table('pop', cfg.pop, true); if pop then local notify=expect_table('pop.notify', pop.notify, true); if notify and notify.carrier~=nil then error('config error: pop.notify.carrier is removed; use pop.notify.mux',2) end; local confirm=expect_table('pop.confirm', pop.confirm, true); if confirm and confirm.carrier~=nil then error('config error: pop.confirm.carrier is removed; use pop.confirm.mux',2) end; local choose=expect_table('pop.choose', pop.choose, true); if choose and choose.carrier~=nil then error('config error: pop.choose.carrier is removed; use pop.choose.mux',2) end; local widgets=expect_table('pop.widgets', pop.widgets, true); if widgets and widgets.keycast~=nil then error('config error: pop.widgets.keycast is removed; it is a plugin now, shipped on the runtimepath and toggled with ctrl+alt+k',2) end end; " ++
         "local ses=expect_table('ses', cfg.ses, true); if ses then expect_table('ses.isolation', ses.isolation, true); local layouts=expect_array('ses.layouts', ses.layouts, true); if layouts then for i,layout in ipairs(layouts) do validate_layout('ses.layouts['..i..']',layout) end end end; " ++
@@ -1725,6 +1753,7 @@ fn injectSetupHelpers(lua: *Lua) void {
         "hexe.action.system=hexe.action.system or {}; hexe.action.system.notify=hexe.action.system.notify or function(o) return action('system.notify',o) end; " ++
         "hexe.action.overlay=hexe.action.overlay or {}; hexe.action.overlay.sprite_toggle=hexe.action.overlay.sprite_toggle or function(o) return action('overlay.sprite_toggle',o) end; " ++
         "hexe.action.layout=hexe.action.layout or {}; hexe.action.layout.save=hexe.action.layout.save or function(o) return action('layout.save',o) end; hexe.action.layout.load=hexe.action.layout.load or function(o) return action('layout.load',o) end; " ++
+        "hexe.action.layer=hexe.action.layer or {}; hexe.action.layer.push=hexe.action.layer.push or function(name, opts) local o={layer=name}; if type(opts)=='table' then for k,v in pairs(opts) do o[k]=v end end; return action('layer.push',o) end; hexe.action.layer.pop=hexe.action.layer.pop or function() return action('layer.pop') end; hexe.action.layer.clear=hexe.action.layer.clear or function() return action('layer.clear') end; " ++
         "end; " ++
         "hexe.setup=function(cfg) hexe.validate(cfg); rawset(cfg,'__hexe_type','config'); __theme_styles=(type(cfg.theme)=='table' and type(cfg.theme.styles)=='table') and cfg.theme.styles or {}; return cfg end; " ++
         // Assignment style: the settings live on the module table and the file
@@ -1736,7 +1765,9 @@ fn injectSetupHelpers(lua: *Lua) void {
         // stays nil, so a mistyped namespace raises at load time instead of
         // quietly collecting settings nothing will ever read.
         "local function __ns() local mt; mt={__index=function(t,k) local v=setmetatable({},mt); rawset(t,k,v); return v end}; return setmetatable({},mt) end; " ++
-        "hexe.mux=__ns(); hexe.ses=__ns(); hexe.pop=__ns(); hexe.status=__ns(); hexe.palette=__ns(); hexe.names=__ns(); hexe.decor=__ns(); hexe.keys={}; hexe.shp=nil; " ++
+        "hexe.mux=__ns(); hexe.ses=__ns(); hexe.pop=__ns(); hexe.status=__ns(); hexe.palette=__ns(); hexe.names=__ns(); hexe.decor=__ns(); hexe.keys={}; hexe.gestures={}; hexe.layers={}; hexe.shp=nil; " ++
+        "hexe.gesture=hexe.gesture or function(spec) local g=mark(spec,'gesture'); hexe.gestures[#hexe.gestures+1]=g; return g end; " ++
+        "hexe.layer=hexe.layer or function(name, spec) local ly=named('layer', name, spec); hexe.layers[#hexe.layers+1]=ly; return ly end; " ++
         // Assemble what the config assigned, validate it exactly as `setup`
         // would have, and hand it back for the host to read. Same validator, so
         // a typo inside a namespace is still caught and still names its path.
@@ -1759,8 +1790,8 @@ fn injectSetupHelpers(lua: *Lua) void {
         // settings in the same namespace as the API, so without this
         // `hexe.mxu = {...}` is accepted in silence and simply never read.
         "local __known={}; for k in pairs(hexe) do __known[k]=true end; " ++
-        "hexe.__reset_for_overlay=function() hexe.mux=__ns(); hexe.ses=__ns(); hexe.pop=__ns(); hexe.status=__ns(); hexe.palette=__ns(); hexe.names=__ns(); hexe.decor=__ns(); hexe.keys={}; hexe.plugins={}; hexe.theme=nil; hexe.shp=nil end; " ++
-        "hexe.__finish=function() for k in pairs(hexe) do if type(k)=='string' and k:sub(1,1)~='_' and not __known[k] then error('config error: hexe.'..k..' is not a hexe setting', 2) end end; local cfg={}; for _,k in ipairs({'theme','keys','mux','status','pop','ses','palette','names','decor','plugins'}) do local v=rawget(hexe,k); if type(v)=='table' then cfg[k]=__solid(v) end end; " ++
+        "hexe.__reset_for_overlay=function() hexe.mux=__ns(); hexe.ses=__ns(); hexe.pop=__ns(); hexe.status=__ns(); hexe.palette=__ns(); hexe.names=__ns(); hexe.decor=__ns(); hexe.keys={}; hexe.gestures={}; hexe.layers={}; hexe.plugins={}; hexe.theme=nil; hexe.shp=nil end; " ++
+        "hexe.__finish=function() for k in pairs(hexe) do if type(k)=='string' and k:sub(1,1)~='_' and not __known[k] then error('config error: hexe.'..k..' is not a hexe setting', 2) end end; local cfg={}; for _,k in ipairs({'theme','keys','gestures','layers','mux','status','pop','ses','palette','names','decor','plugins'}) do local v=rawget(hexe,k); if type(v)=='table' then cfg[k]=__solid(v) end end; " ++
         "hexe.validate(cfg); __theme_styles=(type(cfg.theme)=='table' and type(cfg.theme.styles)=='table') and cfg.theme.styles or {}; rawset(cfg,'__hexe_type','config'); return cfg end; " ++
         "end";
 
@@ -2696,4 +2727,79 @@ test "palette config rejects typos and out-of-range values" {
     defer runtime.lua.pop(1);
     const errs = runtime.lua.toString(-1) catch "";
     try std.testing.expect(std.mem.indexOf(u8, errs, "ACCEPTED") == null);
+}
+
+test "OSC 44700 gesture DSL, structured gesture, and modal layer registration" {
+    const code =
+        "local hexe = require('hexe')\n" ++
+        "hexe.key('2x:\\\\', function(ctx) return ctx end, {\n" ++
+        "  id = 'trek_bs',\n" ++
+        "  tap_window_ms = 180,\n" ++
+        "  prior_idle_ms = 120,\n" ++
+        "  defer = true,\n" ++
+        "  when = function(ctx) return ctx ~= nil end,\n" ++
+        "})\n" ++
+        "hexe.key('3x:space', hexe.action.pane.zoom())\n" ++
+        "hexe.key('2x:a>hold(300ms):b', hexe.action.tab.new(), { seq_timeout_ms = 900 })\n" ++
+        "hexe.gesture({\n" ++
+        "  id = 'space_leader',\n" ++
+        "  key = 'space',\n" ++
+        "  flavor = 'balanced',\n" ++
+        "  taps = {\n" ++
+        "    [1] = 'passthrough',\n" ++
+        "    [2] = hexe.action.pane.zoom(),\n" ++
+        "    [3] = { tap = hexe.action.tab.new(), hold = { ms = 400, action = hexe.action.quit() } },\n" ++
+        "  },\n" ++
+        "  hold = { ms = 250, arm = true },\n" ++
+        "  stages = { { ms = 200, label = 'preview' }, { ms = 500, arm = true, label = 'ready' } },\n" ++
+        "  subkeys = { h = hexe.action.focus.move('left'), wheel_up = hexe.action.tab.prev() },\n" ++
+        "})\n" ++
+        "hexe.layer('resize', {\n" ++
+        "  transparent = false,\n" ++
+        "  timeout_ms = 3000,\n" ++
+        "  keys = {\n" ++
+        "    h = hexe.action.split.resize('left'),\n" ++
+        "    esc = 'pop',\n" ++
+        "  },\n" ++
+        "})\n" ++
+        "hexe.key({ hexe.key.ctrl, hexe.key.alt, hexe.key.r }, hexe.action.layer.push('resize', { mode = 'oneshot', timeout_ms = 2000 }))\n";
+
+    var runtime = try LuaRuntime.init(std.testing.allocator);
+    defer runtime.deinit();
+    try runtime.loadConfigBuffer(code, "test_gestures.lua");
+    defer runtime.pop();
+
+    const builder = runtime.getBuilder() orelse return error.NoConfigBuilder;
+    var cfg = try builder.mux.?.build();
+    defer cfg.deinit();
+
+    try std.testing.expect(cfg.input.binds.len >= 1);
+    try std.testing.expect(cfg.input.binds[0].action == .layer_push);
+    try std.testing.expectEqualStrings("resize", cfg.input.binds[0].action.layer_push.name);
+    try std.testing.expectEqualStrings("oneshot", cfg.input.binds[0].action.layer_push.mode);
+    try std.testing.expectEqual(@as(u32, 2000), cfg.input.binds[0].action.layer_push.timeout_ms);
+
+    try std.testing.expectEqual(@as(usize, 4), cfg.input.gestures.len);
+    try std.testing.expectEqualStrings("hexe.trek_bs", cfg.input.gestures[0].id);
+    try std.testing.expectEqualStrings("2x:\\", cfg.input.gestures[0].dsl.?);
+    try std.testing.expectEqual(@as(u32, 180), cfg.input.gestures[0].tap_window_ms.?);
+    try std.testing.expectEqual(@as(u32, 120), cfg.input.gestures[0].prior_idle_ms.?);
+    try std.testing.expect(cfg.input.gestures[0].when != null);
+
+    try std.testing.expectEqualStrings("3x:space", cfg.input.gestures[1].dsl.?);
+    try std.testing.expectEqualStrings("2x:a>hold(300ms):b", cfg.input.gestures[2].dsl.?);
+    try std.testing.expectEqual(@as(u32, 900), cfg.input.gestures[2].seq_timeout_ms.?);
+
+    const sp = cfg.input.gestures[3];
+    try std.testing.expectEqualStrings("hexe.space_leader", sp.id);
+    try std.testing.expectEqualStrings("space", sp.key.?);
+    try std.testing.expectEqual(@as(usize, 3), sp.taps.len);
+    try std.testing.expectEqual(@as(usize, 2), sp.stages.len);
+    try std.testing.expectEqual(@as(usize, 2), sp.subkeys.len);
+
+    try std.testing.expectEqual(@as(usize, 1), cfg.input.layers.len);
+    try std.testing.expectEqualStrings("resize", cfg.input.layers[0].name);
+    try std.testing.expectEqual(false, cfg.input.layers[0].transparent);
+    try std.testing.expectEqual(@as(u32, 3000), cfg.input.layers[0].timeout_ms);
+    try std.testing.expectEqual(@as(usize, 2), cfg.input.layers[0].keys.len);
 }

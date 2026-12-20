@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.12] - 2026-12-20
+
+### <!-- 0 -->⛰️  Features
+
+- Add osc 44700 gesture and layer api
+
 ## [0.9.11] - 2026-12-20
 
 ### <!-- 0 -->⛰️  Features
