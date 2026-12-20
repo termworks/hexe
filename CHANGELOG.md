@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.10] - 2026-12-20
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Gate 44600 overrides on layer.uikit
+
 ## [0.9.9] - 2026-12-20
 
 ### <!-- 0 -->⛰️  Features

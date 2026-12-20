@@ -22,10 +22,24 @@ inline fn hashOptU16(h: *std.hash.Wyhash, v: ?u16) void {
     h.update(std.mem.asBytes(&val));
 }
 
+fn hashUikitOverrides(h: *std.hash.Wyhash, u: *const regions.UikitOverrides) void {
+    hashFixedStr(h, &u.role);
+    hashFixedStr(h, &u.decor);
+    hashFixedStr(h, &u.bg);
+    hashOptU8(h, u.panel_a);
+    hashOptU8(h, u.blur);
+    hashFixedStr(h, &u.border);
+    hashOptU8(h, u.border_a);
+    hashOptU8(h, u.border_w);
+    hashOptU16(h, u.radius);
+    hashOptU8(h, u.pad_x);
+    hashOptU8(h, u.pad_y);
+    hashOptU8(h, u.shadow);
+    hashOptU8(h, u.shadow_a);
+}
+
 fn hashLayerChrome(h: *std.hash.Wyhash, c: *const regions.LayerChrome) void {
     hashFixedStr(h, &c.name);
-    hashFixedStr(h, &c.role);
-    hashFixedStr(h, &c.decor);
     h.update(std.mem.asBytes(&c.z));
     h.update(&[_]u8{ if (c.pin) 1 else 0, if (c.shader_animate) 1 else 0 });
     hashOptU8(h, c.panel_a);
@@ -48,13 +62,12 @@ fn hashLayerChrome(h: *std.hash.Wyhash, c: *const regions.LayerChrome) void {
     hashFixedStr(h, &c.blend);
     hashFixedStr(h, &c.shader_path);
     hashFixedStr(h, &c.anim_ease);
+    hashUikitOverrides(h, &c.uikit);
 }
 
 fn mergeFallbackChrome(explicit: regions.LayerChrome, fallback: regions.LayerChrome) regions.LayerChrome {
     var out = fallback;
     if (explicit.name.len > 0) out.name = explicit.name;
-    if (explicit.role.len > 0) out.role = explicit.role;
-    if (explicit.decor.len > 0) out.decor = explicit.decor;
     if (explicit.z != 40) out.z = explicit.z;
     out.pin = explicit.pin;
     if (explicit.panel_bg.len > 0) out.panel_bg = explicit.panel_bg;
@@ -78,22 +91,23 @@ fn mergeFallbackChrome(explicit: regions.LayerChrome, fallback: regions.LayerChr
     out.shader_animate = explicit.shader_animate;
     if (explicit.anim_dur_ms > 0) out.anim_dur_ms = explicit.anim_dur_ms;
     if (explicit.anim_ease.len > 0) out.anim_ease = explicit.anim_ease;
+    out.uikit = explicit.uikit;
     return out;
 }
 
-fn writeUikitOverrides(writer: anytype, c: *const regions.LayerChrome) !void {
-    if (c.panel_bg.len > 0) try writer.print(";bg={s}", .{c.panel_bg.slice()});
-    if (c.panel_a) |a| try writer.print(";panel_a={d}", .{a});
-    if (c.backdrop_blur) |b| try writer.print(";blur={d}", .{b});
-    if (c.border.len > 0) try writer.print(";border={s}", .{c.border.slice()});
-    if (c.border_a) |ba| try writer.print(";border_a={d}", .{ba});
-    if (c.border_w) |bw| try writer.print(";border_w={d}", .{bw});
-    if (c.radius) |r| try writer.print(";radius={d}", .{r});
-    if (c.pad_x) |px| try writer.print(";pad_x={d}", .{px});
-    if (c.pad_y) |py| try writer.print(";pad_y={d}", .{py});
-    if (c.shadow) |sh| try writer.print(";shadow={d}", .{sh});
-    if (c.shadow_a) |sa| try writer.print(";shadow_a={d}", .{sa});
-    if (c.decor.len > 0) try writer.print(";decor={s}", .{c.decor.slice()});
+fn writeUikitOverrides(writer: anytype, u: *const regions.UikitOverrides) !void {
+    if (u.bg.len > 0) try writer.print(";bg={s}", .{u.bg.slice()});
+    if (u.panel_a) |a| try writer.print(";panel_a={d}", .{a});
+    if (u.blur) |b| try writer.print(";blur={d}", .{b});
+    if (u.border.len > 0) try writer.print(";border={s}", .{u.border.slice()});
+    if (u.border_a) |ba| try writer.print(";border_a={d}", .{ba});
+    if (u.border_w) |bw| try writer.print(";border_w={d}", .{bw});
+    if (u.radius) |r| try writer.print(";radius={d}", .{r});
+    if (u.pad_x) |px| try writer.print(";pad_x={d}", .{px});
+    if (u.pad_y) |py| try writer.print(";pad_y={d}", .{py});
+    if (u.shadow) |sh| try writer.print(";shadow={d}", .{sh});
+    if (u.shadow_a) |sa| try writer.print(";shadow_a={d}", .{sa});
+    if (u.decor.len > 0) try writer.print(";decor={s}", .{u.decor.slice()});
 }
 
 fn hashPillChrome(h: *std.hash.Wyhash, p: *const regions.PillChrome) void {
@@ -1024,7 +1038,7 @@ pub const StatusLayerState = struct {
                     if (caps.has_44600) {
                         try writer.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\");
                         if (uikitRoleForLayer(name)) |def_role| {
-                            const ui_role = if (slot.uikit_chrome.role.len > 0) slot.uikit_chrome.role.slice() else def_role;
+                            const ui_role = if (slot.uikit_chrome.uikit.role.len > 0) slot.uikit_chrome.uikit.role.slice() else def_role;
                             const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
                             try writer.print(
                                 "\x1b]44600;set;id={s};role={s};layer={s}",
@@ -1034,7 +1048,7 @@ pub const StatusLayerState = struct {
                                 try writer.print(";parent={s}", .{slot.parent_name.slice()});
                             }
                             try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, anim_tail });
-                            try writeUikitOverrides(writer, &slot.uikit_chrome);
+                            try writeUikitOverrides(writer, &slot.uikit_chrome.uikit);
                             try writer.writeAll("\x1b\\");
                         }
                     } else {
@@ -1075,13 +1089,13 @@ pub const StatusLayerState = struct {
                 if (caps.has_44600) {
                     try writer.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\");
                     if (uikitRoleForLayer(name)) |def_role| {
-                        const ui_role = if (slot.uikit_chrome.role.len > 0) slot.uikit_chrome.role.slice() else def_role;
+                        const ui_role = if (slot.uikit_chrome.uikit.role.len > 0) slot.uikit_chrome.uikit.role.slice() else def_role;
                         const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
                         try writer.print(
                             "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}{s}",
                             .{ name, ui_role, name, c.z, ui_state, anim_tail },
                         );
-                        try writeUikitOverrides(writer, &slot.uikit_chrome);
+                        try writeUikitOverrides(writer, &slot.uikit_chrome.uikit);
                         try writer.writeAll("\x1b\\");
                     }
                 } else {
@@ -1440,9 +1454,14 @@ test "StatusLayerState OSC 44600 maps float card, skips fcells, and tags roles/f
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.ftitle.dddddd;role=pill;layer=hexe.ftitle.dddddd;parent=hexe.float.dddddd;z=24;state=unfocused\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.pnotif.dddddd;role=toast;layer=hexe.pnotif.dddddd;z=55;state=focused\x1b\\") != null);
 
-    // Explicit pixy chrome overrides flow verbatim into 44600;set.
+    // Plain 44200 layer chrome does not clobber 44600; only explicit layer.uikit opt-in overrides flow into 44600;set.
     st.beginFrame();
-    const custom = regions.LayerChrome{ .pad_x = 2, .pad_y = 0, .border_w = 0 };
+    const custom = regions.LayerChrome{
+        .radius = 10,
+        .pad_x = 8,
+        .pad_y = 3,
+        .uikit = .{ .pad_x = 2, .pad_y = 0, .border_w = 0 },
+    };
     st.stageSlot("hexe.status", 0, 23, 80, &sruns, custom, &.{}, false, false);
     var out2: std.Io.Writer.Allocating = .init(alloc);
     defer out2.deinit();
