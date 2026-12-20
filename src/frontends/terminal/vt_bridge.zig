@@ -181,6 +181,8 @@ pub fn drawRenderState(
             .ns_table = ns_table,
             .host_colors = host_colors,
             .reverse_screen = reverse_screen,
+            .vt = vt,
+            .occluders = occluders,
         };
 
         if (may_stretch) {
@@ -377,7 +379,49 @@ pub fn encodeRenderStateToLayerAnsi(
             const cell_defaults = ns_table.defaultsFor(cell_ns);
             const is_direct_color = (raw.content_tag == .bg_color_rgb or raw.content_tag == .bg_color_palette);
             const cp = raw.codepoint();
+            if (core.sized_text.isCont(cp)) {
+                src += 1;
+                dst += 1;
+                continue;
+            }
             const is_sel = if (selection) |sel| cellInSelection(dst, y, sel) else false;
+
+            if (core.sized_text.entryId(cp)) |sid| {
+                if (vt.sized_text.entry(sid)) |entry| {
+                    var style = if (raw.style_id != 0)
+                        convertStyle(styles[src], raw, is_direct_color, ns_table, cell_ns, cell_defaults, host_colors)
+                    else
+                        convertDefaultStyle(raw, is_direct_color, cell_defaults);
+                    if (reverse_screen) style.reverse = !style.reverse;
+                    if (is_sel) {
+                        if (selection.?.bg_index > 0) {
+                            style.bg = .{ .index = selection.?.bg_index };
+                        } else {
+                            style.reverse = !style.reverse;
+                        }
+                    }
+                    if (cur_y != yi or cur_x != dst) {
+                        var pos_buf: [24]u8 = undefined;
+                        const ps = std.fmt.bufPrint(&pos_buf, "\x1b[{d};{d}H", .{ yi + 1, dst + 1 }) catch break;
+                        out.appendSlice(alloc, ps) catch return;
+                        cur_y = yi;
+                        cur_x = dst;
+                    }
+                    if (!has_style or !style.eql(last_style)) {
+                        appendVaxisStyleSgr(out, alloc, style);
+                        last_style = style;
+                        has_style = true;
+                    }
+                    var osc_buf: [128]u8 = undefined;
+                    if (entry.formatOsc66(&osc_buf)) |seq| {
+                        out.appendSlice(alloc, seq) catch return;
+                        cur_x = dst + entry.span_cols;
+                    }
+                }
+                src += 1;
+                dst += 1;
+                continue;
+            }
 
             if (!is_sel and !is_direct_color and raw.style_id == 0 and
                 (cp == 0 or cp == ' ') and cell_defaults.bg == null and !reverse_screen)
@@ -524,7 +568,48 @@ fn encodeRowToLayerAnsi(
         const cell_defaults = ns_table.defaultsFor(cell_ns);
         const is_direct_color = (raw.content_tag == .bg_color_rgb or raw.content_tag == .bg_color_palette);
         const cp = raw.codepoint();
+        if (core.sized_text.isCont(cp)) {
+            src += 1;
+            dst += 1;
+            continue;
+        }
         const is_sel = if (selection) |sel| cellInSelection(dst, y, sel) else false;
+
+        if (core.sized_text.entryId(cp)) |sid| {
+            if (vt.sized_text.entry(sid)) |entry| {
+                var style = if (raw.style_id != 0)
+                    convertStyle(styles[src], raw, is_direct_color, ns_table, cell_ns, cell_defaults, host_colors)
+                else
+                    convertDefaultStyle(raw, is_direct_color, cell_defaults);
+                if (reverse_screen) style.reverse = !style.reverse;
+                if (is_sel) {
+                    if (selection.?.bg_index > 0) {
+                        style.bg = .{ .index = selection.?.bg_index };
+                    } else {
+                        style.reverse = !style.reverse;
+                    }
+                }
+                if (cur_x != dst) {
+                    var pos_buf: [24]u8 = undefined;
+                    const ps = std.fmt.bufPrint(&pos_buf, "\x1b[{d};{d}H", .{ yi + 1, dst + 1 }) catch break;
+                    out.appendSlice(alloc, ps) catch return;
+                    cur_x = dst;
+                }
+                if (!has_style or !style.eql(last_style)) {
+                    appendVaxisStyleSgr(out, alloc, style);
+                    last_style = style;
+                    has_style = true;
+                }
+                var osc_buf: [128]u8 = undefined;
+                if (entry.formatOsc66(&osc_buf)) |seq| {
+                    out.appendSlice(alloc, seq) catch return;
+                    cur_x = dst + entry.span_cols;
+                }
+            }
+            src += 1;
+            dst += 1;
+            continue;
+        }
 
         if (!is_sel and !is_direct_color and raw.style_id == 0 and
             (cp == 0 or cp == ' ') and cell_defaults.bg == null and !reverse_screen)
@@ -725,11 +810,59 @@ pub fn encodeRenderStateDiffToLayerAnsi(
         const changed_rows = total_rows - direct_matches;
         const use_bulk_clear = full_repaint or (scroll_up == 0 and changed_rows * 2 > total_rows);
 
+        var dirty_rows: [256]bool = @splat(false);
         var any_changed = use_bulk_clear or scroll_up > 0;
         for (0..total_rows) |yi| {
             const same = !use_bulk_clear and prev_row_hashes[yi] == new_hashes[yi];
-            if (same) continue;
-            prev_row_hashes[yi] = new_hashes[yi];
+            if (!same) {
+                dirty_rows[yi] = true;
+                prev_row_hashes[yi] = new_hashes[yi];
+                any_changed = true;
+            }
+        }
+
+        if (vt.sized_text.count > 0 and !use_bulk_clear) {
+            var r_up: usize = total_rows;
+            while (r_up > 1) {
+                r_up -= 1;
+                if (!dirty_rows[r_up] or r_up >= available_rows) continue;
+                const ritems = row_cells[r_up].slice().items(.raw);
+                for (ritems[0..@min(cols, ritems.len)]) |raw| {
+                    if (core.sized_text.isCont(raw.codepoint())) {
+                        dirty_rows[r_up - 1] = true;
+                        break;
+                    }
+                }
+            }
+            for (0..total_rows) |r_dn| {
+                if (!dirty_rows[r_dn] or r_dn >= available_rows) continue;
+                const ritems = row_cells[r_dn].slice().items(.raw);
+                for (ritems[0..@min(cols, ritems.len)]) |raw| {
+                    if (core.sized_text.entryId(raw.codepoint())) |sid| {
+                        if (vt.sized_text.entry(sid)) |entry| {
+                            const end_r = @min(total_rows, r_dn + entry.span_rows);
+                            for (r_dn + 1..end_r) |sr| dirty_rows[sr] = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!use_bulk_clear) {
+            for (0..total_rows) |yi| {
+                if (!dirty_rows[yi]) continue;
+                const already_cleared_by_scroll = scroll_up > 0 and yi >= total_rows - scroll_up;
+                if (!already_cleared_by_scroll) {
+                    var ebuf: [24]u8 = undefined;
+                    if (std.fmt.bufPrint(&ebuf, "\x1b[{d};1H\x1b[2K", .{yi + 1})) |es| {
+                        out.appendSlice(alloc, es) catch return .{ .changed = true, .scroll_dy = -@as(i16, @intCast(scroll_up)) };
+                    } else |_| {}
+                }
+            }
+        }
+
+        for (0..total_rows) |yi| {
+            if (!dirty_rows[yi]) continue;
 
             row_scratch.clearRetainingCapacity();
             if (yi < available_rows) {
@@ -757,22 +890,12 @@ pub fn encodeRenderStateDiffToLayerAnsi(
                     row_scratch.appendSlice(alloc, s) catch {};
                 } else |_| {}
             }
-            if (use_bulk_clear) {
-                if (row_scratch.items.len > 0) {
-                    out.appendSlice(alloc, row_scratch.items) catch return .{ .changed = true, .full_clear = true };
-                }
-            } else {
-                const already_cleared_by_scroll = scroll_up > 0 and yi >= total_rows - scroll_up;
-                if (!already_cleared_by_scroll) {
-                    var ebuf: [24]u8 = undefined;
-                    if (std.fmt.bufPrint(&ebuf, "\x1b[{d};1H\x1b[2K", .{yi + 1})) |es| {
-                        out.appendSlice(alloc, es) catch return .{ .changed = true, .scroll_dy = -@as(i16, @intCast(scroll_up)) };
-                    } else |_| {}
-                }
-                if (row_scratch.items.len > 0) {
-                    out.appendSlice(alloc, row_scratch.items) catch return .{ .changed = true, .scroll_dy = -@as(i16, @intCast(scroll_up)) };
-                }
-                any_changed = true;
+            if (row_scratch.items.len > 0) {
+                out.appendSlice(alloc, row_scratch.items) catch return .{
+                    .changed = true,
+                    .scroll_dy = -@as(i16, @intCast(scroll_up)),
+                    .full_clear = use_bulk_clear,
+                };
             }
         }
         return .{
@@ -836,6 +959,66 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     return .{ .changed = any_changed, .full_clear = full_repaint };
 }
 
+const PendingSizedDraw = struct {
+    row: u16,
+    col: u16,
+    style: vaxis.Style,
+    entry: core.sized_text.Entry,
+};
+
+threadlocal var tl_sized_draws: [128]PendingSizedDraw = undefined;
+threadlocal var tl_sized_draw_len: usize = 0;
+threadlocal var tl_last_sized_hash: u64 = 0;
+threadlocal var tl_had_sized_draws: bool = false;
+
+fn cellOccluded(x: u16, y: u16, occluders: []const Rect) bool {
+    for (occluders) |occ| {
+        if (x >= occ.x and x < occ.x + occ.w and y >= occ.y and y < occ.y + occ.h) return true;
+    }
+    return false;
+}
+
+/// Emit queued Layer 0 OSC 66 sized text draws collected during tiled pane rendering.
+pub fn flushSizedDraws(writer: anytype, force_emit: bool) !void {
+    const items = tl_sized_draws[0..tl_sized_draw_len];
+    defer tl_sized_draw_len = 0;
+    if (items.len == 0) {
+        tl_had_sized_draws = false;
+        tl_last_sized_hash = 0;
+        return;
+    }
+
+    var sh = std.hash.Wyhash.init(0x6651);
+    for (items) |d| {
+        sh.update(std.mem.asBytes(&d.row));
+        sh.update(std.mem.asBytes(&d.col));
+        sh.update(std.mem.asBytes(&d.entry.scale));
+        sh.update(d.entry.slice());
+    }
+    const sig = sh.final();
+    if (!force_emit and tl_had_sized_draws and sig == tl_last_sized_hash) return;
+    tl_had_sized_draws = true;
+    tl_last_sized_hash = sig;
+
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(std.heap.c_allocator);
+    for (items) |d| {
+        var pos_buf: [24]u8 = undefined;
+        if (std.fmt.bufPrint(&pos_buf, "\x1b[{d};{d}H", .{ d.row + 1, d.col + 1 })) |ps| {
+            buf.appendSlice(std.heap.c_allocator, ps) catch continue;
+        } else |_| continue;
+        appendVaxisStyleSgr(&buf, std.heap.c_allocator, d.style);
+        var osc_buf: [128]u8 = undefined;
+        if (d.entry.formatOsc66(&osc_buf)) |seq| {
+            buf.appendSlice(std.heap.c_allocator, seq) catch continue;
+        }
+    }
+    if (buf.items.len > 0) {
+        buf.appendSlice(std.heap.c_allocator, "\x1b[0m") catch {};
+        try writer.writeAll(buf.items);
+    }
+}
+
 /// One row being drawn, and everything a cell of it needs.
 const RowCtx = struct {
     win: vaxis.Window,
@@ -850,6 +1033,8 @@ const RowCtx = struct {
     ns_table: *NamespaceTable,
     host_colors: ?*HostColors,
     reverse_screen: bool = false,
+    vt: *core.VT,
+    occluders: []const Rect = &.{},
 };
 
 /// Draw source cell `src` at column `dst`. Returns the source columns it spans.
@@ -868,6 +1053,35 @@ fn drawCell(row: RowCtx, src: usize, dst: usize) usize {
     const is_direct_color = (raw.content_tag == .bg_color_rgb or
         raw.content_tag == .bg_color_palette);
     const cp = raw.codepoint();
+    if (core.sized_text.isCont(cp) or core.sized_text.entryId(cp) != null) {
+        var style = if (raw.style_id != 0)
+            convertStyle(row.styles[src], raw, is_direct_color, row.ns_table, cell_ns, cell_defaults, row.host_colors)
+        else
+            convertDefaultStyle(raw, is_direct_color, cell_defaults);
+        if (row.reverse_screen) style.reverse = !style.reverse;
+        row.win.writeCell(@intCast(dst), row.y, .{
+            .char = .{ .grapheme = " ", .width = 1 },
+            .style = style,
+        });
+        if (core.sized_text.entryId(cp)) |sid| {
+            if (row.vt.sized_text.entry(sid)) |entry| {
+                if (row.win.x_off >= 0 and row.win.y_off >= 0) {
+                    const abs_x: u16 = @intCast(row.win.x_off + @as(i17, @intCast(dst)));
+                    const abs_y: u16 = @intCast(row.win.y_off + @as(i17, @intCast(row.y)));
+                    if (!cellOccluded(abs_x, abs_y, row.occluders) and tl_sized_draw_len < tl_sized_draws.len) {
+                        tl_sized_draws[tl_sized_draw_len] = .{
+                            .row = abs_y,
+                            .col = abs_x,
+                            .style = style,
+                            .entry = entry.*,
+                        };
+                        tl_sized_draw_len += 1;
+                    }
+                }
+            }
+        }
+        return 1;
+    }
     if (!is_direct_color and raw.style_id == 0 and !raw.hyperlink and
         (cp == 0 or cp == ' ') and cell_defaults.bg == null and !row.reverse_screen)
     {

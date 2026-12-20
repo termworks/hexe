@@ -4,6 +4,7 @@ const compat = @import("compat.zig");
 const palette_mod = @import("palette.zig");
 const blend_mod = @import("blend.zig");
 const stretch_mod = @import("stretch.zig");
+const sized_text_mod = @import("sized_text.zig");
 const logging = @import("logging.zig");
 const image_import = @import("image_import.zig");
 
@@ -138,6 +139,8 @@ pub const VT = struct {
 
     /// OSC 44102 fill patterns and the open stretch line, if any.
     stretch: stretch_mod.State = .{},
+    /// OSC 66 Kitty text sizing spans interned into cell placeholders.
+    sized_text: sized_text_mod.State = .{},
 
     /// Sixel images, which ghostty's VT does not speak. It holds partial
     /// sequences across feeds, so it is per-pane state and lives for as long as
@@ -384,6 +387,7 @@ pub const VT = struct {
         self.command_running = false;
         self.blend_state = .{};
         self.stretch = .{};
+        self.sized_text = .{};
         self.pushVtEvent(.reset);
     }
 
@@ -672,6 +676,37 @@ pub const VT = struct {
         self.terminal.print(stretch_mod.placeholder(id)) catch |err| {
             logging.logError("vt", "failed to print stretch fill", err);
         };
+        self.render_state_dirty = true;
+    }
+
+    /// Place an OSC 66 sized text span at the current cursor using SPUA-B
+    /// anchor and continuation placeholders in the active cell grid.
+    pub fn printSizedText(self: *VT, entry: sized_text_mod.Entry) void {
+        if (self.width == 0 or self.height == 0) return;
+        const cur = self.getCursor();
+        const start_x = cur.x;
+        const start_y = cur.y;
+        if (start_x >= self.width or start_y >= self.height) return;
+
+        const span_cols: u16 = @min(@as(u16, entry.span_cols), self.width - start_x);
+        const span_rows: u16 = @min(@as(u16, entry.span_rows), self.height - start_y);
+        if (span_cols == 0 or span_rows == 0) return;
+
+        const id = self.sized_text.intern(entry);
+        const saved_wrap = self.terminal.modes.get(.wraparound);
+        self.terminal.modes.set(.wraparound, false);
+        defer self.terminal.modes.set(.wraparound, saved_wrap);
+
+        const screen = self.terminal.screens.active;
+        for (0..span_rows) |dy| {
+            screen.cursorAbsolute(@intCast(start_x), @intCast(start_y + dy));
+            for (0..span_cols) |dx| {
+                const cp = if (dy == 0 and dx == 0) sized_text_mod.anchorCp(id) else sized_text_mod.CONT_CP;
+                self.terminal.print(cp) catch break;
+            }
+        }
+        const next_x: u16 = @min(start_x + span_cols, self.width - 1);
+        screen.cursorAbsolute(@intCast(next_x), @intCast(start_y));
         self.render_state_dirty = true;
     }
 

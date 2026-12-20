@@ -356,6 +356,15 @@ fn finishOsc(self: *Pane) void {
         consumeStretchOsc(self, self.osc_buf.items);
         return;
     }
+    if (code == core.sized_text.OSC) {
+        if (oscParams(self.osc_buf.items)) |params| {
+            if (core.sized_text.parse(params)) |entry| {
+                self.vt.printSizedText(entry);
+                self.vt_gen +%= 1;
+            }
+        }
+        return;
+    }
     if (code == core.pane_status.OSC) {
         consumeStatusOsc(self, self.osc_buf.items);
         return;

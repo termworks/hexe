@@ -141,6 +141,7 @@ pub fn renderFrameWithLayersEx(
     }
 
     vt_bridge.flushDeferredKittyFrees(vx, &extra_buf.writer);
+    try vt_bridge.flushSizedDraws(&extra_buf.writer, vx_buf.written().len > 0 or force_full);
     if (status_layers) |sl| {
         try sl.flush(&extra_buf.writer, outer_caps);
     }
