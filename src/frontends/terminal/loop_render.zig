@@ -873,33 +873,33 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
     const sec_cursors = collectSecondaryCursors(state, renderer, cursor_pane, &sec_buf);
     loop_mouse.syncHoveredMouseShape(state);
 
-    // Explicit one-shot cursor restore (position + style + visibility) captured
-    // before opening a transient CLI float.
+    // One-shot cursor sync after a transient CLI float closes: keep the focused
+    // pane's live VT cursor position and style authoritative and force vaxis to
+    // re-emit DECSCUSR to the outer terminal.
+    var force_cursor_sync = false;
     if (state.cursor_restore_snapshot) |saved| {
         if (state.findPaneByUuid(saved.source_uuid)) |pane| {
             const focused_uuid = state.getCurrentFocusedUuid();
             if (focused_uuid) |focused| {
                 if (std.mem.eql(u8, &focused, &saved.source_uuid)) {
-                    const rel_x = @min(saved.rel_x, pane.width -| 1);
-                    const rel_y = @min(saved.rel_y, pane.height -| 1);
-                    const abs_x = pane.x + rel_x;
-                    const abs_y = pane.y + rel_y;
-                    cursor.x = @min(abs_x, state.term_width -| 1);
-                    cursor.y = @min(abs_y, state.term_height -| 1);
-                    cursor.style = saved.style;
-                    cursor.visible = saved.visible;
+                    if (!cursor_in_glass_float and !cursor.visible and saved.visible) {
+                        cursor.visible = true;
+                    }
+                    renderer.vx.screen_last.cursor_shape = .default;
+                    force_cursor_sync = true;
                     state.cursor_restore_snapshot = null;
                     state.cursor_needs_restore = false;
                 }
             }
+            _ = pane;
         } else {
-            // Source pane no longer exists; drop stale snapshot and keep legacy
-            // visibility restore behavior.
             state.cursor_restore_snapshot = null;
             state.cursor_needs_restore = true;
         }
     } else if (state.cursor_needs_restore) {
         if (!cursor_in_glass_float) cursor.visible = true;
+        renderer.vx.screen_last.cursor_shape = .default;
+        force_cursor_sync = true;
         state.cursor_needs_restore = false;
     }
 
@@ -911,7 +911,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         cur_h.update(std.mem.asBytes(&cursor.y));
     }
     const cursor_sig = cur_h.final();
-    const skip_vx_render = z0_unchanged and cursor_sig == state.last_z0_cursor_sig;
+    const skip_vx_render = z0_unchanged and !force_cursor_sync and cursor_sig == state.last_z0_cursor_sig;
 
     // End frame: render current vaxis screen + differential OSC 44200 layers.
     try render_vx.renderFrameWithLayersEx(
