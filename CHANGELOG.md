@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.15] - 2026-12-20
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Keep live pane style on float close
+
 ## [0.9.14] - 2026-12-20
 
 ### <!-- 1 -->🐛 Bug Fixes
