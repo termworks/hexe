@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.8] - 2026-12-20
+
+### <!-- 2 -->🚜 Refactor
+
+- Drop 44600 padding overrides
+
 ## [0.9.7] - 2026-12-19
 
 ### <!-- 1 -->🐛 Bug Fixes
