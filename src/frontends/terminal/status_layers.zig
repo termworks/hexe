@@ -229,14 +229,9 @@ pub const StatusLayerState = struct {
         if (chrome.z < 30 or chrome.z > 49) chrome.z = 40;
         if (std.mem.startsWith(u8, chrome.name.slice(), "hexe.status.")) {
             chrome.z = 40;
-            chrome.pad_x = 6;
-            chrome.pad_y = 2;
             chrome.backdrop_blur = 0;
             chrome.shadow = 0;
             chrome.shadow_a = 0;
-        } else if (std.mem.eql(u8, chrome.name.slice(), "hexe.status")) {
-            chrome.pad_x = @min(chrome.pad_x, 4);
-            chrome.pad_y = @min(chrome.pad_y, 2);
         }
 
         const slot = self.findOrAllocSlot(chrome.name.slice()) orelse return;
@@ -766,7 +761,7 @@ pub const StatusLayerState = struct {
                         try writer.writeAll(";cursor_vis=0");
                     }
                     if (caps.has_44600) {
-                        try writer.print(";panel_a=0;backdrop_blur=0;radius=0;pad_x={d};pad_y={d}\x1b\\", .{ c.pad_x, c.pad_y });
+                        try writer.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\");
                         if (uikitRoleForLayer(name)) |ui_role| {
                             const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
                             try writer.print(
@@ -806,7 +801,7 @@ pub const StatusLayerState = struct {
                     .{ name, c.z, slot.x, slot.y, slot.width, slot.height },
                 );
                 if (caps.has_44600) {
-                    try writer.print(";panel_a=0;backdrop_blur=0;radius=0;pad_x={d};pad_y={d}\x1b\\", .{ c.pad_x, c.pad_y });
+                    try writer.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\");
                     if (uikitRoleForLayer(name)) |ui_role| {
                         const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
                         try writer.print(
@@ -989,7 +984,7 @@ test "StatusLayerState emits differential OSC 44200/44201/44300 and frees cleanl
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44200;alloc;name=hexe.status;z=38;pin=1;quiet=1\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "backdrop_blur=14;radius=10;pad_x=4;pad_y=2") != null);
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44200;alloc;name=hexe.status.left;z=40;pin=1;quiet=1\x1b\\") != null);
-    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "backdrop_blur=0;radius=10;pad_x=6;pad_y=2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, first_bytes, "backdrop_blur=0;radius=10;pad_x=4;pad_y=2") != null);
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44300;rect;id=hexe.status.left_p0;layer=hexe.status.left;z=-1") != null);
     try std.testing.expect(std.mem.indexOf(u8, first_bytes, "\x1b]44201;use;layer=hexe.status.left;own_cursor=1;ba=auto\x1b\\") != null);
 
@@ -1159,7 +1154,8 @@ test "StatusLayerState OSC 44600 maps float card, skips fcells, and tags roles/f
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.status;role=bar;layer=hexe.status;z=38;state=focused") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.status.left;role=bar_island;layer=hexe.status.left;z=40;state=focused") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.float.dddddd;role=float;layer=hexe.float.dddddd;z=25;state=focused") != null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "pad_x=16;pad_y=10") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, ";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "pad_x=16;pad_y=10") == null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.fcells.dddddd") == null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.ftitle.dddddd;role=pill;layer=hexe.ftitle.dddddd;z=24;state=unfocused") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "44600;set;id=hexe.pnotif.dddddd;role=toast;layer=hexe.pnotif.dddddd;z=55;state=focused") != null);

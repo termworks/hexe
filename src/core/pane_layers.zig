@@ -1054,9 +1054,7 @@ pub const PaneLayerProxy = struct {
             if (l.local_coords or l.content_len > 0) try cw.writeAll(";local=1;clip=1");
             try cw.print(";rx={d}c;ry={d}c;rw={d}c;rh={d}c", .{ place.x, place.y, place.w, place.h });
             if (use_uikit) {
-                try cw.writeAll(";panel_a=0;backdrop_blur=0;radius=0");
-                if (place.pad_x) |px| try cw.print(";pad_x={d}", .{px});
-                if (place.pad_y) |py| try cw.print(";pad_y={d}", .{py});
+                try cw.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0");
             } else {
                 if (l.panel_bg.len > 0) try cw.print(";panel_bg={s}", .{l.panel_bg.slice()});
                 if (l.panel_bg2.len > 0) try cw.print(";panel_bg2={s}", .{l.panel_bg2.slice()});
