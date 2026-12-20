@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.11] - 2026-12-20
+
+### <!-- 0 -->⛰️  Features
+
+- Pass through osc 66 sized text spans
+
 ## [0.9.10] - 2026-12-20
 
 ### <!-- 1 -->🐛 Bug Fixes
