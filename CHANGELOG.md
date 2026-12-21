@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.22] - 2026-12-21
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Emit isolate=1 on stack roots
+
 ## [0.9.21] - 2026-12-21
 
 ### <!-- 0 -->⛰️  Features
