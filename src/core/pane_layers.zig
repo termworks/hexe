@@ -3,7 +3,9 @@ const outer_caps_mod = @import("outer_caps.zig");
 
 pub const MAX_PANE_LAYERS: usize = 12;
 pub const MAX_PANE_PILLS: usize = 12;
+pub const MAX_PANE_SLICES: usize = 256;
 pub const MAX_ACTIVE_OUTER: usize = 64;
+pub const MAX_ACTIVE_SLICE_PANES: usize = 32;
 pub const MAX_LAYER_CONTENT_BYTES: usize = 131072;
 
 pub const UNDERLAY_Z_MIN: i16 = -20;
@@ -66,6 +68,7 @@ pub const PaneViewport = struct {
     parent_layer: FixedStr(32) = .{},
     z_underlay_override: ?i16 = null,
     z_overlay_override: ?i16 = null,
+    vt_gen: u64 = 0,
 };
 
 pub const PaneLayer = struct {
@@ -186,16 +189,57 @@ pub const PanePill = struct {
     border_w: u8 = 0,
 };
 
+pub const PaneSlice = struct {
+    active: bool = false,
+    layer: FixedStr(32) = .{},
+    x: u16 = 0,
+    y: u16 = 0,
+    len: u16 = 0,
+    rows: u16 = 1,
+    pos: FixedStr(8) = .{},
+    h_pct: u8 = 50,
+    top_pct: u8 = 35,
+    bot_pct: u8 = 35,
+    bg: FixedStr(20) = .{},
+    top_bg: FixedStr(20) = .{},
+    bot_bg: FixedStr(20) = .{},
+    alpha: u8 = 100,
+};
+
 pub const ScreenTable = struct {
     layers: [MAX_PANE_LAYERS]PaneLayer = @splat(.{}),
     pills: [MAX_PANE_PILLS]PanePill = @splat(.{}),
+    slices: [MAX_PANE_SLICES]PaneSlice = @splat(.{}),
+    slice_count: u16 = 0,
     draw_target: ?usize = null,
 
     pub fn clear(self: *ScreenTable) void {
         for (&self.layers) |*l| l.deinitContent();
         self.layers = @splat(.{});
         self.pills = @splat(.{});
+        self.slices = @splat(.{});
+        self.slice_count = 0;
         self.draw_target = null;
+    }
+
+    pub fn removeSlicesForLayer(self: *ScreenTable, layer_name: []const u8) void {
+        var write_idx: usize = 0;
+        const n: usize = self.slice_count;
+        for (0..n) |i| {
+            const s = self.slices[i];
+            if (!s.active) continue;
+            const is_l0 = s.layer.len == 0 or std.mem.eql(u8, s.layer.slice(), "0");
+            const match = if (layer_name.len == 0 or std.mem.eql(u8, layer_name, "0"))
+                is_l0
+            else
+                std.mem.eql(u8, s.layer.slice(), layer_name);
+            if (!match) {
+                self.slices[write_idx] = s;
+                write_idx += 1;
+            }
+        }
+        for (write_idx..n) |i| self.slices[i] = .{};
+        self.slice_count = @intCast(write_idx);
     }
 
     pub fn findLayerIdx(self: *const ScreenTable, key: []const u8) ?usize {
@@ -218,6 +262,11 @@ pub const ScreenTable = struct {
             }
         }
     }
+};
+
+pub const Osc44104Action = enum {
+    none,
+    ask,
 };
 
 pub const Osc44200Action = union(enum) {
@@ -341,6 +390,7 @@ pub const PaneLayerStore = struct {
         for ([_]*const ScreenTable{ &self.main, &self.alt }) |tbl| {
             for (tbl.layers) |l| if (l.active) return true;
             for (tbl.pills) |p| if (p.active) return true;
+            if (tbl.slice_count > 0) return true;
         }
         return false;
     }
@@ -356,7 +406,7 @@ pub const PaneLayerStore = struct {
     }
 
     const SNAP_MAGIC = "HXPL";
-    const SNAP_VERSION: u8 = 3;
+    const SNAP_VERSION: u8 = 4;
 
     fn writeInt(out: *std.ArrayList(u8), allocator: std.mem.Allocator, comptime T: type, v: T) !void {
         var buf: [@sizeOf(T)]u8 = undefined;
@@ -494,6 +544,23 @@ pub const PaneLayerStore = struct {
             try writeStr(out, allocator, p.fill.slice());
             try writeStr(out, allocator, p.border.slice());
         }
+
+        try writeInt(out, allocator, u16, tbl.slice_count);
+        for (tbl.slices[0..tbl.slice_count]) |s| {
+            try writeInt(out, allocator, u16, s.x);
+            try writeInt(out, allocator, u16, s.y);
+            try writeInt(out, allocator, u16, s.len);
+            try writeInt(out, allocator, u16, s.rows);
+            try out.append(allocator, s.h_pct);
+            try out.append(allocator, s.top_pct);
+            try out.append(allocator, s.bot_pct);
+            try out.append(allocator, s.alpha);
+            try writeStr(out, allocator, s.layer.slice());
+            try writeStr(out, allocator, s.pos.slice());
+            try writeStr(out, allocator, s.bg.slice());
+            try writeStr(out, allocator, s.top_bg.slice());
+            try writeStr(out, allocator, s.bot_bg.slice());
+        }
     }
 
     fn decodeTable(data: []const u8, pos: *usize, tbl: *ScreenTable, ver: u8) !void {
@@ -592,6 +659,29 @@ pub const PaneLayerStore = struct {
             try readFixedStr(16, data, pos, &p.fill);
             try readFixedStr(16, data, pos, &p.border);
             tbl.pills[idx] = p;
+        }
+
+        if (ver >= 4) {
+            const scount = try readInt(data, pos, u16);
+            if (scount > MAX_PANE_SLICES) return error.InvalidSnapshot;
+            tbl.slice_count = scount;
+            for (0..scount) |si| {
+                var s: PaneSlice = .{ .active = true };
+                s.x = try readInt(data, pos, u16);
+                s.y = try readInt(data, pos, u16);
+                s.len = try readInt(data, pos, u16);
+                s.rows = try readInt(data, pos, u16);
+                s.h_pct = try readInt(data, pos, u8);
+                s.top_pct = try readInt(data, pos, u8);
+                s.bot_pct = try readInt(data, pos, u8);
+                s.alpha = try readInt(data, pos, u8);
+                try readFixedStr(32, data, pos, &s.layer);
+                try readFixedStr(8, data, pos, &s.pos);
+                try readFixedStr(20, data, pos, &s.bg);
+                try readFixedStr(20, data, pos, &s.top_bg);
+                try readFixedStr(20, data, pos, &s.bot_bg);
+                tbl.slices[si] = s;
+            }
         }
     }
 
@@ -1019,6 +1109,161 @@ pub const PaneLayerStore = struct {
         }
     }
 
+    pub fn applyOsc44104(
+        self: *PaneLayerStore,
+        params: []const u8,
+        in_alt: bool,
+        cursor_y: u16,
+        pane_w: u16,
+        pane_h: u16,
+    ) Osc44104Action {
+        var it = std.mem.splitScalar(u8, params, ';');
+        const op = std.mem.trim(u8, it.next() orelse return .none, " \t");
+        if (op.len == 0) return .none;
+        if (std.ascii.eqlIgnoreCase(op, "ask") or std.mem.eql(u8, op, "?")) return .ask;
+
+        const tbl = self.table(in_alt);
+        if (std.ascii.eqlIgnoreCase(op, "clear")) {
+            var layer_ref: []const u8 = "";
+            var all_layers = false;
+            while (it.next()) |tok| {
+                const t = std.mem.trim(u8, tok, " \t");
+                if (std.mem.indexOfScalar(u8, t, '=')) |eq| {
+                    const k = std.mem.trim(u8, t[0..eq], " \t");
+                    const v = std.mem.trim(u8, t[eq + 1 ..], " \t");
+                    if (std.ascii.eqlIgnoreCase(k, "layer") or std.ascii.eqlIgnoreCase(k, "l")) {
+                        if (std.mem.eql(u8, v, "*") or std.ascii.eqlIgnoreCase(v, "all")) {
+                            all_layers = true;
+                        } else {
+                            layer_ref = v;
+                        }
+                    }
+                } else if (std.mem.eql(u8, t, "*") or std.ascii.eqlIgnoreCase(t, "all")) {
+                    all_layers = true;
+                } else if (t.len > 0) {
+                    layer_ref = t;
+                }
+            }
+            if (all_layers or layer_ref.len == 0) {
+                tbl.slices = @splat(.{});
+                tbl.slice_count = 0;
+            } else {
+                tbl.removeSlicesForLayer(layer_ref);
+            }
+            self.dirty = true;
+            return .none;
+        }
+
+        if (std.ascii.eqlIgnoreCase(op, "del") or std.ascii.eqlIgnoreCase(op, "erase")) {
+            var layer_ref: []const u8 = "0";
+            var x0: u16 = 0;
+            var y0: u16 = cursor_y;
+            var len: u16 = pane_w;
+            var rows: u16 = 1;
+            while (it.next()) |tok| {
+                const eq = std.mem.indexOfScalar(u8, tok, '=') orelse continue;
+                const k = std.mem.trim(u8, tok[0..eq], " \t");
+                const v = std.mem.trim(u8, tok[eq + 1 ..], " \t");
+                if (std.ascii.eqlIgnoreCase(k, "layer") or std.ascii.eqlIgnoreCase(k, "l")) {
+                    layer_ref = v;
+                } else if (std.ascii.eqlIgnoreCase(k, "x")) {
+                    x0 = std.fmt.parseInt(u16, v, 10) catch x0;
+                } else if (std.ascii.eqlIgnoreCase(k, "y")) {
+                    y0 = std.fmt.parseInt(u16, v, 10) catch y0;
+                } else if (std.ascii.eqlIgnoreCase(k, "len") or std.ascii.eqlIgnoreCase(k, "w")) {
+                    len = std.fmt.parseInt(u16, v, 10) catch len;
+                } else if (std.ascii.eqlIgnoreCase(k, "rows") or std.ascii.eqlIgnoreCase(k, "rh")) {
+                    rows = std.fmt.parseInt(u16, v, 10) catch rows;
+                }
+            }
+            const x1 = x0 +| len;
+            const y1 = y0 +| rows;
+            const want_l0 = layer_ref.len == 0 or std.mem.eql(u8, layer_ref, "0");
+            var write_idx: usize = 0;
+            const n: usize = tbl.slice_count;
+            for (0..n) |i| {
+                const s = tbl.slices[i];
+                if (!s.active) continue;
+                const s_l0 = s.layer.len == 0 or std.mem.eql(u8, s.layer.slice(), "0");
+                const same_l = if (want_l0) s_l0 else std.mem.eql(u8, s.layer.slice(), layer_ref);
+                const overlaps = same_l and s.x < x1 and (s.x +| s.len) > x0 and s.y < y1 and (s.y +| s.rows) > y0;
+                if (!overlaps) {
+                    tbl.slices[write_idx] = s;
+                    write_idx += 1;
+                }
+            }
+            for (write_idx..n) |i| tbl.slices[i] = .{};
+            tbl.slice_count = @intCast(write_idx);
+            self.dirty = true;
+            return .none;
+        }
+
+        if (std.ascii.eqlIgnoreCase(op, "span") or std.ascii.eqlIgnoreCase(op, "row")) {
+            var s = PaneSlice{
+                .active = true,
+                .y = cursor_y,
+                .len = pane_w,
+                .rows = 1,
+                .h_pct = 50,
+                .top_pct = 35,
+                .bot_pct = 35,
+                .alpha = 100,
+            };
+            s.pos.set("bottom");
+            var has_len = false;
+            var has_h = false;
+            while (it.next()) |tok| {
+                const eq = std.mem.indexOfScalar(u8, tok, '=') orelse continue;
+                const k = std.mem.trim(u8, tok[0..eq], " \t");
+                const v = std.mem.trim(u8, tok[eq + 1 ..], " \t");
+                if (std.ascii.eqlIgnoreCase(k, "layer") or std.ascii.eqlIgnoreCase(k, "l")) {
+                    if (!std.mem.eql(u8, v, "0")) s.layer.set(v);
+                } else if (std.ascii.eqlIgnoreCase(k, "x")) {
+                    s.x = std.fmt.parseInt(u16, v, 10) catch continue;
+                } else if (std.ascii.eqlIgnoreCase(k, "y")) {
+                    s.y = std.fmt.parseInt(u16, v, 10) catch continue;
+                } else if (std.ascii.eqlIgnoreCase(k, "len") or std.ascii.eqlIgnoreCase(k, "w")) {
+                    s.len = std.fmt.parseInt(u16, v, 10) catch continue;
+                    has_len = true;
+                } else if (std.ascii.eqlIgnoreCase(k, "rows") or std.ascii.eqlIgnoreCase(k, "rh")) {
+                    s.rows = @max(@as(u16, 1), std.fmt.parseInt(u16, v, 10) catch 1);
+                } else if (std.ascii.eqlIgnoreCase(k, "pos") or std.ascii.eqlIgnoreCase(k, "p")) {
+                    s.pos.set(v);
+                } else if (std.ascii.eqlIgnoreCase(k, "h") or std.ascii.eqlIgnoreCase(k, "height")) {
+                    s.h_pct = std.math.clamp(std.fmt.parseInt(u8, v, 10) catch 50, 1, 100);
+                    has_h = true;
+                } else if (std.ascii.eqlIgnoreCase(k, "top") or std.ascii.eqlIgnoreCase(k, "t")) {
+                    s.top_pct = std.math.clamp(std.fmt.parseInt(u8, v, 10) catch 35, 1, 50);
+                } else if (std.ascii.eqlIgnoreCase(k, "bot") or std.ascii.eqlIgnoreCase(k, "bottom") or std.ascii.eqlIgnoreCase(k, "b")) {
+                    s.bot_pct = std.math.clamp(std.fmt.parseInt(u8, v, 10) catch 35, 1, 50);
+                } else if (std.ascii.eqlIgnoreCase(k, "bg") or std.ascii.eqlIgnoreCase(k, "color") or std.ascii.eqlIgnoreCase(k, "c")) {
+                    s.bg.set(v);
+                } else if (std.ascii.eqlIgnoreCase(k, "top_bg") or std.ascii.eqlIgnoreCase(k, "tbg")) {
+                    s.top_bg.set(v);
+                } else if (std.ascii.eqlIgnoreCase(k, "bot_bg") or std.ascii.eqlIgnoreCase(k, "bbg")) {
+                    s.bot_bg.set(v);
+                } else if (std.ascii.eqlIgnoreCase(k, "a") or std.ascii.eqlIgnoreCase(k, "alpha")) {
+                    s.alpha = std.math.clamp(std.fmt.parseInt(u8, v, 10) catch 100, 0, 100);
+                }
+            }
+            if (!has_h and std.ascii.eqlIgnoreCase(s.pos.slice(), "mid")) {
+                s.h_pct = 15;
+            }
+            if (!has_len) {
+                s.len = if (pane_w > s.x) pane_w - s.x else 0;
+            }
+            if (s.len == 0 or s.rows == 0 or (pane_h > 0 and s.y >= pane_h)) return .none;
+            if (tbl.slice_count >= MAX_PANE_SLICES) {
+                std.mem.copyForwards(PaneSlice, tbl.slices[0 .. MAX_PANE_SLICES - 1], tbl.slices[1..MAX_PANE_SLICES]);
+                tbl.slice_count = MAX_PANE_SLICES - 1;
+            }
+            tbl.slices[tbl.slice_count] = s;
+            tbl.slice_count += 1;
+            self.dirty = true;
+        }
+        return .none;
+    }
+
     pub fn applyOsc44300(self: *PaneLayerStore, params: []const u8, in_alt: bool) void {
         var it = std.mem.splitScalar(u8, params, ';');
         const op = std.mem.trim(u8, it.next() orelse return, " \t");
@@ -1235,8 +1480,21 @@ fn overlayRank(tbl: *const ScreenTable, target_z: i16) i16 {
     return rank;
 }
 
+const ActivePaneSliceSlot = struct {
+    active: bool = false,
+    seen: bool = false,
+    uuid: [32]u8 = @splat(0),
+    target_layer: FixedStr(32) = .{},
+    x: u16 = 0,
+    y: u16 = 0,
+    w: u16 = 0,
+    h: u16 = 0,
+    hash: u64 = 0,
+};
+
 pub const PaneLayerProxy = struct {
     slots: [MAX_ACTIVE_OUTER]ActiveOuterSlot = @splat(.{}),
+    slice_slots: [MAX_ACTIVE_SLICE_PANES]ActivePaneSliceSlot = @splat(.{}),
     pending: std.ArrayList(u8) = .empty,
 
     pub fn deinit(self: *PaneLayerProxy, allocator: std.mem.Allocator) void {
@@ -1248,6 +1506,171 @@ pub const PaneLayerProxy = struct {
         for (&self.slots) |*s| {
             s.seen = false;
         }
+        for (&self.slice_slots) |*ss| {
+            ss.seen = false;
+        }
+    }
+
+    fn findOrAllocSliceSlot(self: *PaneLayerProxy, uuid: [32]u8) ?*ActivePaneSliceSlot {
+        for (&self.slice_slots) |*ss| {
+            if (ss.active and std.mem.eql(u8, &ss.uuid, &uuid)) return ss;
+        }
+        for (&self.slice_slots) |*ss| {
+            if (!ss.active) {
+                ss.* = .{ .active = true, .seen = true, .uuid = uuid };
+                return ss;
+            }
+        }
+        return null;
+    }
+
+    fn appendSliceClear(out: *std.ArrayList(u8), allocator: std.mem.Allocator, ss: *const ActivePaneSliceSlot) !void {
+        if (ss.target_layer.len > 0) {
+            try appendFmt(out, allocator, "\x1b]44104;clear;layer={s}\x1b\\", .{ss.target_layer.slice()});
+        } else if (ss.w > 0 and ss.h > 0) {
+            try appendFmt(out, allocator, "\x1b]44104;del;layer=0;x={d};y={d};len={d};rows={d}\x1b\\", .{ ss.x, ss.y, ss.w, ss.h });
+        }
+    }
+
+    fn writeSliceClear(writer: anytype, ss: *const ActivePaneSliceSlot) !void {
+        if (ss.target_layer.len > 0) {
+            try writer.print("\x1b]44104;clear;layer={s}\x1b\\", .{ss.target_layer.slice()});
+        } else if (ss.w > 0 and ss.h > 0) {
+            try writer.print("\x1b]44104;del;layer=0;x={d};y={d};len={d};rows={d}\x1b\\", .{ ss.x, ss.y, ss.w, ss.h });
+        }
+    }
+
+    fn appendOneSliceSpan(
+        out: *std.ArrayList(u8),
+        allocator: std.mem.Allocator,
+        target_layer: []const u8,
+        x: u16,
+        y: u16,
+        len: u16,
+        rows: u16,
+        s: *const PaneSlice,
+    ) !void {
+        var buf: [256]u8 = undefined;
+        var w = std.Io.Writer.fixed(&buf);
+        if (target_layer.len > 0) {
+            try w.print("\x1b]44104;span;layer={s};x={d};y={d};len={d}", .{ target_layer, x, y, len });
+        } else {
+            try w.print("\x1b]44104;span;layer=0;x={d};y={d};len={d}", .{ x, y, len });
+        }
+        if (rows > 1) try w.print(";rows={d}", .{rows});
+        const pos = if (s.pos.len > 0) s.pos.slice() else "bottom";
+        try w.print(";pos={s}", .{pos});
+        if (std.ascii.eqlIgnoreCase(pos, "split")) {
+            try w.print(";top={d};bot={d}", .{ s.top_pct, s.bot_pct });
+            if (s.top_bg.len > 0) try w.print(";top_bg={s}", .{s.top_bg.slice()});
+            if (s.bot_bg.len > 0) try w.print(";bot_bg={s}", .{s.bot_bg.slice()});
+        } else {
+            try w.print(";h={d}", .{s.h_pct});
+            if (s.bg.len > 0) try w.print(";bg={s}", .{s.bg.slice()});
+        }
+        if (s.alpha != 100) try w.print(";a={d}", .{s.alpha});
+        try w.writeAll("\x1b\\");
+        try out.appendSlice(allocator, w.buffered());
+    }
+
+    fn syncPaneSlices(
+        self: *PaneLayerProxy,
+        allocator: std.mem.Allocator,
+        tbl: *const ScreenTable,
+        vp: PaneViewport,
+        occluders: []const Rect,
+    ) !void {
+        if (vp.w == 0 or vp.h == 0 or tbl.slice_count == 0) return;
+
+        var emitted: std.ArrayList(u8) = .empty;
+        defer emitted.deinit(allocator);
+        const target = vp.parent_layer.slice();
+
+        for (tbl.slices[0..tbl.slice_count]) |*s| {
+            if (!s.active or s.len == 0 or s.rows == 0) continue;
+            if (s.layer.len > 0 and !std.mem.eql(u8, s.layer.slice(), "0")) continue;
+            if (s.x >= vp.w or s.y >= vp.h) continue;
+            const clipped_len = @min(s.len, vp.w - s.x);
+            const clipped_rows = @min(s.rows, vp.h - s.y);
+            if (clipped_len == 0 or clipped_rows == 0) continue;
+
+            if (target.len > 0) {
+                try appendOneSliceSpan(&emitted, allocator, target, s.x, s.y, clipped_len, clipped_rows, s);
+            } else if (occluders.len == 0) {
+                try appendOneSliceSpan(&emitted, allocator, "", vp.x +| s.x, vp.y +| s.y, clipped_len, clipped_rows, s);
+            } else {
+                var ry: u16 = 0;
+                while (ry < clipped_rows) : (ry += 1) {
+                    const abs_y = vp.y +| s.y +| ry;
+                    var segs: [16][2]u16 = undefined;
+                    segs[0] = .{ vp.x +| s.x, vp.x +| s.x +| clipped_len };
+                    var seg_n: usize = 1;
+                    for (occluders) |occ| {
+                        if (occ.w == 0 or occ.h == 0) continue;
+                        if (abs_y < occ.y or abs_y >= occ.y +| occ.h) continue;
+                        const ox0 = occ.x;
+                        const ox1 = occ.x +| occ.w;
+                        var next_segs: [16][2]u16 = undefined;
+                        var next_n: usize = 0;
+                        for (segs[0..seg_n]) |seg| {
+                            if (ox1 <= seg[0] or ox0 >= seg[1]) {
+                                if (next_n < next_segs.len) {
+                                    next_segs[next_n] = seg;
+                                    next_n += 1;
+                                }
+                            } else {
+                                if (ox0 > seg[0] and next_n < next_segs.len) {
+                                    next_segs[next_n] = .{ seg[0], ox0 };
+                                    next_n += 1;
+                                }
+                                if (ox1 < seg[1] and next_n < next_segs.len) {
+                                    next_segs[next_n] = .{ ox1, seg[1] };
+                                    next_n += 1;
+                                }
+                            }
+                        }
+                        segs = next_segs;
+                        seg_n = next_n;
+                        if (seg_n == 0) break;
+                    }
+                    for (segs[0..seg_n]) |seg| {
+                        if (seg[1] > seg[0]) {
+                            try appendOneSliceSpan(&emitted, allocator, "", seg[0], abs_y, seg[1] - seg[0], 1, s);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (emitted.items.len == 0) return;
+        const ss = self.findOrAllocSliceSlot(vp.uuid) orelse return;
+        ss.seen = true;
+
+        var h = std.hash.Wyhash.init(0x44104);
+        h.update(target);
+        h.update(std.mem.asBytes(&vp.x));
+        h.update(std.mem.asBytes(&vp.y));
+        h.update(std.mem.asBytes(&vp.w));
+        h.update(std.mem.asBytes(&vp.h));
+        h.update(std.mem.asBytes(&vp.vt_gen));
+        h.update(emitted.items);
+        const digest = h.final();
+
+        if (ss.hash == digest and std.mem.eql(u8, ss.target_layer.slice(), target) and
+            ss.x == vp.x and ss.y == vp.y and ss.w == vp.w and ss.h == vp.h)
+        {
+            return;
+        }
+        if (ss.hash != 0) {
+            try appendSliceClear(&self.pending, allocator, ss);
+        }
+        try self.pending.appendSlice(allocator, emitted.items);
+        ss.target_layer.set(target);
+        ss.x = vp.x;
+        ss.y = vp.y;
+        ss.w = vp.w;
+        ss.h = vp.h;
+        ss.hash = digest;
     }
 
     fn findOrAllocSlot(self: *PaneLayerProxy, outer_name: []const u8) ?struct { idx: usize, created: bool } {
@@ -1317,8 +1740,11 @@ pub const PaneLayerProxy = struct {
         occluders: []const Rect,
         caps: outer_caps_mod.OuterExtOscCaps,
     ) !void {
-        if (!caps.has_44200) return;
         const tbl = store.tableConst(vp.in_alt);
+        if (caps.has_44104) {
+            try self.syncPaneSlices(allocator, tbl, vp, occluders);
+        }
+        if (!caps.has_44200) return;
 
         var split_ctr_buf: [32]u8 = undefined;
         var split_ctr_name: []const u8 = "";
@@ -1560,6 +1986,12 @@ pub const PaneLayerProxy = struct {
     }
 
     pub fn endFrameAndFlush(self: *PaneLayerProxy, writer: anytype) !void {
+        for (&self.slice_slots) |*ss| {
+            if (ss.active and !ss.seen) {
+                try writeSliceClear(writer, ss);
+                ss.* = .{};
+            }
+        }
         for (&self.slots) |*s| {
             if (s.active and !s.seen) {
                 var i: u8 = 0;
@@ -1580,6 +2012,11 @@ pub const PaneLayerProxy = struct {
     }
 
     pub fn freeAll(self: *PaneLayerProxy, writer: anytype) void {
+        for (&self.slice_slots) |*ss| {
+            if (!ss.active) continue;
+            writeSliceClear(writer, ss) catch {};
+            ss.* = .{};
+        }
         for (&self.slots) |*s| {
             if (!s.active) continue;
             var i: u8 = 0;
@@ -1803,4 +2240,65 @@ test "PaneLayerStore captures large overlay cell payloads beyond 2 KiB without t
     var roundtrip = try PaneLayerStore.decodeSnapshot(snap);
     defer roundtrip.deinit();
     try std.testing.expectEqual(@as(usize, 8192), roundtrip.alt.layers[0].contentSlice().len);
+}
+
+test "PaneLayerProxy proxies OSC 44104 slices for split panes with occlusion and float fcells" {
+    const allocator = std.testing.allocator;
+    var store = PaneLayerStore{};
+    defer store.deinit();
+
+    try std.testing.expectEqual(Osc44104Action.ask, store.applyOsc44104("ask", true, 0, 60, 20));
+    try std.testing.expectEqual(
+        Osc44104Action.none,
+        store.applyOsc44104("span;layer=0;x=2;y=1;len=40;pos=bottom;h=50;bg=idx:237", true, 0, 60, 20),
+    );
+    try std.testing.expectEqual(
+        Osc44104Action.none,
+        store.applyOsc44104("span;layer=0;x=2;y=3;len=40;pos=mid;h=12;bg=bg", true, 0, 60, 20),
+    );
+
+    const snap = try store.encodeSnapshot(allocator);
+    defer allocator.free(snap);
+    var decoded = try PaneLayerStore.decodeSnapshot(snap);
+    defer decoded.deinit();
+    try std.testing.expectEqual(@as(u16, 2), decoded.alt.slice_count);
+
+    var proxy = PaneLayerProxy{};
+    defer proxy.deinit(allocator);
+    const caps = outer_caps_mod.OuterExtOscCaps{ .has_44104 = true, .has_44200 = true };
+    const uuid = "11223301234567891122330123456789".*;
+    const vp = PaneViewport{ .uuid = uuid, .x = 10, .y = 5, .w = 60, .h = 20, .in_alt = true, .vt_gen = 1 };
+    const occ = [_]Rect{.{ .x = 20, .y = 6, .w = 10, .h = 2 }};
+
+    proxy.beginFrame();
+    try proxy.syncPane(allocator, &decoded, vp, &occ, caps);
+    var b1: [2048]u8 = undefined;
+    var w1 = std.Io.Writer.fixed(&b1);
+    try proxy.endFrameAndFlush(&w1);
+    const s1 = w1.buffered();
+    // Row y=1 -> abs y=6 split around occ [20..30): [12..20) len=8 and [30..52) len=22.
+    try std.testing.expect(std.mem.indexOf(u8, s1, "44104;span;layer=0;x=12;y=6;len=8;pos=bottom;h=50;bg=idx:237") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s1, "44104;span;layer=0;x=30;y=6;len=22;pos=bottom;h=50;bg=idx:237") != null);
+    // Row y=3 -> abs y=8 unoccluded: [12..52) len=40.
+    try std.testing.expect(std.mem.indexOf(u8, s1, "44104;span;layer=0;x=12;y=8;len=40;pos=mid;h=12;bg=bg") != null);
+
+    // Idle frame emits nothing.
+    proxy.beginFrame();
+    try proxy.syncPane(allocator, &decoded, vp, &occ, caps);
+    var b2: [256]u8 = undefined;
+    var w2 = std.Io.Writer.fixed(&b2);
+    try proxy.endFrameAndFlush(&w2);
+    try std.testing.expectEqual(@as(usize, 0), w2.buffered().len);
+
+    // Float pane targets its `hexe.fcells` layer in pane-local coordinates and clears previous split rect.
+    var fvp = vp;
+    fvp.parent_layer.set("hexe.fcells.112233");
+    proxy.beginFrame();
+    try proxy.syncPane(allocator, &decoded, fvp, &.{}, caps);
+    var b3: [2048]u8 = undefined;
+    var w3 = std.Io.Writer.fixed(&b3);
+    try proxy.endFrameAndFlush(&w3);
+    const s3 = w3.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, s3, "44104;del;layer=0;x=10;y=5;len=60;rows=20") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s3, "44104;span;layer=hexe.fcells.112233;x=2;y=1;len=40;pos=bottom;h=50;bg=idx:237") != null);
 }

@@ -1370,7 +1370,7 @@ fn syncPaneLayers(
     z_underlay_override: ?i16,
     z_overlay_override: ?i16,
 ) void {
-    if (!state.outer_ext_caps.has_44200) return;
+    if (!state.outer_ext_caps.has_44200 and !state.outer_ext_caps.has_44104) return;
     const screen = pane.vt.terminal.screens.active;
     const total: i64 = @intCast(screen.pages.total_rows);
     const active: i64 = @intCast(screen.pages.rows);
@@ -1395,6 +1395,7 @@ fn syncPaneLayers(
         .has_bottom_split = multi_split and (pane.y + pane.height) < (state.layout_y + state.layout_height),
         .z_underlay_override = z_underlay_override,
         .z_overlay_override = z_overlay_override,
+        .vt_gen = pane.vt_gen,
     };
     vp.parent_layer.set(parent_layer);
     var occ_buf: [MAX_TRACKED_FLOATS]core.pane_layers.Rect = undefined;

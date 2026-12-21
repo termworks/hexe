@@ -340,6 +340,10 @@ fn finishOsc(self: *Pane) void {
         _ = self.pane_layers.captureOverlayBytes(self.osc_buf.items, self.vt.inAltScreen());
         return;
     }
+    if (code == 44104) {
+        consumeSliceOsc(self, self.osc_buf.items);
+        return;
+    }
     if (code == 44300) {
         consumeCanvasOsc(self, self.osc_buf.items);
         return;
@@ -415,9 +419,9 @@ fn consumeCapsOsc(self: *Pane, seq: []const u8) void {
     const trimmed = std.mem.trim(u8, params, " \t");
     if (trimmed.len == 0 or std.ascii.eqlIgnoreCase(trimmed, "ask") or std.ascii.eqlIgnoreCase(trimmed, "have") or std.mem.eql(u8, trimmed, "?")) {
         const use_bel = seq.len > 0 and seq[seq.len - 1] == 0x07;
-        var spec_buf: [160]u8 = undefined;
+        var spec_buf: [256]u8 = undefined;
         const spec = shared_outer_ext_caps.childExtOscSpec(&spec_buf);
-        var reply_buf: [200]u8 = undefined;
+        var reply_buf: [288]u8 = undefined;
         const term = if (use_bel) "\x07" else "\x1b\\";
         const reply = std.fmt.bufPrint(&reply_buf, "\x1b]44000;have;{s}{s}", .{ spec, term }) catch return;
         writeResponse(self, reply, "OSC 44000 capability response write failed");
@@ -468,6 +472,24 @@ fn consumeLayerOsc(self: *Pane, code: u32, seq: []const u8) void {
         self.pane_layers.applyOsc44201(params, in_alt);
     } else if (code == 44205) {
         self.pane_layers.applyOsc44205(params, in_alt);
+    }
+}
+
+fn consumeSliceOsc(self: *Pane, seq: []const u8) void {
+    const params = oscParams(seq) orelse return;
+    const cur = self.vt.getCursor();
+    switch (self.pane_layers.applyOsc44104(params, self.vt.inAltScreen(), cur.y, self.width, self.height)) {
+        .none => {},
+        .ask => {
+            if (shared_outer_ext_caps.has_44104) {
+                const use_bel = seq.len > 0 and seq[seq.len - 1] == 0x07;
+                const reply = if (use_bel)
+                    "\x1b]44104;have;1;top,bottom,mid,split,h,bg,a,layer\x07"
+                else
+                    "\x1b]44104;have;1;top,bottom,mid,split,h,bg,a,layer\x1b\\";
+                writeResponse(self, reply, "OSC 44104 capability response write failed");
+            }
+        },
     }
 }
 
@@ -792,8 +814,12 @@ fn isPassthroughOscCode(code: u32) bool {
     // 50/51, and reset forms such as 104/105/110-119 for color/font feedback.
     if (code == 4 or code == 5 or code == 104 or code == 105) return true;
     if (code >= 10 and code <= 19) return true;
+    if (code == 21 or code == 22 or code == 72) return true;
     if (code >= 50 and code <= 59) return true;
     if (code >= 110 and code <= 119) return true;
+    if (code == 5113 or code == 5522 or code == 30001 or code == 30101) return true;
+    if (code >= 44500 and code <= 44503) return true;
+    if (code >= 44900 and code <= 44999) return true;
     return false;
 }
 
@@ -804,8 +830,11 @@ fn isConsumedOscCode(code: u32) bool {
 fn isQueryReplyOscCode(code: u32) bool {
     if (code == 4 or code == 5 or code == 104 or code == 105) return true;
     if (code >= 10 and code <= 19) return true;
+    if (code == 21 or code == 22 or code == 72) return true;
     if (code >= 50 and code <= 59) return true;
     if (code >= 110 and code <= 119) return true;
+    if (code == 5113 or code == 5522) return true;
+    if (code >= 44500 and code <= 44503) return true;
     return false;
 }
 
