@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.23] - 2026-12-21
+
+### <!-- 0 -->⛰️  Features
+
+- Support 128k overlay cell buffers
+
 ## [0.9.22] - 2026-12-21
 
 ### <!-- 1 -->🐛 Bug Fixes
