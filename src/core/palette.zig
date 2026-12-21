@@ -490,7 +490,7 @@ pub fn isReservedOsc(code: u32) bool {
         10...19, 50...59, 110...119 => true, // dynamic colour and font families
         133 => true, // semantic prompt marks, which the zones are read from
         44000, 44001 => true, // capability discovery and cell query
-        44101...44103 => true, // opacity, stretch lines, pixel borders
+        44101...44104 => true, // opacity, stretch lines, pixel borders, cell slices
         44200...44205 => true, // multi-layer compositing and layer shaders
         44300 => true, // vector canvas
         44400...44402 => true, // lifecycle status, semantic events, transcript frames

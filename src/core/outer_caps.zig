@@ -3,6 +3,7 @@ const std = @import("std");
 /// Extended OSC capabilities discovered from the outer host terminal (`term`).
 pub const OuterExtOscCaps = struct {
     has_44103: bool = false,
+    has_44104: bool = false,
     has_44200: bool = false,
     has_44205: bool = false,
     has_44300: bool = false,
@@ -36,6 +37,8 @@ pub const OuterExtOscCaps = struct {
             if (ver.len == 0) continue;
             if (std.mem.eql(u8, code, "44103")) {
                 caps.has_44103 = true;
+            } else if (std.mem.eql(u8, code, "44104")) {
+                caps.has_44104 = true;
             } else if (std.mem.eql(u8, code, "44200")) {
                 caps.has_44200 = true;
             } else if (std.mem.eql(u8, code, "44205")) {
@@ -57,6 +60,7 @@ pub const OuterExtOscCaps = struct {
         if (std.mem.startsWith(u8, body, "44000;have;")) {
             const parsed = parseTermExtOsc(body["44000;have;".len..]);
             self.has_44103 = self.has_44103 or parsed.has_44103;
+            self.has_44104 = self.has_44104 or parsed.has_44104;
             self.has_44200 = self.has_44200 or parsed.has_44200;
             self.has_44205 = self.has_44205 or parsed.has_44205;
             self.has_44300 = self.has_44300 or parsed.has_44300;
@@ -129,7 +133,8 @@ fn parseUikitPad(rest: []const u8) ?u8 {
 }
 
 test "OuterExtOscCaps parses TERM_EXT_OSC and OSC replies" {
-    var caps = OuterExtOscCaps.parseTermExtOsc("44000:1,44102:1,44200:1,44300:1");
+    var caps = OuterExtOscCaps.parseTermExtOsc("44000:1,44102:1,44104:1,44200:1,44300:1");
+    try std.testing.expect(caps.has_44104);
     try std.testing.expect(caps.has_44200);
     try std.testing.expect(caps.has_44300);
     try std.testing.expect(!caps.has_44205);
