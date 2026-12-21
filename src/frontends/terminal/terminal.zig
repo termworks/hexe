@@ -107,7 +107,7 @@ pub fn probeOuterExtOscIfNeeded() void {
     if (!parseOuterExtOscProbeReplies(&caps, buf[0..len])) return;
     if (!caps.has_44200) return;
 
-    var spec_buf: [160]u8 = undefined;
+    var spec_buf: [256]u8 = undefined;
     const spec = caps.childExtOscSpec(&spec_buf);
     core.compat.setEnvVar("TERM_EXT_OSC", spec);
 }

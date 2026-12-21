@@ -569,7 +569,7 @@ const Pod = struct {
             break :blk std.fmt.bufPrint(&api_buf, "{s}/pane@{s}.sock", .{ dir, uuid_str }) catch "";
         };
 
-        var ext_osc_buf: [160]u8 = undefined;
+        var ext_osc_buf: [256]u8 = undefined;
         const ext_osc_spec = core.outer_caps.OuterExtOscCaps.fromEnv().childExtOscSpec(&ext_osc_buf);
         const extra_env = [_][2][]const u8{
             .{ "HEXE_PANE_UUID", uuid_str },
@@ -2006,6 +2006,11 @@ const Pod = struct {
         }
         if (self.pane_layers.isCapturingOverlay(self.vt.inAltScreen())) {
             return false;
+        }
+        if (code == 44104) {
+            const cur = self.vt.getCursor();
+            _ = self.pane_layers.applyOsc44104(params, self.vt.inAltScreen(), cur.y, self.vt.width, self.vt.height);
+            return true;
         }
         if (code == 44300) {
             self.pane_layers.applyOsc44300(params, self.vt.inAltScreen());

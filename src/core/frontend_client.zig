@@ -171,9 +171,11 @@ fn defaultCapabilityFlags(frontend_kind: wire.FrontendKind, transport_kind: wire
                 wire.FrontendCapabilityFlag.clipboard |
                 wire.FrontendCapabilityFlag.desktop_notify;
             const caps = outer_caps.OuterExtOscCaps.fromEnv();
+            if (caps.has_44104) flags |= wire.FrontendCapabilityFlag.ext_osc_44104;
             if (caps.has_44200) flags |= wire.FrontendCapabilityFlag.ext_osc_44200;
             if (caps.has_44205) flags |= wire.FrontendCapabilityFlag.ext_osc_44205;
             if (caps.has_44300) flags |= wire.FrontendCapabilityFlag.ext_osc_44300;
+            if (caps.has_44500) flags |= wire.FrontendCapabilityFlag.ext_osc_44500;
             if (caps.has_44600) flags |= wire.FrontendCapabilityFlag.ext_osc_44600;
         },
         // No pixel renderer exists yet, so `pixel_render` is intentionally not

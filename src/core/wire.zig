@@ -375,6 +375,8 @@ pub const FrontendCapabilityFlag = struct {
     pub const ext_osc_44205: u32 = 1 << 9;
     pub const ext_osc_44300: u32 = 1 << 10;
     pub const ext_osc_44600: u32 = 1 << 11;
+    pub const ext_osc_44104: u32 = 1 << 12;
+    pub const ext_osc_44500: u32 = 1 << 13;
 };
 
 /// Register: session_id[32] + keepalive(u8) + frontend_kind(u8) +

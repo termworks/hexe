@@ -180,12 +180,14 @@ pub fn handleBinaryRegister(self: *Server, fd: posix.fd_t, payload_len: u32, buf
 fn appendCapabilityExtOscEnv(allocator: std.mem.Allocator, raw_blob: []u8, cap_flags: u32) []u8 {
     const has_44200 = (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44200) != 0;
     const caps: core.outer_caps.OuterExtOscCaps = .{
+        .has_44104 = (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44104) != 0,
         .has_44200 = has_44200,
         .has_44205 = has_44200 and (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44205) != 0,
         .has_44300 = has_44200 and (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44300) != 0,
+        .has_44500 = (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44500) != 0,
         .has_44600 = has_44200 and (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44600) != 0,
     };
-    var spec_buf: [160]u8 = undefined;
+    var spec_buf: [256]u8 = undefined;
     const spec = caps.childExtOscSpec(&spec_buf);
     const prefix = "TERM_EXT_OSC=";
     const need_sep = raw_blob.len > 0 and raw_blob[raw_blob.len - 1] != 0;

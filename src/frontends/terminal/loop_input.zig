@@ -1870,8 +1870,8 @@ fn consumeOuterExtOscReplies(state: *State, raw_inp: []const u8) OscConsumeResul
                         }
                         if (changed) {
                             @import("pane_output.zig").setOuterExtCaps(state.outer_ext_caps);
-                            if (state.outer_ext_caps.has_44200) {
-                                var spec_buf: [160]u8 = undefined;
+                            if (state.outer_ext_caps.has_44200 or state.outer_ext_caps.has_44104 or state.outer_ext_caps.has_44500) {
+                                var spec_buf: [256]u8 = undefined;
                                 core.compat.setEnvVar("TERM_EXT_OSC", state.outer_ext_caps.childExtOscSpec(&spec_buf));
                             }
                             state.last_z0_valid = false;
