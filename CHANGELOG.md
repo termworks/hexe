@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.19] - 2026-12-21
+
+### <!-- 0 -->⛰️  Features
+
+- Padded cards, dividers, hover icons
+
 ## [0.9.18] - 2026-12-21
 
 ### <!-- 0 -->⛰️  Features
