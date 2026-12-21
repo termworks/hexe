@@ -10,6 +10,7 @@ pub const OuterExtOscCaps = struct {
     has_44700: bool = false,
     has_cur_anchor: bool = false,
     has_panel_grad: bool = false,
+    has_stack_ctx: bool = false,
     window_pad: u8 = 0,
     uikit_have_buf: [96]u8 = undefined,
     uikit_have_len: u8 = 0,
@@ -91,6 +92,7 @@ pub const OuterExtOscCaps = struct {
                 while (it.next()) |feat| {
                     if (std.mem.eql(u8, feat, "cur")) self.has_cur_anchor = true;
                     if (std.mem.eql(u8, feat, "panel-grad")) self.has_panel_grad = true;
+                    if (std.mem.eql(u8, feat, "stack-ctx")) self.has_stack_ctx = true;
                 }
             }
             return true;

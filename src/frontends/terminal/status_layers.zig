@@ -134,6 +134,7 @@ pub const StatusLayerState = struct {
     last_tab: ?usize = null,
     suppress_anim: bool = false,
     float_pad_px: u8 = 0,
+    stack_ctx: bool = false,
 
     pub const MAX_SLOTS: usize = 64;
     pub const MAX_DIFF_ROWS: usize = 256;
@@ -161,6 +162,8 @@ pub const StatusLayerState = struct {
         name: regions.FixedStr = .{},
         parent_name: regions.FixedStr = .{},
         parent_44200: bool = false,
+        parent_local_x: u16 = 0,
+        parent_local_y: u16 = 0,
         x: u16 = 0,
         y: u16 = 0,
         y_px_off: i16 = 0,
@@ -246,6 +249,10 @@ pub const StatusLayerState = struct {
         for (&self.slots) |*slot| {
             if (!slot.active and !slot.pending) {
                 slot.name = regions.FixedStr.fromSlice(name);
+                slot.parent_name = .{};
+                slot.parent_44200 = false;
+                slot.parent_local_x = 0;
+                slot.parent_local_y = 0;
                 slot.y_px_off = 0;
                 slot.h_px_off = 0;
                 slot.ty_pct = 0;
@@ -406,6 +413,20 @@ pub const StatusLayerState = struct {
         focused: bool,
         chrome_opt: ?regions.LayerChrome,
     ) void {
+        self.stageFloatCardWithZ(uuid, x, y, width, height, focused, null, chrome_opt);
+    }
+
+    pub fn stageFloatCardWithZ(
+        self: *StatusLayerState,
+        uuid: [32]u8,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        focused: bool,
+        z_override: ?i32,
+        chrome_opt: ?regions.LayerChrome,
+    ) void {
         if (width == 0 or height == 0) return;
 
         var name_buf: [32]u8 = undefined;
@@ -417,7 +438,7 @@ pub const StatusLayerState = struct {
         const pad_y_def: u8 = if (self.float_pad_px > 0) self.float_pad_px else 10;
         const fb = regions.LayerChrome{
             .name = name,
-            .z = if (focused) 28 else 20,
+            .z = z_override orelse if (focused) @as(i32, 28) else @as(i32, 20),
             .pin = true,
             .panel_bg = regions.FixedStr.fromSlice("bg"),
             .panel_bg2 = regions.FixedStr.fromSlice("bg"),
@@ -435,7 +456,8 @@ pub const StatusLayerState = struct {
             .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
             .shadow_a = if (focused) 52 else 34,
         };
-        const chrome = if (chrome_opt) |co| mergeFallbackChrome(co, fb) else fb;
+        var chrome = if (chrome_opt) |co| mergeFallbackChrome(co, fb) else fb;
+        if (z_override) |zo| chrome.z = zo;
         var uikit_chrome = chrome_opt orelse regions.LayerChrome{};
         if (self.float_pad_px > 0) {
             if (uikit_chrome.uikit.pad_x == null) uikit_chrome.uikit.pad_x = self.float_pad_px;
@@ -445,6 +467,8 @@ pub const StatusLayerState = struct {
         slot.name = name;
         slot.parent_name = .{};
         slot.parent_44200 = false;
+        slot.parent_local_x = 0;
+        slot.parent_local_y = 0;
         slot.x = x;
         slot.y = y;
         slot.width = width;
@@ -496,6 +520,8 @@ pub const StatusLayerState = struct {
         const pname = std.fmt.bufPrint(&pbuf, "hexe.float.{s}", .{uuid[0..6]}) catch "hexe.float";
         slot.parent_name = regions.FixedStr.fromSlice(pname);
         slot.parent_44200 = true;
+        slot.parent_local_x = 0;
+        slot.parent_local_y = 0;
         const geom_changed = !slot.active or slot.x != x or slot.y != y or slot.width != width or slot.height != height;
         const full_repaint = geom_changed or height > MAX_DIFF_ROWS;
         return .{ .slot = slot, .full_repaint = full_repaint };
@@ -554,7 +580,7 @@ pub const StatusLayerState = struct {
         cursor_shape: u8,
     ) void {
         const slot = prep.slot;
-        const want_z: i32 = if (focused) 30 else 22;
+        const want_z: i32 = if (self.stack_ctx) 2 else if (focused) 30 else 22;
         const cfg_changed = !slot.active or prep.full_repaint or
             slot.chrome.z != want_z or
             slot.cursor_vis != cursor_vis or
@@ -628,7 +654,7 @@ pub const StatusLayerState = struct {
 
         const chrome = regions.LayerChrome{
             .name = name,
-            .z = if (focused) 30 else 22,
+            .z = if (self.stack_ctx) 2 else if (focused) 30 else 22,
             .pin = true,
             .panel_a = 0,
             .backdrop_blur = 0,
@@ -646,6 +672,8 @@ pub const StatusLayerState = struct {
         slot.name = name;
         slot.parent_name = regions.FixedStr.fromSlice(pname);
         slot.parent_44200 = true;
+        slot.parent_local_x = 0;
+        slot.parent_local_y = 0;
         slot.x = x;
         slot.y = y;
         slot.width = width;
@@ -736,13 +764,16 @@ pub const StatusLayerState = struct {
         pills: []const regions.PillChrome,
         chrome_opt: ?regions.LayerChrome,
     ) void {
-        self.stageOverlayCardAligned(name_slice, parent_slice, z, x, y, 0, 0, width, height, border_tok, border_a, panel_bg, panel_bg2, panel_a, blur, radius, pad_x, pad_y, unfocused, ansi_bytes, pills, chrome_opt);
+        self.stageOverlayCardAligned(name_slice, parent_slice, false, 0, 0, z, x, y, 0, 0, width, height, border_tok, border_a, panel_bg, panel_bg2, panel_a, blur, radius, pad_x, pad_y, unfocused, ansi_bytes, pills, chrome_opt);
     }
 
     fn stageOverlayCardAligned(
         self: *StatusLayerState,
         name_slice: []const u8,
         parent_slice: []const u8,
+        parent_44200: bool,
+        local_x: u16,
+        local_y: u16,
         z: i32,
         x: u16,
         y: u16,
@@ -788,11 +819,14 @@ pub const StatusLayerState = struct {
             .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
             .shadow_a = 44,
         };
-        const chrome = if (chrome_opt) |co| mergeFallbackChrome(co, fb) else fb;
+        var chrome = if (chrome_opt) |co| mergeFallbackChrome(co, fb) else fb;
+        if (parent_44200) chrome.z = z;
 
         slot.name = name;
         slot.parent_name = regions.FixedStr.fromSlice(parent_slice);
-        slot.parent_44200 = false;
+        slot.parent_44200 = parent_44200 and parent_slice.len > 0;
+        slot.parent_local_x = local_x;
+        slot.parent_local_y = local_y;
         slot.x = x;
         slot.y = y;
         slot.y_px_off = y_px_off;
@@ -814,6 +848,9 @@ pub const StatusLayerState = struct {
         var h = std.hash.Wyhash.init(0x90909);
         h.update(slot.name.slice());
         h.update(slot.parent_name.slice());
+        h.update(&[_]u8{if (slot.parent_44200) 1 else 0});
+        h.update(std.mem.asBytes(&slot.parent_local_x));
+        h.update(std.mem.asBytes(&slot.parent_local_y));
         h.update(std.mem.asBytes(&slot.x));
         h.update(std.mem.asBytes(&slot.y));
         h.update(std.mem.asBytes(&slot.y_px_off));
@@ -931,6 +968,8 @@ pub const StatusLayerState = struct {
         uuid: [32]u8,
         x: u16,
         y: u16,
+        local_x: u16,
+        local_y: u16,
         y_px_off: i16,
         ty_pct: i16,
         width: u16,
@@ -951,7 +990,10 @@ pub const StatusLayerState = struct {
         self.stageOverlayCardAligned(
             lname,
             pname,
-            if (focused) 35 else 27,
+            self.stack_ctx,
+            local_x,
+            local_y,
+            if (self.stack_ctx) 10 else if (focused) 35 else 27,
             x,
             y,
             y_px_off,
@@ -987,6 +1029,24 @@ pub const StatusLayerState = struct {
         pills: []const regions.PillChrome,
         chrome_opt: ?regions.LayerChrome,
     ) void {
+        self.stageFloatTitlePillLocal(uuid, x, y, 0, 0, y_px_off, ty_pct, width, focused, ansi_bytes, pills, chrome_opt);
+    }
+
+    pub fn stageFloatTitlePillLocal(
+        self: *StatusLayerState,
+        uuid: [32]u8,
+        x: u16,
+        y: u16,
+        local_x: u16,
+        local_y: u16,
+        y_px_off: i16,
+        ty_pct: i16,
+        width: u16,
+        focused: bool,
+        ansi_bytes: []const u8,
+        pills: []const regions.PillChrome,
+        chrome_opt: ?regions.LayerChrome,
+    ) void {
         if (width == 0 or ansi_bytes.len == 0) return;
         var name_buf: [32]u8 = undefined;
         const lname = std.fmt.bufPrint(&name_buf, "hexe.ftitle.{s}", .{uuid[0..6]}) catch "hexe.ftitle";
@@ -995,7 +1055,10 @@ pub const StatusLayerState = struct {
         self.stageOverlayCardAligned(
             lname,
             pname,
-            if (focused) 35 else 27,
+            self.stack_ctx,
+            local_x,
+            local_y,
+            if (self.stack_ctx) 10 else if (focused) 35 else 27,
             x,
             y,
             y_px_off,
@@ -1026,6 +1089,7 @@ pub const StatusLayerState = struct {
         z: i32,
         x: u16,
         y: u16,
+        local_y: u16,
         y_px_off: i16,
         h_px_off: i16,
         width: u16,
@@ -1075,7 +1139,9 @@ pub const StatusLayerState = struct {
 
         slot.name = name;
         slot.parent_name = regions.FixedStr.fromSlice(parent_slice);
-        slot.parent_44200 = false;
+        slot.parent_44200 = self.stack_ctx and parent_slice.len > 0;
+        slot.parent_local_x = 0;
+        slot.parent_local_y = local_y;
         slot.x = x;
         slot.y = y;
         slot.y_px_off = y_px_off;
@@ -1097,6 +1163,8 @@ pub const StatusLayerState = struct {
         var h = std.hash.Wyhash.init(0xb10c44);
         h.update(slot.name.slice());
         h.update(slot.parent_name.slice());
+        h.update(&[_]u8{if (slot.parent_44200) 1 else 0});
+        h.update(std.mem.asBytes(&slot.parent_local_y));
         h.update(std.mem.asBytes(&slot.x));
         h.update(std.mem.asBytes(&slot.y));
         h.update(std.mem.asBytes(&slot.y_px_off));
@@ -1126,6 +1194,7 @@ pub const StatusLayerState = struct {
         z: i32,
         x: u16,
         y: u16,
+        local_y: u16,
         width: u16,
         height: u16,
         pad_x: u8,
@@ -1162,7 +1231,9 @@ pub const StatusLayerState = struct {
 
         slot.name = name;
         slot.parent_name = regions.FixedStr.fromSlice(parent_slice);
-        slot.parent_44200 = false;
+        slot.parent_44200 = self.stack_ctx and parent_slice.len > 0;
+        slot.parent_local_x = 0;
+        slot.parent_local_y = local_y;
         slot.x = x;
         slot.y = y;
         slot.width = width;
@@ -1181,6 +1252,8 @@ pub const StatusLayerState = struct {
         var h = std.hash.Wyhash.init(0x9090e7);
         h.update(slot.name.slice());
         h.update(slot.parent_name.slice());
+        h.update(&[_]u8{if (slot.parent_44200) 1 else 0});
+        h.update(std.mem.asBytes(&slot.parent_local_y));
         h.update(std.mem.asBytes(&slot.x));
         h.update(std.mem.asBytes(&slot.y));
         h.update(std.mem.asBytes(&slot.width));
@@ -1221,12 +1294,17 @@ pub const StatusLayerState = struct {
             .pad_x = pad_x,
             .pad_y = 2,
         };
-        self.stageOverlayCardWithChrome(
+        self.stageOverlayCardAligned(
             name_slice,
             parent_slice,
+            self.stack_ctx and parent_slice.len > 0,
+            0,
+            0,
             z,
             x,
             y,
+            0,
+            0,
             width,
             1,
             border_tok,
@@ -1306,126 +1384,66 @@ pub const StatusLayerState = struct {
             }
         }
 
-        // Pass 2: alloc, configure, and paint dirty pending layers.
-        for (&self.slots) |*slot| {
-            if (!slot.pending or !slot.dirty) continue;
-
-            const name = slot.name.slice();
-            const c = slot.chrome;
-            if (!slot.active) {
-                try writer.print("\x1b]44200;alloc;name={s};z={d};pin=1;quiet=1\x1b\\", .{ name, c.z });
-                slot.active = true;
+        // Pass 2a/2b: alloc, configure, and paint root layers before parented child layers.
+        for (0..2) |phase| {
+            const want_child = phase == 1;
+            for (&self.slots) |*slot| {
+                if (!slot.pending or !slot.dirty) continue;
+                const is_child = slot.parent_44200 and slot.parent_name.len > 0;
+                if (is_child != want_child) continue;
+                try self.flushSlot(writer, caps, slot);
             }
+        }
+    }
 
-            if (slot.has_cells) {
-                if (slot.cells_dirty and !slot.delta_cells) {
-                    try writer.print("\x1b]44200;clear;layer={s}\x1b\\", .{name});
+    fn flushSlot(self: *StatusLayerState, writer: anytype, caps: core.outer_caps.OuterExtOscCaps, slot: *SlotState) !void {
+        const name = slot.name.slice();
+        const c = slot.chrome;
+        if (!slot.active) {
+            try writer.print("\x1b]44200;alloc;name={s};z={d};pin=1;quiet=1\x1b\\", .{ name, c.z });
+            slot.active = true;
+        }
+
+        const use_parent_geom = slot.parent_44200 and slot.parent_name.len > 0;
+        const gx: u16 = if (use_parent_geom) slot.parent_local_x else slot.x;
+        const gy: u16 = if (use_parent_geom) slot.parent_local_y else slot.y;
+
+        if (slot.has_cells) {
+            if (slot.cells_dirty and !slot.delta_cells) {
+                try writer.print("\x1b]44200;clear;layer={s}\x1b\\", .{name});
+            }
+            if (slot.cfg_dirty) {
+                try writer.print("\x1b]44200;cfg;layer={s};z={d};pin=1", .{ name, c.z });
+                if (use_parent_geom) {
+                    try writer.print(";parent={s}", .{slot.parent_name.slice()});
                 }
-                if (slot.cfg_dirty) {
-                    if (slot.parent_44200 and slot.parent_name.len > 0) {
-                        try writer.print(
-                            "\x1b]44200;cfg;layer={s};z={d};pin=1;parent={s};rx=0c;ry=0c;rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}",
-                            .{ name, c.z, slot.parent_name.slice(), slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
-                        );
-                    } else {
-                        if (slot.y_px_off > 0) {
-                            try writer.print(
-                                "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c+{d}px;rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}",
-                                .{ name, c.z, slot.x, slot.y, slot.y_px_off, slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
-                            );
-                        } else if (slot.y_px_off < 0) {
-                            try writer.print(
-                                "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c-{d}px;rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}",
-                                .{ name, c.z, slot.x, slot.y, -slot.y_px_off, slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
-                            );
-                        } else {
-                            try writer.print(
-                                "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}",
-                                .{ name, c.z, slot.x, slot.y, slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
-                            );
-                        }
-                        if (slot.ty_pct != 0) {
-                            try writer.print(";ty={d}%", .{slot.ty_pct});
-                        }
-                    }
-                    if (slot.cursor_vis) {
-                        const shape_str: []const u8 = switch (slot.cursor_shape) {
-                            1 => "block",
-                            2 => "underline",
-                            3 => "bar",
-                            else => "inherit",
-                        };
-                        try writer.print(";cursor_vis=1;cursor_shape={s};cursor_x={d};cursor_y={d}", .{
-                            shape_str, slot.cursor_x, slot.cursor_y,
-                        });
-                    } else {
-                        try writer.writeAll(";cursor_vis=0");
-                    }
-                    if (caps.has_44600) {
-                        try writer.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\");
-                        if (uikitRoleForLayer(name)) |def_role| {
-                            const ui_role = if (slot.uikit_chrome.uikit.role.len > 0) slot.uikit_chrome.uikit.role.slice() else def_role;
-                            const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
-                            try writer.print(
-                                "\x1b]44600;set;id={s};role={s};layer={s}",
-                                .{ name, ui_role, name },
-                            );
-                            if (!slot.parent_44200 and slot.parent_name.len > 0) {
-                                try writer.print(";parent={s}", .{slot.parent_name.slice()});
-                            }
-                            const set_anim: []const u8 = if (self.suppress_anim or std.mem.startsWith(u8, name, "hexe.blk.")) ";anim=0" else "";
-                        try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, set_anim });
-                            try writeUikitOverrides(writer, &slot.uikit_chrome.uikit);
-                            try writer.writeAll("\x1b\\");
-                        }
-                    } else {
-                        if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
-                        if (c.panel_bg2.len > 0) try writer.print(";panel_bg2={s}", .{c.panel_bg2.slice()});
-                        if (c.panel_grad.len > 0) try writer.print(";panel_grad={s}", .{c.panel_grad.slice()});
-                        try writer.print(";panel_a={d};backdrop_blur={d};radius={d};pad_x={d};pad_y={d}", .{
-                            c.panel_a orelse 76,
-                            c.backdrop_blur orelse 14,
-                            c.radius orelse 10,
-                            c.pad_x orelse 4,
-                            c.pad_y orelse 2,
-                        });
-                        if (c.border.len > 0 and (c.border_w orelse 0) > 0) {
-                            try writer.print(";border={s};border_a={d};border_w={d}", .{
-                                c.border.slice(), c.border_a orelse 45, c.border_w orelse 1,
-                            });
-                        }
-                        if ((c.shadow orelse 0) > 0 and (c.shadow_a orelse 0) > 0) {
-                            try writer.print(";shadow={d};shadow_dx={d};shadow_dy={d};shadow_a={d}", .{
-                                c.shadow orelse 12, c.shadow_dx orelse 0, c.shadow_dy orelse 3, c.shadow_a orelse 38,
-                            });
-                            if (c.shadow_rgb.len > 0) try writer.print(";shadow_rgb={s}", .{c.shadow_rgb.slice()});
-                        }
-                        if (c.blend.len > 0) try writer.print(";blend={s}", .{c.blend.slice()});
-                        if (c.anim_dur_ms > 0) {
-                            try writer.print(";dur={d}ms", .{c.anim_dur_ms});
-                            if (c.anim_ease.len > 0) try writer.print(";ease={s}", .{c.anim_ease.slice()});
-                        }
-                        try writer.writeAll("\x1b\\");
-                    }
-                }
-            } else {
-                try writer.print("\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c", .{ name, c.z, slot.x });
+                try writer.print(";rx={d}c", .{gx});
                 if (slot.y_px_off > 0) {
-                    try writer.print(";ry={d}c+{d}px", .{ slot.y, slot.y_px_off });
+                    try writer.print(";ry={d}c+{d}px", .{ gy, slot.y_px_off });
                 } else if (slot.y_px_off < 0) {
-                    try writer.print(";ry={d}c-{d}px", .{ slot.y, -slot.y_px_off });
+                    try writer.print(";ry={d}c-{d}px", .{ gy, -slot.y_px_off });
                 } else {
-                    try writer.print(";ry={d}c", .{slot.y});
+                    try writer.print(";ry={d}c", .{gy});
                 }
-                try writer.print(";rw={d}c", .{slot.width});
-                if (slot.h_px_off > 0) {
-                    try writer.print(";rh={d}c+{d}px", .{ slot.height, slot.h_px_off });
-                } else if (slot.h_px_off < 0) {
-                    try writer.print(";rh={d}c-{d}px", .{ slot.height, -slot.h_px_off });
+                try writer.print(";rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}", .{
+                    slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100),
+                });
+                if (slot.ty_pct != 0) {
+                    try writer.print(";ty={d}%", .{slot.ty_pct});
+                }
+                if (slot.cursor_vis) {
+                    const shape_str: []const u8 = switch (slot.cursor_shape) {
+                        1 => "block",
+                        2 => "underline",
+                        3 => "bar",
+                        else => "inherit",
+                    };
+                    try writer.print(";cursor_vis=1;cursor_shape={s};cursor_x={d};cursor_y={d}", .{
+                        shape_str, slot.cursor_x, slot.cursor_y,
+                    });
                 } else {
-                    try writer.print(";rh={d}c", .{slot.height});
+                    try writer.writeAll(";cursor_vis=0");
                 }
-                try writer.writeAll(";vis=1;a=100");
                 if (caps.has_44600) {
                     try writer.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\");
                     if (uikitRoleForLayer(name)) |def_role| {
@@ -1442,15 +1460,6 @@ pub const StatusLayerState = struct {
                         try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, set_anim });
                         try writeUikitOverrides(writer, &slot.uikit_chrome.uikit);
                         try writer.writeAll("\x1b\\");
-                    }
-                    if ((caps.has_44103 or caps.has_44600) and std.mem.startsWith(u8, name, "hexe.blk.")) {
-                        try writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{name});
-                        if (slot.has_divider) {
-                            try writer.print(
-                                "\x1b]44103;hline;layer={s};x={d};y={d};len={d};edge=b;color=fg;alpha=26;px=1\x1b\\",
-                                .{ name, slot.x, slot.y, slot.width },
-                            );
-                        }
                     }
                 } else {
                     if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
@@ -1482,52 +1491,129 @@ pub const StatusLayerState = struct {
                     try writer.writeAll("\x1b\\");
                 }
             }
-
-            if (caps.has_44300 and slot.pill_count > 0) {
-                for (slot.pills[0..slot.pill_count], 0..) |p, pi| {
+        } else {
+            try writer.print("\x1b]44200;cfg;layer={s};z={d};pin=1", .{ name, c.z });
+            if (use_parent_geom) {
+                try writer.print(";parent={s}", .{slot.parent_name.slice()});
+            }
+            try writer.print(";rx={d}c", .{gx});
+            if (slot.y_px_off > 0) {
+                try writer.print(";ry={d}c+{d}px", .{ gy, slot.y_px_off });
+            } else if (slot.y_px_off < 0) {
+                try writer.print(";ry={d}c-{d}px", .{ gy, -slot.y_px_off });
+            } else {
+                try writer.print(";ry={d}c", .{gy});
+            }
+            try writer.print(";rw={d}c", .{slot.width});
+            if (slot.h_px_off > 0) {
+                try writer.print(";rh={d}c+{d}px", .{ slot.height, slot.h_px_off });
+            } else if (slot.h_px_off < 0) {
+                try writer.print(";rh={d}c-{d}px", .{ slot.height, -slot.h_px_off });
+            } else {
+                try writer.print(";rh={d}c", .{slot.height});
+            }
+            try writer.writeAll(";vis=1;a=100");
+            if (caps.has_44600) {
+                try writer.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\");
+                if (uikitRoleForLayer(name)) |def_role| {
+                    const ui_role = if (slot.uikit_chrome.uikit.role.len > 0) slot.uikit_chrome.uikit.role.slice() else def_role;
+                    const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
                     try writer.print(
-                        "\x1b]44300;rect;id={s}_p{d};layer={s};z=-1;pin=1;x={d};y={d};w={d};h={d};r={d};fa={d}",
-                        .{ name, pi, name, p.x, p.y, p.width, p.height, p.r, p.a },
+                        "\x1b]44600;set;id={s};role={s};layer={s}",
+                        .{ name, ui_role, name },
                     );
-                    if (p.fill.len > 0) try writer.print(";fill={s}", .{p.fill.slice()});
-                    if (p.fill2.len > 0) try writer.print(";fill2={s}", .{p.fill2.slice()});
-                    if (p.grad.len > 0) try writer.print(";grad={s}", .{p.grad.slice()});
-                    if (p.stroke.len > 0 and p.sw > 0) {
-                        try writer.print(";stroke={s};sw={d};sa={d}", .{ p.stroke.slice(), p.sw, p.stroke_a });
+                    if (slot.parent_name.len > 0) {
+                        try writer.print(";parent={s}", .{slot.parent_name.slice()});
                     }
+                    const set_anim: []const u8 = if (self.suppress_anim or std.mem.startsWith(u8, name, "hexe.blk.")) ";anim=0" else "";
+                    try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, set_anim });
+                    try writeUikitOverrides(writer, &slot.uikit_chrome.uikit);
                     try writer.writeAll("\x1b\\");
                 }
-            }
-
-            if (slot.has_cells and slot.cells_dirty) {
-                if (slot.scroll_dy != 0) {
-                    try writer.print("\x1b]44202;scroll;layer={s};dy={d}\x1b\\", .{ name, slot.scroll_dy });
-                }
-                if (slot.ansi.items.len > 0 or slot.scroll_dy == 0) {
-                    if (slot.ba_auto) {
-                        try writer.print("\x1b]44201;use;layer={s};own_cursor=1;ba=auto\x1b\\\x1b[1;1H", .{name});
-                    } else {
-                        try writer.print("\x1b]44201;use;layer={s};own_cursor=1\x1b\\\x1b[1;1H", .{name});
+                if ((caps.has_44103 or caps.has_44600) and std.mem.startsWith(u8, name, "hexe.blk.")) {
+                    try writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{name});
+                    if (slot.has_divider) {
+                        try writer.print(
+                            "\x1b]44103;hline;layer={s};x={d};y={d};len={d};edge=b;color=fg;alpha=26;px=1\x1b\\",
+                            .{ name, slot.x, slot.y, slot.width },
+                        );
                     }
-                    try writer.writeAll(slot.ansi.items);
-                    if (slot.cursor_vis) {
-                        try writer.print("\x1b[{d};{d}H", .{ slot.cursor_y + 1, slot.cursor_x + 1 });
-                    }
-                    try writer.writeAll("\x1b[0m\x1b]44201;end\x1b\\");
                 }
-            }
-
-            if (caps.has_44205 and c.shader_path.len > 0) {
-                try writer.print("\x1b]44205;set;layer={s};path={s};animate={d}\x1b\\", .{
-                    name, c.shader_path.slice(), @as(u8, if (c.shader_animate) 1 else 0),
+            } else {
+                if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
+                if (c.panel_bg2.len > 0) try writer.print(";panel_bg2={s}", .{c.panel_bg2.slice()});
+                if (c.panel_grad.len > 0) try writer.print(";panel_grad={s}", .{c.panel_grad.slice()});
+                try writer.print(";panel_a={d};backdrop_blur={d};radius={d};pad_x={d};pad_y={d}", .{
+                    c.panel_a orelse 76,
+                    c.backdrop_blur orelse 14,
+                    c.radius orelse 10,
+                    c.pad_x orelse 4,
+                    c.pad_y orelse 2,
                 });
+                if (c.border.len > 0 and (c.border_w orelse 0) > 0) {
+                    try writer.print(";border={s};border_a={d};border_w={d}", .{
+                        c.border.slice(), c.border_a orelse 45, c.border_w orelse 1,
+                    });
+                }
+                if ((c.shadow orelse 0) > 0 and (c.shadow_a orelse 0) > 0) {
+                    try writer.print(";shadow={d};shadow_dx={d};shadow_dy={d};shadow_a={d}", .{
+                        c.shadow orelse 12, c.shadow_dx orelse 0, c.shadow_dy orelse 3, c.shadow_a orelse 38,
+                    });
+                    if (c.shadow_rgb.len > 0) try writer.print(";shadow_rgb={s}", .{c.shadow_rgb.slice()});
+                }
+                if (c.blend.len > 0) try writer.print(";blend={s}", .{c.blend.slice()});
+                if (c.anim_dur_ms > 0) {
+                    try writer.print(";dur={d}ms", .{c.anim_dur_ms});
+                    if (c.anim_ease.len > 0) try writer.print(";ease={s}", .{c.anim_ease.slice()});
+                }
+                try writer.writeAll("\x1b\\");
             }
-            slot.dirty = false;
-            slot.cfg_dirty = false;
-            slot.cells_dirty = false;
-            slot.delta_cells = false;
-            slot.scroll_dy = 0;
         }
+
+        if (caps.has_44300 and slot.pill_count > 0) {
+            for (slot.pills[0..slot.pill_count], 0..) |p, pi| {
+                try writer.print(
+                    "\x1b]44300;rect;id={s}_p{d};layer={s};z=-1;pin=1;x={d};y={d};w={d};h={d};r={d};fa={d}",
+                    .{ name, pi, name, p.x, p.y, p.width, p.height, p.r, p.a },
+                );
+                if (p.fill.len > 0) try writer.print(";fill={s}", .{p.fill.slice()});
+                if (p.fill2.len > 0) try writer.print(";fill2={s}", .{p.fill2.slice()});
+                if (p.grad.len > 0) try writer.print(";grad={s}", .{p.grad.slice()});
+                if (p.stroke.len > 0 and p.sw > 0) {
+                    try writer.print(";stroke={s};sw={d};sa={d}", .{ p.stroke.slice(), p.sw, p.stroke_a });
+                }
+                try writer.writeAll("\x1b\\");
+            }
+        }
+
+        if (slot.has_cells and slot.cells_dirty) {
+            if (slot.scroll_dy != 0) {
+                try writer.print("\x1b]44202;scroll;layer={s};dy={d}\x1b\\", .{ name, slot.scroll_dy });
+            }
+            if (slot.ansi.items.len > 0 or slot.scroll_dy == 0) {
+                if (slot.ba_auto) {
+                    try writer.print("\x1b]44201;use;layer={s};own_cursor=1;ba=auto\x1b\\\x1b[1;1H", .{name});
+                } else {
+                    try writer.print("\x1b]44201;use;layer={s};own_cursor=1\x1b\\\x1b[1;1H", .{name});
+                }
+                try writer.writeAll(slot.ansi.items);
+                if (slot.cursor_vis) {
+                    try writer.print("\x1b[{d};{d}H", .{ slot.cursor_y + 1, slot.cursor_x + 1 });
+                }
+                try writer.writeAll("\x1b[0m\x1b]44201;end\x1b\\");
+            }
+        }
+
+        if (caps.has_44205 and c.shader_path.len > 0) {
+            try writer.print("\x1b]44205;set;layer={s};path={s};animate={d}\x1b\\", .{
+                name, c.shader_path.slice(), @as(u8, if (c.shader_animate) 1 else 0),
+            });
+        }
+        slot.dirty = false;
+        slot.cfg_dirty = false;
+        slot.cells_dirty = false;
+        slot.delta_cells = false;
+        slot.scroll_dy = 0;
     }
 
     /// Release all active layers cleanly on detach/exit/reload.
@@ -1846,4 +1932,46 @@ test "float title emits sub-cell border alignment offset" {
     defer out2.deinit();
     try st.flush(&out2.writer, caps);
     try std.testing.expect(std.mem.indexOf(u8, out2.written(), ";ry=4c-36px;rw=12c;rh=1c;local=1;clip=1;vis=1;a=100;ty=-50%;") != null);
+}
+
+test "StatusLayerState stack_ctx parents float children and supports MRU float Z" {
+    const alloc = std.testing.allocator;
+    var st = StatusLayerState.init(alloc);
+    defer st.deinit();
+    st.stack_ctx = true;
+    const caps: core.outer_caps.OuterExtOscCaps = .{ .has_44200 = true, .has_44600 = true, .has_stack_ctx = true };
+
+    const uuid_a = "11111111111111111111111111111111".*;
+    const uuid_b = "22222222222222222222222222222222".*;
+    const uuid_c = "33333333333333333333333333333333".*;
+
+    st.beginFrame();
+    st.stageFloatCardWithZ(uuid_a, 5, 3, 40, 14, false, 20, null);
+    st.stageBlockCard("hexe.blk.111111.1", "hexe.float.111111", 1, 5, 5, 2, -3, 6, 40, 3, 8, "p4", 8, true);
+    st.stageFloatCells(uuid_a, 5, 3, 40, 14, false, "A", false, 0, 0, 0);
+    st.stageFloatTitlePillLocal(uuid_a, 35, 17, 30, 14, 10, -50, 10, false, "A", &.{}, null);
+
+    st.stageFloatCardWithZ(uuid_b, 12, 6, 40, 14, false, 21, null);
+    st.stageFloatCells(uuid_b, 12, 6, 40, 14, false, "B", false, 0, 0, 0);
+
+    st.stageFloatCardWithZ(uuid_c, 20, 9, 40, 14, true, 22, null);
+    st.stageFloatCells(uuid_c, 20, 9, 40, 14, true, "C", true, 1, 0, 1);
+    st.stageFloatTitlePillLocal(uuid_c, 50, 9, 30, 0, -10, -50, 10, true, "C", &.{}, null);
+
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    try st.flush(&out.writer, caps);
+    const w = out.written();
+
+    try std.testing.expect(std.mem.indexOf(u8, w, "alloc;name=hexe.float.111111;z=20") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "alloc;name=hexe.float.222222;z=21") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "alloc;name=hexe.float.333333;z=22") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.blk.111111.1;z=1;pin=1;parent=hexe.float.111111;rx=0c;ry=2c-3px;rw=40c;rh=3c+6px") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.fcells.111111;z=2;pin=1;parent=hexe.float.111111;rx=0c;ry=0c") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.ftitle.111111;z=10;pin=1;parent=hexe.float.111111;rx=30c;ry=14c+10px;rw=10c;rh=1c;local=1;clip=1;vis=1;a=100;ty=-50%;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.ftitle.333333;z=10;pin=1;parent=hexe.float.333333;rx=30c;ry=0c-10px;rw=10c;rh=1c;local=1;clip=1;vis=1;a=100;ty=-50%;") != null);
+    // Parent floats emitted before parented children.
+    const pos_fl = std.mem.indexOf(u8, w, "alloc;name=hexe.float.333333").?;
+    const pos_fc = std.mem.indexOf(u8, w, "alloc;name=hexe.fcells.333333").?;
+    try std.testing.expect(pos_fl < pos_fc);
 }

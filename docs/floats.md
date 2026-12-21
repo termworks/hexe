@@ -249,6 +249,22 @@ floats that *persist*, and persist with a scope you choose:
 - What tmux popups do better: they are one command with no declaration, which is why hexe also has
   `hexe terminal float`.
 
+## Glass Layer Stacking (OSC 44200 Stacking Contexts)
+
+When running inside `term` with `stack-ctx` support (`OSC 44200;have;...;stack-ctx`), each visible
+glass float gets its own isolated stacking context root in MRU order (`z = 20, 21, 22, ...` up to `37`,
+strictly below `hexe.status` at `38` / `40`):
+
+- `hexe.float.<id>` (`z = 20 + stack_idx`) — frosted glass card root
+  - `hexe.blk.<id>.*` / `hexe.prompt.<id>` (`parent=hexe.float.<id>; z=1`) — command blocks & modern prompt glass
+  - `hexe.fcells.<id>` (`parent=hexe.float.<id>; z=2`) — float cell content & cursor
+    - Inner TUI layers (`magi`, `oslo`, `trek`, etc.) are automatically proxied with `parent=hexe.fcells.<id>` so they stack cleanly inside their host float without bleeding into sibling floats, `hexe.ftitle`, or `hexe.status`
+  - `hexe.sticky.<id>` (`parent=hexe.float.<id>; z=3`) — scrolled sticky block header
+  - `hexe.ftitle.<id>` (`parent=hexe.float.<id>; z=10`) — border-aligned title/chip pill
+
+Overlays emitted from tiled split panes are similarly parented to a lazy clipped `hexe.pane.<id>` (`z=0`)
+container so split overlays stay clipped to their pane and below every `hexe.float`.
+
 ## Configuration
 
 ### Attributes
