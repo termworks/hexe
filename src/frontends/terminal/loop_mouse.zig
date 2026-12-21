@@ -1028,8 +1028,9 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
         var hover_btn: core.blocks.CopyButtonKind = .none;
         if (hit_pane) |hp| {
             const local = toLocalClamped(hp, ev.x, ev.y);
-            hover_block_seq = block_render.hitTestBlock(hp, local.x, local.y, now_ms);
-            if (block_render.hitTestButton(hp, local.x, local.y, now_ms)) |hb| {
+            const hit = block_render.hitTestBlockAndButton(hp, local.x, local.y, now_ms);
+            hover_block_seq = hit.block_seq;
+            if (hit.button) |hb| {
                 hover_seq = hb.block_seq;
                 hover_btn = hb.kind;
                 if (hover_block_seq == 0) hover_block_seq = hb.block_seq;

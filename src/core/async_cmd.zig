@@ -204,6 +204,16 @@ pub const AsyncCmdCache = struct {
         self.detached.deinit(self.allocator);
     }
 
+    /// Return true when any background or detached child is currently running.
+    pub fn hasInFlight(self: *const AsyncCmdCache) bool {
+        if (self.detached.items.len > 0) return true;
+        var it = self.entries.valueIterator();
+        while (it.next()) |e_ptr| {
+            if (e_ptr.*.inFlight()) return true;
+        }
+        return false;
+    }
+
     /// Spawn a fire-and-forget child: no stdio, no output, and — the point —
     /// no wait() on the caller's event loop. poll() reaps it later.
     ///

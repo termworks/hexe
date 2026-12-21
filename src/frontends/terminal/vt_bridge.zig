@@ -168,7 +168,7 @@ pub fn drawRenderState(
     const reverse_screen = vt.terminal.modes.get(.reverse_colors);
     const is_scrolled = !vt.terminal.screens.active.viewportIsBottom();
     const now_ms = core.compat.milliTimestamp();
-    const vblocks = core.blocks.analyzeViewport(vt, row_pins, available_rows, now_ms);
+    const vblocks = vt.getViewportBlocks(row_pins, available_rows, now_ms);
 
     for (0..available_rows) |yi| {
         const y: u16 = @intCast(yi);
@@ -760,7 +760,7 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     const may_stretch = vt.stretch.count > 0;
     const reverse_screen = vt.terminal.modes.get(.reverse_colors);
     const now_ms = core.compat.milliTimestamp();
-    const vblocks = core.blocks.analyzeViewport(vt, row_pins, available_rows, now_ms);
+    const vblocks = vt.getViewportBlocks(row_pins, available_rows, now_ms);
     const hc_gen: u64 = if (host_colors) |hc| hc.generation else 0;
     const total_rows: usize = @intCast(height);
     const can_fast_hash = !may_stretch and !vblocks.enabled and selection == null and total_rows <= prev_row_hashes.len and total_rows <= 256;
