@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.26] - 2026-12-21
+
+### <!-- 0 -->⛰️  Features
+
+- Proxy OSC 44104 and space blocks
+
 ## [0.9.25] - 2026-12-21
 
 ### <!-- 0 -->⛰️  Features
