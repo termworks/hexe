@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.20] - 2026-12-21
+
+### <!-- 4 -->⚡ Performance
+
+- Cache viewport blocks and idle timer
+
 ## [0.9.19] - 2026-12-21
 
 ### <!-- 0 -->⛰️  Features
