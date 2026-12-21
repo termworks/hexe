@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.27] - 2026-12-21
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Send SIGWINCH on same-size attach
+
 ## [0.9.26] - 2026-12-21
 
 ### <!-- 0 -->⛰️  Features
