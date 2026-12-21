@@ -648,6 +648,7 @@ const Pod = struct {
         self.allocator.free(self.pty_wbuf);
         self.client_wbuf.deinit(self.allocator);
         self.uplink.deinit();
+        self.pane_layers.deinit();
         if (self.osc7_cwd) |cwd| self.allocator.free(cwd);
     }
 
