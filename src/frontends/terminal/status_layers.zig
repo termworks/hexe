@@ -149,6 +149,8 @@ pub const StatusLayerState = struct {
         scroll_dy: i16 = 0,
         has_cells: bool = true,
         has_divider: bool = false,
+        overflow_top: bool = false,
+        overflow_bottom: bool = false,
         ba_auto: bool = false,
         cursor_vis: bool = false,
         cursor_x: u16 = 0,
@@ -259,6 +261,8 @@ pub const StatusLayerState = struct {
                 slot.h_px_off = 0;
                 slot.ty_pct = 0;
                 slot.has_divider = false;
+                slot.overflow_top = false;
+                slot.overflow_bottom = false;
                 slot.last_hash = 0;
                 return slot;
             }
@@ -1374,19 +1378,25 @@ pub const StatusLayerState = struct {
     pub fn flush(self: *StatusLayerState, writer: anytype, caps: core.outer_caps.OuterExtOscCaps) !void {
         if (!self.hasPendingWork()) return;
 
-        // Pass 1: free removed layers before allocating new ones.
-        for (&self.slots) |*slot| {
-            if (slot.active and !slot.pending) {
+        // Pass 1: free removed child layers before root layers so parent metadata remains valid during teardown.
+        for (0..2) |phase| {
+            const want_child = phase == 0;
+            for (&self.slots) |*slot| {
+                if (!(slot.active and !slot.pending)) continue;
+                const is_child = slot.parent_44200 and slot.parent_name.len > 0;
+                if (is_child != want_child) continue;
                 if (caps.has_44600 and uikitRoleForLayer(slot.name.slice()) != null) {
-                    const del_anim: []const u8 = if (self.suppress_anim or std.mem.startsWith(u8, slot.name.slice(), "hexe.blk.")) ";anim=0" else "";
+                    const del_anim: []const u8 = if (self.suppress_anim or isScrollTransientLayer(slot.name.slice())) ";anim=0" else "";
                     try writer.print("\x1b]44600;del;id={s}{s}\x1b\\", .{ slot.name.slice(), del_anim });
                 }
-                if (slot.has_divider and (caps.has_44103 or caps.has_44600)) {
+                if ((slot.has_divider or slot.overflow_top or slot.overflow_bottom) and (caps.has_44103 or caps.has_44600)) {
                     try writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{slot.name.slice()});
                 }
                 try writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()});
                 slot.active = false;
                 slot.has_divider = false;
+                slot.overflow_top = false;
+                slot.overflow_bottom = false;
                 slot.dirty = false;
                 slot.last_hash = 0;
                 slot.last_vt_gen = 0;
@@ -1473,7 +1483,7 @@ pub const StatusLayerState = struct {
                         if (slot.parent_name.len > 0) {
                             try writer.print(";parent={s}", .{slot.parent_name.slice()});
                         }
-                        const set_anim: []const u8 = if (self.suppress_anim or std.mem.startsWith(u8, name, "hexe.blk.")) ";anim=0" else "";
+                        const set_anim: []const u8 = if (self.suppress_anim or isScrollTransientLayer(name)) ";anim=0" else "";
                         try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, set_anim });
                         try writeUikitOverrides(writer, &slot.uikit_chrome.uikit);
                         try writer.writeAll("\x1b\\");
@@ -1545,7 +1555,7 @@ pub const StatusLayerState = struct {
                     if (slot.parent_name.len > 0) {
                         try writer.print(";parent={s}", .{slot.parent_name.slice()});
                     }
-                    const set_anim: []const u8 = if (self.suppress_anim or std.mem.startsWith(u8, name, "hexe.blk.")) ";anim=0" else "";
+                    const set_anim: []const u8 = if (self.suppress_anim or isScrollTransientLayer(name)) ";anim=0" else "";
                     try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, set_anim });
                     try writeUikitOverrides(writer, &slot.uikit_chrome.uikit);
                     try writer.writeAll("\x1b\\");
@@ -1554,7 +1564,7 @@ pub const StatusLayerState = struct {
                     try writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{name});
                     if (slot.has_divider) {
                         try writer.print(
-                            "\x1b]44103;hline;layer={s};x={d};y={d};len={d};edge=b;color=fg;alpha=26;px=1\x1b\\",
+                            "\x1b]44103;hline;layer={s};x={d};y={d};len={d};edge=b;color=bg;alpha=100;px=2\x1b\\",
                             .{ name, slot.x, slot.y, slot.width },
                         );
                     }
@@ -1623,6 +1633,21 @@ pub const StatusLayerState = struct {
                 try writer.writeAll("\x1b[0m\x1b]44201;end\x1b\\");
             }
         }
+        if ((caps.has_44103 or caps.has_44600) and std.mem.startsWith(u8, name, "hexe.fcells.") and (slot.cfg_dirty or slot.cells_dirty)) {
+            try writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{name});
+            if (slot.overflow_top) {
+                try writer.print(
+                    "\x1b]44103;hline;layer={s};x=0;y=0;len={d};edge=t;style=dashed;color=fg;alpha=35;px=1\x1b\\",
+                    .{ name, slot.width },
+                );
+            }
+            if (slot.overflow_bottom and slot.height > 0) {
+                try writer.print(
+                    "\x1b]44103;hline;layer={s};x=0;y={d};len={d};edge=b;style=dashed;color=fg;alpha=35;px=1\x1b\\",
+                    .{ name, slot.height - 1, slot.width },
+                );
+            }
+        }
 
         if (caps.has_44205 and c.shader_path.len > 0) {
             try writer.print("\x1b]44205;set;layer={s};path={s};animate={d}\x1b\\", .{
@@ -1655,6 +1680,12 @@ pub const StatusLayerState = struct {
         }
     }
 };
+
+fn isScrollTransientLayer(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, "hexe.blk.") or
+        std.mem.startsWith(u8, name, "hexe.sticky.") or
+        std.mem.startsWith(u8, name, "hexe.prompt.");
+}
 
 fn uikitRoleForLayer(name: []const u8) ?[]const u8 {
     if (std.mem.startsWith(u8, name, "hexe.fcells")) return null;

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.24] - 2026-12-21
+
+### <!-- 0 -->⛰️  Features
+
+- Unify cards, dividers, and rules
+
 ## [0.9.23] - 2026-12-21
 
 ### <!-- 0 -->⛰️  Features

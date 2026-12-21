@@ -242,11 +242,16 @@ fn drawPaneRenderState(
     });
     const has_side_pad = glass_blocks or left_margin > 0 or right_margin > 0;
     vt_bridge.drawRenderState(win, state, width, height, renderer.frame_arena.allocator(), &pane.vt, host_colors, &renderer.vx, stdout, occluders, glass_blocks, has_side_pad, blocks_cfg);
-    if (!glass_blocks and (left_margin > 0 or right_margin > 0)) {
+    {
         const row_slice = state.row_data.slice();
         const available_rows = @min(@as(usize, height), row_slice.len);
         const vblocks = core.blocks.analyzeViewport(&pane.vt, row_slice.items(.pin), available_rows, core.compat.milliTimestamp());
-        @import("block_render.zig").drawBlockFrameVaxis(root, x, y, width, left_margin, right_margin, vblocks, &pane.vt.blocks, blocks_cfg, occluders);
+        if (!glass_blocks and (left_margin > 0 or right_margin > 0)) {
+            @import("block_render.zig").drawBlockFrameVaxis(root, x, y, width, left_margin, right_margin, vblocks, &pane.vt.blocks, blocks_cfg, occluders);
+        }
+        if (vblocks.enabled) {
+            @import("block_render.zig").drawContinuationRulesVaxis(root, x, y, width, height, vblocks.has_above, pane.isScrolled(), occluders);
+        }
     }
 }
 
@@ -1076,7 +1081,18 @@ fn stageGlassFloatOverlay(
                 &state.host_colors,
                 sel_opt,
                 is_scrolled,
+                &state.config.blocks,
             );
+            const r_slice = render_state.row_data.slice();
+            const av_rows = @min(@as(usize, pane.height), r_slice.len);
+            const vb_ov = pane.vt.getViewportBlocks(r_slice.items(.pin), av_rows, core.compat.milliTimestamp());
+            const want_top = vb_ov.enabled and vb_ov.has_above;
+            const want_bot = vb_ov.enabled and is_scrolled;
+            if (prep.slot.overflow_top != want_top or prep.slot.overflow_bottom != want_bot) {
+                prep.slot.overflow_top = want_top;
+                prep.slot.overflow_bottom = want_bot;
+                diff_res.changed = true;
+            }
             prep.slot.last_vt_gen = pane.vt_gen;
             prep.slot.last_hc_gen = hc_gen;
             prep.slot.had_selection = has_sel;
