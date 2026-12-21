@@ -351,6 +351,7 @@ pub const Pane = struct {
     }
 
     pub fn deinit(self: *Pane) void {
+        self.pane_layers.deinit();
         self.snapshot_buf.deinit(self.allocator);
         self.selection_gesture.deinit(&self.vt.terminal);
         self.selection_gesture = .init;

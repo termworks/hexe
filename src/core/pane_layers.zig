@@ -4,6 +4,7 @@ const outer_caps_mod = @import("outer_caps.zig");
 pub const MAX_PANE_LAYERS: usize = 12;
 pub const MAX_PANE_PILLS: usize = 12;
 pub const MAX_ACTIVE_OUTER: usize = 64;
+pub const MAX_LAYER_CONTENT_BYTES: usize = 131072;
 
 pub const UNDERLAY_Z_MIN: i16 = -20;
 pub const UNDERLAY_Z_MAX: i16 = -1;
@@ -112,12 +113,56 @@ pub const PaneLayer = struct {
     uikit_state: FixedStr(16) = .{},
     uikit_parent: FixedStr(32) = .{},
     uikit_extra: FixedStr(160) = .{},
-    content_buf: [2048]u8 = undefined,
-    content_len: u16 = 0,
+    cursor_vis: bool = false,
+    cursor_x: u16 = 0,
+    cursor_y: u16 = 0,
+    cursor_shape: FixedStr(12) = .{},
+    content_buf: ?[]u8 = null,
+    content_len: u32 = 0,
     content_hash: u64 = 0,
 
     pub fn contentSlice(self: *const PaneLayer) []const u8 {
-        return self.content_buf[0..self.content_len];
+        const buf = self.content_buf orelse return "";
+        return buf[0..@min(@as(usize, self.content_len), buf.len)];
+    }
+
+    pub fn clearContent(self: *PaneLayer) void {
+        self.content_len = 0;
+        self.content_hash = 0;
+    }
+
+    pub fn deinitContent(self: *PaneLayer) void {
+        if (self.content_buf) |buf| {
+            std.heap.page_allocator.free(buf);
+            self.content_buf = null;
+        }
+        self.content_len = 0;
+        self.content_hash = 0;
+    }
+
+    pub fn appendContent(self: *PaneLayer, bytes: []const u8) void {
+        if (bytes.len == 0) return;
+        const cur_len: usize = self.content_len;
+        if (cur_len >= MAX_LAYER_CONTENT_BYTES) return;
+        const n = @min(bytes.len, MAX_LAYER_CONTENT_BYTES - cur_len);
+        const need = cur_len + n;
+        const cur_cap = if (self.content_buf) |b| b.len else 0;
+        if (need > cur_cap) {
+            var new_cap: usize = if (cur_cap == 0) 4096 else cur_cap;
+            while (new_cap < need and new_cap < MAX_LAYER_CONTENT_BYTES) {
+                new_cap = @min(MAX_LAYER_CONTENT_BYTES, new_cap * 2);
+            }
+            const next = std.heap.page_allocator.alloc(u8, new_cap) catch return;
+            if (self.content_buf) |old| {
+                if (cur_len > 0) @memcpy(next[0..cur_len], old[0..cur_len]);
+                std.heap.page_allocator.free(old);
+            }
+            self.content_buf = next;
+        }
+        const buf = self.content_buf orelse return;
+        @memcpy(buf[cur_len .. cur_len + n], bytes[0..n]);
+        self.content_len = @intCast(cur_len + n);
+        self.content_hash = hashBytes(self.contentSlice());
     }
 };
 
@@ -147,6 +192,7 @@ pub const ScreenTable = struct {
     draw_target: ?usize = null,
 
     pub fn clear(self: *ScreenTable) void {
+        for (&self.layers) |*l| l.deinitContent();
         self.layers = @splat(.{});
         self.pills = @splat(.{});
         self.draw_target = null;
@@ -280,6 +326,11 @@ pub const PaneLayerStore = struct {
         return if (in_alt) &self.alt else &self.main;
     }
 
+    pub fn deinit(self: *PaneLayerStore) void {
+        self.main.clear();
+        self.alt.clear();
+    }
+
     pub fn resetAll(self: *PaneLayerStore) void {
         self.main.clear();
         self.alt.clear();
@@ -305,7 +356,7 @@ pub const PaneLayerStore = struct {
     }
 
     const SNAP_MAGIC = "HXPL";
-    const SNAP_VERSION: u8 = 2;
+    const SNAP_VERSION: u8 = 3;
 
     fn writeInt(out: *std.ArrayList(u8), allocator: std.mem.Allocator, comptime T: type, v: T) !void {
         var buf: [@sizeOf(T)]u8 = undefined;
@@ -410,7 +461,11 @@ pub const PaneLayerStore = struct {
             try out.append(allocator, alpha_mask);
             if (l.fg_a) |v| try out.append(allocator, v);
             if (l.bg_a) |v| try out.append(allocator, v);
-            try writeInt(out, allocator, u16, l.content_len);
+            try out.append(allocator, @intFromBool(l.cursor_vis));
+            try writeInt(out, allocator, u16, l.cursor_x);
+            try writeInt(out, allocator, u16, l.cursor_y);
+            try writeStr(out, allocator, l.cursor_shape.slice());
+            try writeInt(out, allocator, u32, l.content_len);
             if (l.content_len > 0) try out.appendSlice(allocator, l.contentSlice());
         }
 
@@ -497,14 +552,19 @@ pub const PaneLayerStore = struct {
                 if ((alpha_mask & (1 << 0)) != 0) l.fg_a = try readInt(data, pos, u8);
                 if ((alpha_mask & (1 << 1)) != 0) l.bg_a = try readInt(data, pos, u8);
             }
-            const clen = try readInt(data, pos, u16);
-            if (clen > l.content_buf.len) return error.InvalidSnapshot;
-            const cslice = try readBytes(data, pos, clen);
-            if (clen > 0) {
-                @memcpy(l.content_buf[0..clen], cslice);
-                l.content_len = clen;
-                l.content_hash = hashBytes(l.contentSlice());
+            if (ver >= 3) {
+                l.cursor_vis = (try readInt(data, pos, u8)) != 0;
+                l.cursor_x = try readInt(data, pos, u16);
+                l.cursor_y = try readInt(data, pos, u16);
+                try readFixedStr(12, data, pos, &l.cursor_shape);
             }
+            const clen: usize = if (ver >= 3)
+                @intCast(try readInt(data, pos, u32))
+            else
+                @intCast(try readInt(data, pos, u16));
+            if (clen > MAX_LAYER_CONTENT_BYTES) return error.InvalidSnapshot;
+            const cslice = try readBytes(data, pos, clen);
+            if (clen > 0) l.appendContent(cslice);
             tbl.layers[idx] = l;
         }
 
@@ -550,8 +610,9 @@ pub const PaneLayerStore = struct {
         const magic = try readBytes(data, &pos, SNAP_MAGIC.len);
         if (!std.mem.eql(u8, magic, SNAP_MAGIC)) return error.InvalidSnapshot;
         const ver = try readInt(data, &pos, u8);
-        if (ver != 1 and ver != SNAP_VERSION) return error.InvalidSnapshot;
+        if (ver < 1 or ver > SNAP_VERSION) return error.InvalidSnapshot;
         var store: PaneLayerStore = .{ .dirty = true };
+        errdefer store.deinit();
         try decodeTable(data, &pos, &store.main, ver);
         try decodeTable(data, &pos, &store.alt, ver);
         return store;
@@ -569,12 +630,9 @@ pub const PaneLayerStore = struct {
             return false;
         }
         var l = &tbl.layers[idx];
-        const avail = l.content_buf.len - l.content_len;
-        const n = @min(avail, bytes.len);
-        if (n > 0) {
-            @memcpy(l.content_buf[l.content_len .. l.content_len + n], bytes[0..n]);
-            l.content_len += @intCast(n);
-            l.content_hash = hashBytes(l.contentSlice());
+        const before = l.content_len;
+        l.appendContent(bytes);
+        if (l.content_len != before) {
             self.dirty = true;
         }
         return true;
@@ -685,6 +743,7 @@ pub const PaneLayerStore = struct {
                 const lname = tbl.layers[idx].name;
                 tbl.removePillsForLayer(lname.slice());
                 if (tbl.draw_target == idx) tbl.draw_target = null;
+                tbl.layers[idx].deinitContent();
                 tbl.layers[idx] = .{};
                 self.dirty = true;
             }
@@ -701,8 +760,7 @@ pub const PaneLayerStore = struct {
                 }
             }
             if (tbl.findLayerIdx(target)) |idx| {
-                tbl.layers[idx].content_len = 0;
-                tbl.layers[idx].content_hash = 0;
+                tbl.layers[idx].clearContent();
                 self.dirty = true;
             }
             return .none;
@@ -777,6 +835,14 @@ pub const PaneLayerStore = struct {
                     if (parseAxisExpr(v, 0, @intCast(pane_w))) |e| l.rw = @max(0, e.value);
                 } else if (std.mem.eql(u8, k, "rh")) {
                     if (parseAxisExpr(v, 0, @intCast(pane_h))) |e| l.rh = @max(1, e.value);
+                } else if (std.mem.eql(u8, k, "cursor_vis")) {
+                    if (parseBoolVal(v)) |cv| l.cursor_vis = cv;
+                } else if (std.mem.eql(u8, k, "cursor_x")) {
+                    if (std.fmt.parseInt(u16, v, 10)) |cx| l.cursor_x = cx else |_| {}
+                } else if (std.mem.eql(u8, k, "cursor_y")) {
+                    if (std.fmt.parseInt(u16, v, 10)) |cy| l.cursor_y = cy else |_| {}
+                } else if (std.mem.eql(u8, k, "cursor_shape")) {
+                    l.cursor_shape.set(v);
                 } else if (std.mem.eql(u8, k, "panel_bg")) {
                     l.panel_bg.set(v);
                 } else if (std.mem.eql(u8, k, "panel_bg2")) {
@@ -863,8 +929,7 @@ pub const PaneLayerStore = struct {
             }
             if (tbl.findLayerIdx(target)) |idx| {
                 tbl.draw_target = idx;
-                tbl.layers[idx].content_len = 0;
-                tbl.layers[idx].content_hash = 0;
+                tbl.layers[idx].clearContent();
                 self.dirty = true;
             }
         }
@@ -1296,9 +1361,10 @@ pub const PaneLayerProxy = struct {
 
                 if (caps.has_stack_ctx and is_child) {
                     if (!l.active or !l.vis or vp.w == 0 or vp.h == 0) continue;
-                    // Hide child if its inner parent layer is absent or hidden.
+                    // Hide child if its inner parent layer is absent, hidden, or occluded.
                     const pidx = tbl.findLayerIdx(l.parent.slice()) orelse continue;
                     if (!tbl.layers[pidx].active or !tbl.layers[pidx].vis) continue;
+                    if (tbl.layers[pidx].parent.len == 0 and computeOuterPlacement(&tbl.layers[pidx], vp, occluders) == null) continue;
                     eff_parent = formatOuterName(&parent_buf, vp.uuid, l.parent.slice());
                     out_x = l.rx;
                     out_y = l.ry;
@@ -1364,6 +1430,12 @@ pub const PaneLayerProxy = struct {
                 try writeCoordPx(&cw, "ry", out_y, l.ry_px);
                 try cw.print(";rw={d}c;rh={d}c", .{ out_w, out_h });
                 if (l.ty_pct != 0) try cw.print(";ty={d}%", .{l.ty_pct});
+                if (l.cursor_vis) {
+                    const shape_s = if (l.cursor_shape.len > 0) l.cursor_shape.slice() else "block";
+                    try cw.print(";cursor_vis=1;cursor_shape={s};cursor_x={d};cursor_y={d}", .{ shape_s, l.cursor_x, l.cursor_y });
+                } else if (l.local_coords) {
+                    try cw.writeAll(";cursor_vis=0");
+                }
                 if (l.fg_a) |fa| try cw.print(";fg_a={d}", .{fa});
                 if (l.bg_a) |ba| try cw.print(";bg_a={d}", .{ba});
                 if (use_uikit) {
@@ -1575,7 +1647,7 @@ test "PaneLayerStore translates cur anchor, clamps z, isolates alt-screen, and h
     const written1 = s1.buffered();
     try std.testing.expect(std.mem.indexOf(u8, written1, "44200;alloc;name=p.abcdef.oslo.prompt;z=-20;pin=1;quiet=1") != null);
     try std.testing.expect(std.mem.indexOf(u8, written1, "rx=41c;ry=5c;rw=40c;rh=2c") != null);
-    try std.testing.expect(std.mem.indexOf(u8, written1, "pad_x=2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, written1, "pad_x=3") != null);
 
     // No-op frame emits nothing.
     proxy.beginFrame();
@@ -1603,6 +1675,7 @@ test "PaneLayerStore translates cur anchor, clamps z, isolates alt-screen, and h
 test "PaneLayerStore snapshot roundtrips layers, pills, uikit, and overlay content" {
     const allocator = std.testing.allocator;
     var src = PaneLayerStore{};
+    defer src.deinit();
     _ = src.applyOsc44200("alloc;name=oslo.prompt;z=-15;pin=0;quiet=1", false, 0, 4, 20, 80, 24);
     _ = src.applyOsc44200(
         "cfg;layer=oslo.prompt;rx=0c;ry=cur-0c;rw=80c;rh=1c;panel_bg=bg+8;panel_a=76;backdrop_blur=14;pad_x=8;pad_y=2",
@@ -1625,6 +1698,7 @@ test "PaneLayerStore snapshot roundtrips layers, pills, uikit, and overlay conte
     defer allocator.free(encoded);
 
     var dst = try PaneLayerStore.decodeSnapshot(encoded);
+    defer dst.deinit();
     try std.testing.expect(dst.hasAny());
     try std.testing.expectEqualStrings("oslo.prompt", dst.main.layers[0].name.slice());
     try std.testing.expectEqual(@as(i64, 24), dst.main.layers[0].anchor_srow);
@@ -1711,4 +1785,22 @@ test "PaneLayerProxy preserves nested magi float hierarchy, parent links, and pi
     try std.testing.expect(std.mem.indexOf(u8, s, "layer=p.aabbcc.magi.float;z=20;pin=1;vis=1;parent=hexe.fcells.aabbcc;isolate=1;rx=5c;ry=4c;rw=40c;rh=12c") != null);
     try std.testing.expect(std.mem.indexOf(u8, s, "layer=p.aabbcc.magi.fcells;z=1;pin=1;vis=1;parent=p.aabbcc.magi.float;local=1;clip=1;rx=0c;ry=0c;rw=40c;rh=12c") != null);
     try std.testing.expect(std.mem.indexOf(u8, s, "layer=p.aabbcc.magi.ftitle;z=2;pin=1;vis=1;parent=p.aabbcc.magi.float;local=1;clip=1;rx=2c;ry=0c-18px;rw=12c;rh=1c;ty=-50%") != null);
+}
+
+test "PaneLayerStore captures large overlay cell payloads beyond 2 KiB without truncation" {
+    const allocator = std.testing.allocator;
+    var store = PaneLayerStore{};
+    defer store.deinit();
+    _ = store.applyOsc44200("alloc;name=magi.fcells;z=1;pin=1;quiet=1", true, 0, 0, 0, 80, 24);
+    store.applyOsc44201("use;layer=magi.fcells", true);
+    var big: [8192]u8 = undefined;
+    @memset(&big, 'X');
+    try std.testing.expect(store.captureOverlayBytes(&big, true));
+    store.applyOsc44201("end", true);
+    try std.testing.expectEqual(@as(usize, 8192), store.alt.layers[0].contentSlice().len);
+    const snap = try store.encodeSnapshot(allocator);
+    defer allocator.free(snap);
+    var roundtrip = try PaneLayerStore.decodeSnapshot(snap);
+    defer roundtrip.deinit();
+    try std.testing.expectEqual(@as(usize, 8192), roundtrip.alt.layers[0].contentSlice().len);
 }

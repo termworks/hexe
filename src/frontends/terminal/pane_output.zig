@@ -444,9 +444,9 @@ fn consumeLayerOsc(self: *Pane, code: u32, seq: []const u8) void {
                     const use_bel = seq.len > 0 and seq[seq.len - 1] == 0x07;
                     const reply = if (shared_outer_ext_caps.has_stack_ctx)
                         (if (use_bel)
-                            "\x1b]44200;have;1;max=127,z,name,parent,iso-stack,plane,panel-blur,cur,panel-grad\x07"
+                            "\x1b]44200;have;1;max=127,z,name,parent,iso-stack,overlay-cells,plane,panel-blur,cur,panel-grad\x07"
                         else
-                            "\x1b]44200;have;1;max=127,z,name,parent,iso-stack,plane,panel-blur,cur,panel-grad\x1b\\")
+                            "\x1b]44200;have;1;max=127,z,name,parent,iso-stack,overlay-cells,plane,panel-blur,cur,panel-grad\x1b\\")
                     else
                         (if (use_bel)
                             "\x1b]44200;have;1;max=63,z,name,parent,panel-blur,cur,panel-grad\x07"

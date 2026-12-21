@@ -653,6 +653,7 @@ fn dispatchSesVtFrame(ctx: SesVtDispatchContext, vt_event: frontend_core.VtFrame
             },
             .layers => {
                 if (core.pane_layers.PaneLayerStore.decodeSnapshot(payload)) |store| {
+                    pane.pane_layers.deinit();
                     pane.pane_layers = store;
                     pane.pane_layers.dirty = true;
                     state.needs_render = true;
