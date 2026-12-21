@@ -133,8 +133,9 @@ pub const StatusLayerState = struct {
     float_row_scratch: std.ArrayList(u8) = .empty,
     last_tab: ?usize = null,
     suppress_anim: bool = false,
+    float_pad_px: u8 = 0,
 
-    pub const MAX_SLOTS: usize = 48;
+    pub const MAX_SLOTS: usize = 64;
     pub const MAX_DIFF_ROWS: usize = 256;
 
     pub const SlotState = struct {
@@ -403,6 +404,8 @@ pub const StatusLayerState = struct {
         const slot = self.findOrAllocSlot(lname) orelse return;
         const name = regions.FixedStr.fromSlice(lname);
 
+        const pad_x_def: u8 = if (self.float_pad_px > 0) self.float_pad_px else 16;
+        const pad_y_def: u8 = if (self.float_pad_px > 0) self.float_pad_px else 10;
         const fb = regions.LayerChrome{
             .name = name,
             .z = if (focused) 28 else 20,
@@ -416,14 +419,19 @@ pub const StatusLayerState = struct {
             .border_a = if (focused) 60 else 20,
             .border_w = 1,
             .radius = 12,
-            .pad_x = 16,
-            .pad_y = 10,
+            .pad_x = pad_x_def,
+            .pad_y = pad_y_def,
             .shadow = 22,
             .shadow_dy = 6,
             .shadow_rgb = regions.FixedStr.fromSlice("#000000"),
             .shadow_a = if (focused) 52 else 34,
         };
         const chrome = if (chrome_opt) |co| mergeFallbackChrome(co, fb) else fb;
+        var uikit_chrome = chrome_opt orelse regions.LayerChrome{};
+        if (self.float_pad_px > 0) {
+            if (uikit_chrome.uikit.pad_x == null) uikit_chrome.uikit.pad_x = self.float_pad_px;
+            if (uikit_chrome.uikit.pad_y == null) uikit_chrome.uikit.pad_y = self.float_pad_px;
+        }
 
         slot.name = name;
         slot.parent_name = .{};
@@ -438,7 +446,7 @@ pub const StatusLayerState = struct {
         slot.dimmed = false;
         slot.unfocused = !focused;
         slot.chrome = chrome;
-        slot.uikit_chrome = chrome_opt orelse .{};
+        slot.uikit_chrome = uikit_chrome;
         slot.pill_count = 0;
         slot.ansi.clearRetainingCapacity();
 
@@ -957,6 +965,218 @@ pub const StatusLayerState = struct {
         );
     }
 
+    /// Stage a borderless OSC 44200/44600 tinted glass command block surface behind a command block's rows.
+    pub fn stageBlockCard(
+        self: *StatusLayerState,
+        name_slice: []const u8,
+        parent_slice: []const u8,
+        z: i32,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+        bg_tok: []const u8,
+        panel_a: u8,
+    ) void {
+        if (width == 0 or height == 0) return;
+        const slot = self.findOrAllocSlot(name_slice) orelse return;
+        const name = regions.FixedStr.fromSlice(name_slice);
+        const raw_bg = if (bg_tok.len > 0) bg_tok else "bg+5";
+
+        var chrome = regions.LayerChrome{
+            .name = name,
+            .z = z,
+            .pin = true,
+            .panel_bg = regions.FixedStr.fromSlice(raw_bg),
+            .panel_bg2 = regions.FixedStr.fromSlice(raw_bg),
+            .panel_grad = regions.FixedStr.fromSlice(""),
+            .panel_a = panel_a,
+            .backdrop_blur = 0,
+            .border = regions.FixedStr.fromSlice(""),
+            .border_a = 0,
+            .border_w = 0,
+            .radius = 0,
+            .pad_x = 10,
+            .pad_y = 3,
+            .shadow = 0,
+            .shadow_dy = 0,
+            .shadow_a = 0,
+        };
+        chrome.uikit = .{
+            .role = regions.FixedStr.fromSlice("prompt"),
+            .decor = regions.FixedStr.fromSlice("none"),
+            .bg = regions.FixedStr.fromSlice(bg_tok),
+            .panel_a = panel_a,
+            .blur = 0,
+            .border_a = 0,
+            .border_w = 0,
+            .pad_x = 10,
+            .pad_y = 3,
+            .shadow = 0,
+            .shadow_a = 0,
+        };
+
+        slot.name = name;
+        slot.parent_name = regions.FixedStr.fromSlice(parent_slice);
+        slot.parent_44200 = false;
+        slot.x = x;
+        slot.y = y;
+        slot.width = width;
+        slot.height = height;
+        slot.has_cells = false;
+        slot.ba_auto = false;
+        slot.cursor_vis = false;
+        slot.dimmed = false;
+        slot.unfocused = false;
+        slot.chrome = chrome;
+        slot.uikit_chrome = chrome;
+        slot.pill_count = 0;
+        slot.ansi.clearRetainingCapacity();
+
+        var h = std.hash.Wyhash.init(0xb10c44);
+        h.update(slot.name.slice());
+        h.update(slot.parent_name.slice());
+        h.update(std.mem.asBytes(&slot.x));
+        h.update(std.mem.asBytes(&slot.y));
+        h.update(std.mem.asBytes(&slot.width));
+        h.update(std.mem.asBytes(&slot.height));
+        hashLayerChrome(&h, &slot.chrome);
+        const digest = h.final();
+
+        slot.pending = true;
+        if (!slot.active or digest != slot.last_hash) {
+            slot.last_hash = digest;
+            slot.cfg_dirty = true;
+            slot.cells_dirty = false;
+            slot.delta_cells = false;
+            slot.dirty = true;
+        }
+    }
+
+    /// Stage a frosted prompt glass box (`role=prompt`, matching status bar/prompt with no float corners)
+    /// behind an active `modern` prompt composer.
+    pub fn stageModernPromptPopover(
+        self: *StatusLayerState,
+        name_slice: []const u8,
+        parent_slice: []const u8,
+        z: i32,
+        x: u16,
+        y: u16,
+        width: u16,
+        height: u16,
+    ) void {
+        if (width == 0 or height == 0) return;
+        const slot = self.findOrAllocSlot(name_slice) orelse return;
+        const name = regions.FixedStr.fromSlice(name_slice);
+
+        var chrome = regions.LayerChrome{
+            .name = name,
+            .z = z,
+            .pin = true,
+            .panel_bg = regions.FixedStr.fromSlice("bg+7"),
+            .panel_bg2 = regions.FixedStr.fromSlice("bg+3"),
+            .panel_grad = regions.FixedStr.fromSlice("v"),
+            .panel_a = 88,
+            .backdrop_blur = 14,
+            .border = regions.FixedStr.fromSlice("p1"),
+            .border_a = 14,
+            .border_w = 1,
+            .radius = 0,
+            .pad_x = 10,
+            .pad_y = 5,
+            .shadow = 12,
+            .shadow_dy = 3,
+            .shadow_a = 30,
+        };
+        chrome.uikit = .{
+            .role = regions.FixedStr.fromSlice("prompt"),
+            .decor = regions.FixedStr.fromSlice("none"),
+            .pad_x = 10,
+            .pad_y = 5,
+        };
+
+        slot.name = name;
+        slot.parent_name = regions.FixedStr.fromSlice(parent_slice);
+        slot.parent_44200 = false;
+        slot.x = x;
+        slot.y = y;
+        slot.width = width;
+        slot.height = height;
+        slot.has_cells = false;
+        slot.ba_auto = false;
+        slot.cursor_vis = false;
+        slot.dimmed = false;
+        slot.unfocused = false;
+        slot.chrome = chrome;
+        slot.uikit_chrome = chrome;
+        slot.pill_count = 0;
+        slot.ansi.clearRetainingCapacity();
+
+        var h = std.hash.Wyhash.init(0x9090e7);
+        h.update(slot.name.slice());
+        h.update(slot.parent_name.slice());
+        h.update(std.mem.asBytes(&slot.x));
+        h.update(std.mem.asBytes(&slot.y));
+        h.update(std.mem.asBytes(&slot.width));
+        h.update(std.mem.asBytes(&slot.height));
+        hashLayerChrome(&h, &slot.chrome);
+        const digest = h.final();
+
+        slot.pending = true;
+        if (!slot.active or digest != slot.last_hash) {
+            slot.last_hash = digest;
+            slot.cfg_dirty = true;
+            slot.cells_dirty = false;
+            slot.delta_cells = false;
+            slot.dirty = true;
+        }
+    }
+
+    /// Stage a frosted glass sticky command header (`role=header`) over row 0 when scrolled mid-block.
+    pub fn stageStickyGlassHeader(
+        self: *StatusLayerState,
+        name_slice: []const u8,
+        parent_slice: []const u8,
+        z: i32,
+        x: u16,
+        y: u16,
+        width: u16,
+        border_tok: []const u8,
+        border_a: u8,
+        ansi_bytes: []const u8,
+    ) void {
+        var chrome = regions.LayerChrome{};
+        chrome.uikit = .{
+            .role = regions.FixedStr.fromSlice("header"),
+            .border = regions.FixedStr.fromSlice(border_tok),
+            .border_a = border_a,
+            .pad_x = 10,
+            .pad_y = 2,
+        };
+        self.stageOverlayCardWithChrome(
+            name_slice,
+            parent_slice,
+            z,
+            x,
+            y,
+            width,
+            1,
+            border_tok,
+            border_a,
+            "bg+8",
+            "bg+3",
+            88,
+            16,
+            8,
+            10,
+            2,
+            false,
+            ansi_bytes,
+            &.{},
+            chrome,
+        );
+    }
+
     pub fn hasPendingWork(self: *const StatusLayerState) bool {
         for (self.slots) |slot| {
             if ((slot.active and !slot.pending) or (slot.pending and slot.dirty)) return true;
@@ -1092,9 +1312,13 @@ pub const StatusLayerState = struct {
                         const ui_role = if (slot.uikit_chrome.uikit.role.len > 0) slot.uikit_chrome.uikit.role.slice() else def_role;
                         const ui_state: []const u8 = if (slot.dimmed or slot.unfocused) "unfocused" else "focused";
                         try writer.print(
-                            "\x1b]44600;set;id={s};role={s};layer={s};z={d};state={s}{s}",
-                            .{ name, ui_role, name, c.z, ui_state, anim_tail },
+                            "\x1b]44600;set;id={s};role={s};layer={s}",
+                            .{ name, ui_role, name },
                         );
+                        if (slot.parent_name.len > 0) {
+                            try writer.print(";parent={s}", .{slot.parent_name.slice()});
+                        }
+                        try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, anim_tail });
                         try writeUikitOverrides(writer, &slot.uikit_chrome.uikit);
                         try writer.writeAll("\x1b\\");
                     }
@@ -1198,6 +1422,9 @@ pub const StatusLayerState = struct {
 
 fn uikitRoleForLayer(name: []const u8) ?[]const u8 {
     if (std.mem.startsWith(u8, name, "hexe.fcells")) return null;
+    if (std.mem.startsWith(u8, name, "hexe.blk.")) return "prompt";
+    if (std.mem.startsWith(u8, name, "hexe.prompt.")) return "prompt";
+    if (std.mem.startsWith(u8, name, "hexe.sticky.")) return "header";
     if (std.mem.eql(u8, name, "hexe.status")) return "bar";
     if (std.mem.startsWith(u8, name, "hexe.status.")) return "bar_island";
     if (std.mem.startsWith(u8, name, "hexe.ftitle") or std.mem.startsWith(u8, name, "hexe.float.tab")) return "pill";

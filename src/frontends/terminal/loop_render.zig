@@ -228,6 +228,9 @@ fn drawPaneRenderState(
     height: u16,
     stdout: std.Io.File,
     occluders: []const vt_bridge.Rect,
+    left_margin: u16,
+    right_margin: u16,
+    glass_blocks: bool,
 ) void {
     const root = renderer.vx.window();
     const win = root.child(.{
@@ -236,7 +239,13 @@ fn drawPaneRenderState(
         .width = width,
         .height = height,
     });
-    vt_bridge.drawRenderState(win, state, width, height, renderer.frame_arena.allocator(), &pane.vt, host_colors, &renderer.vx, stdout, occluders);
+    vt_bridge.drawRenderState(win, state, width, height, renderer.frame_arena.allocator(), &pane.vt, host_colors, &renderer.vx, stdout, occluders, glass_blocks);
+    if (!glass_blocks and (left_margin > 0 or right_margin > 0)) {
+        const row_slice = state.row_data.slice();
+        const available_rows = @min(@as(usize, height), row_slice.len);
+        const vblocks = core.blocks.analyzeViewport(&pane.vt, row_slice.items(.pin), available_rows, core.compat.milliTimestamp());
+        @import("block_render.zig").drawBlockFrameVaxis(root, x, y, width, left_margin, right_margin, vblocks, occluders);
+    }
 }
 
 /// Every visible float's outer rectangle, in the order they are drawn.
@@ -445,6 +454,10 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             z0_h.update(std.mem.asBytes(&p.width));
             z0_h.update(std.mem.asBytes(&p.height));
             z0_h.update(std.mem.asBytes(&p.vt_gen));
+            z0_h.update(std.mem.asBytes(&p.vt.blocks.hover_seq));
+            const hbtn_b: u8 = @intFromEnum(p.vt.blocks.hover_btn);
+            const cact_b: u8 = if (core.compat.milliTimestamp() < p.vt.blocks.copied_until_ms) @intFromEnum(p.vt.blocks.copied_btn) else 0;
+            z0_h.update(&[_]u8{ hbtn_b, cact_b });
             const scr_b: u8 = if (p.isScrolled()) 1 else 0;
             z0_h.update(&[_]u8{scr_b});
         }
@@ -470,6 +483,9 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             if (!std.mem.eql(u8, &pane.*.uuid, &zu)) continue;
         }
         if (z0_unchanged) {
+            if (use_glass_floats) {
+                @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, "", -12, 16);
+            }
             syncPaneLayers(state, pane.*, split_occluders, true, null, null);
             continue;
         }
@@ -477,7 +493,15 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             core.logging.logError("terminal", "failed to get split pane render state", err);
             continue;
         };
-        drawPaneRenderState(renderer, &state.host_colors, pane.*, render_state, pane.*.x, pane.*.y, pane.*.width, pane.*.height, stdout, split_occluders);
+        const split_left_m: u16 = if (pane.*.x == state.layout_x) @min(pane.*.x, 2) else 0;
+        const split_right_m: u16 = if (pane.*.x + pane.*.width == state.layout_x + state.layout_width)
+            @min(state.term_width -| (pane.*.x + pane.*.width), 2)
+        else
+            0;
+        drawPaneRenderState(renderer, &state.host_colors, pane.*, render_state, pane.*.x, pane.*.y, pane.*.width, pane.*.height, stdout, split_occluders, split_left_m, split_right_m, use_glass_floats);
+        if (use_glass_floats) {
+            @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, "", -12, 16);
+        }
 
         if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane.*)) |range| {
             mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.*.x, pane.*.y, pane.*.width, pane.*.height, range, state.config.selection_color);
@@ -602,7 +626,9 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
                 }
             }
 
-            drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, above);
+            const fl_left_m: u16 = @min(pane.x -| (state.paneBorderX(pane) + 1), 2);
+            const fl_right_m: u16 = @min((state.paneBorderX(pane) + state.paneBorderW(pane) -| 1) -| (pane.x + pane.width), 2);
+            drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, above, fl_left_m, fl_right_m, false);
 
             if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |range| {
                 mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.x, pane.y, pane.width, pane.height, range, state.config.selection_color);
@@ -676,7 +702,9 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
                 }
 
                 if (pane.getRenderState()) |render_state| {
-                    drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, &.{});
+                    const afl_left_m: u16 = @min(pane.x -| (state.paneBorderX(pane) + 1), 2);
+                    const afl_right_m: u16 = @min((state.paneBorderX(pane) + state.paneBorderW(pane) -| 1) -| (pane.x + pane.width), 2);
+                    drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, &.{}, afl_left_m, afl_right_m, false);
 
                     if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |range| {
                         mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.x, pane.y, pane.width, pane.height, range, state.config.selection_color);
@@ -966,6 +994,18 @@ fn stageGlassFloatOverlay(
     focused: bool,
 ) void {
     stageGlassFloatChrome(state, pane, label, family, focused);
+    {
+        var fpbuf: [32]u8 = undefined;
+        const fpname = std.fmt.bufPrint(&fpbuf, "hexe.float.{s}", .{pane.uuid[0..6]}) catch "hexe.float";
+        @import("block_render.zig").stagePaneBlockLayers(
+            &state.status_layers,
+            state.allocator,
+            pane,
+            fpname,
+            if (focused) 29 else 21,
+            if (focused) 31 else 23,
+        );
+    }
 
     const sel_opt: ?vt_bridge.LayerSelection = if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |r| .{
         .ax = r.a.x,
@@ -1105,6 +1145,7 @@ fn stageGlassFloatChrome(
         if (csnap.done) card_chrome = csnap.layer_chrome;
     }
 
+    state.status_layers.float_pad_px = state.outer_ext_caps.window_pad;
     state.status_layers.stageFloatCardEx(
         pane.uuid,
         pane.x,
@@ -1154,6 +1195,13 @@ fn stageGlassFloatChrome(
             if (rw > 0) {
                 const pill_w = @min(rw, inner_w);
                 const base_place = borders.floatTitlePlacement(bx, by, bw, bh, pos, pill_w);
+                const pad_px: u16 = state.outer_ext_caps.window_pad;
+                const ch_px: u16 = if (core.vt.cell_px.known and core.vt.cell_px.h > 0) core.vt.cell_px.h else 20;
+                const pad_rows_y: u16 = if (pad_px > ch_px) (pad_px -| (ch_px / 2)) / ch_px else 0;
+                const title_y: u16 = switch (pos) {
+                    .topleft, .topcenter, .topright => base_place.y -| pad_rows_y,
+                    .bottomleft, .bottomcenter, .bottomright => @min(base_place.y +| pad_rows_y, state.term_height -| 2),
+                };
                 const pill_x: u16 = switch (pos) {
                     .topleft, .bottomleft => pane.x,
                     .topcenter, .bottomcenter => pane.x + (pane.width -| pill_w) / 2,
@@ -1162,7 +1210,7 @@ fn stageGlassFloatChrome(
                 state.status_layers.stageFloatTitleRuns(
                     pane.uuid,
                     pill_x,
-                    base_place.y,
+                    title_y,
                     pill_w,
                     focused,
                     tsnap.runs,
@@ -1236,6 +1284,13 @@ fn stageGlassFloatChrome(
     w.writeAll("\x1b[0m") catch return;
     const pill_w = @min(@max(vis_w, 1), inner_w);
     const base_place = borders.floatTitlePlacement(bx, by, bw, bh, pos, pill_w);
+    const pad_px: u16 = state.outer_ext_caps.window_pad;
+    const ch_px: u16 = if (core.vt.cell_px.known and core.vt.cell_px.h > 0) core.vt.cell_px.h else 20;
+    const pad_rows_y: u16 = if (pad_px > ch_px) (pad_px -| (ch_px / 2)) / ch_px else 0;
+    const title_y: u16 = switch (pos) {
+        .topleft, .topcenter, .topright => base_place.y -| pad_rows_y,
+        .bottomleft, .bottomcenter, .bottomright => @min(base_place.y +| pad_rows_y, state.term_height -| 2),
+    };
     const pill_x: u16 = switch (pos) {
         .topleft, .bottomleft => pane.x,
         .topcenter, .bottomcenter => pane.x + (pane.width -| pill_w) / 2,
@@ -1244,7 +1299,7 @@ fn stageGlassFloatChrome(
     state.status_layers.stageFloatTitlePillEx(
         pane.uuid,
         pill_x,
-        base_place.y,
+        title_y,
         pill_w,
         focused,
         w.buffered(),

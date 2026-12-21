@@ -1,0 +1,109 @@
+# Command blocks
+
+Every shell command that emits standard `OSC 133` marks is wrapped in a bordered block with no
+solid background fill and two faded Nerd Font copy buttons (`[ 󰆍 | 󰆏 ]`) at the right end of its
+header — one to copy the command, one to copy the full output. When a long command scrolls past the
+top of the pane, row 0 pins a matching sticky header (`▴ <cmd> ... [ 󰆍 | 󰆏 ]`) so you can still see
+and copy it.
+
+Blocks render in two tiers automatically:
+
+- **`OSC 44200` / `44600` glass mode** (when the outer terminal advertises `ext_layers_44200` and
+  `hexe` layers are enabled): each command block is staged as a borderless tinted surface
+  (`hexe.blk.*`, `role=prompt`, `decor=none`, `border_w=0`) matching the prompt/statusbar panel
+  surface for ok commands and a subtle crimson wash (`#d4465c`, `panel_a=14`) for failed commands;
+  active `modern` prompts (`OSC 133;A;...;frame=1`) get a matching frosted prompt box
+  (`hexe.prompt.*`); scrolled blocks pin a frosted sticky header (`hexe.sticky.*`, `role=header`);
+  and copy confirmations show as frosted toasts (`role=toast`). Inside floats (`hexe.float.*`),
+  nested block surfaces attach via `parent=` and composite directly inside the float.
+- **Plain-ANSI fallback** (any other terminal, or `layer = "off"`): draws continuous Unicode rounded
+  box borders (`╭───[ cmd ]───[ 󰆍 | 󰆏 ]──╮`, `│ ... │`, `╰───╯`) and a bordered sticky header in
+  both tiled panes and floats, following the live terminal palette.
+
+## How it works
+
+Responsibilities are split cleanly along process boundaries:
+
+```
+pixy ──(ANSI + region JSON)──► oslo ──(standard OSC 133 A/B/C/D)──► hexe ──(boxes + copy clicks)──► term
+```
+
+- **The shell** (`oslo`, `zsh`, `fish`, `bash`) emits standard `OSC 133` lifecycle boundaries:
+  `A` (prompt start), `B` (input start), `C` (output start, optionally with `cmdline_url=...`),
+  and `D;<exit>` (command end).
+- **`hexe`'s embedded VT** (`src/core/vt.zig` → `src/core/blocks.zig`) records each `A → B → C → D`
+  cycle into a 256-entry ring buffer per pane (`BlockTracker`). If `OSC 133;C` carries `cmdline_url`,
+  that exact command string is stored (up to 1024 bytes); otherwise `extractCommandFromScreen`
+  recovers the `.input` cells from the VT and unwraps any leading `---[ <cmd> ]---` transcript rule.
+- **Viewport analysis** (`analyzeViewport`) walks the visible rows in `ghostty-vt`, maps each row to
+  its owning `BlockRecord`, trims trailing blank rows, detects whether a blank row directly below a
+  finished block can hold the bottom border (`╰───╯`), and populates `StickyHeader` when a block's
+  `.prompt` row is scrolled above row 0.
+- **Glass & ANSI rendering** (`src/frontends/terminal/block_render.zig`, `status_layers.zig`):
+  - In **`OSC 44200` glass mode**, clears transcript rule hyphens (`---`) and trailing clocks on the
+    header row, draws only the clean faded `[ 󰆍 | 󰆏 ]` copy buttons, and stages `hexe.blk.*`
+    (`role=card`, `panel_a=14`, `pad_x=10`, `pad_y=3`) plus `hexe.sticky.*` (`role=header`,
+    `backdrop_blur=16`) via `OSC 44200`/`44600`.
+  - In **plain-ANSI fallback**, draws the top horizontal rule (`─`, normalizing leading `---[` into
+    solid `───[`), the faded `[ 󰆍 | 󰆏 ]──` button group (`\u{f018d}` copy command, `\u{f018f}` copy
+    output), exterior margin walls (`╭ │ ╰`, `╮ │ ╯`), and bottom border (`╰───╯`). No duration/timer
+    pill is drawn in either mode, and block cells keep their original terminal background.
+- **Active `modern` prompt frame (`OSC 133;A;...;frame=1`):** when a shell emits `frame=1` on its
+  primary `OSC 133;A` mark (such as `oslo.prompt.style = "modern"`), `hexe` also wraps the active
+  prompt composer in a padded rounded box border (`╭───╮`, 1-column left/right margin padding,
+  `╰───╯`) using palette index `1`, while leaving `classic` 1-line prompts unframed.
+- **Mouse hover and click-to-copy** (`src/frontends/terminal/loop_mouse.zig`):
+  - Hovering either icon switches the cursor to `.pointer` and brightens that icon in the accent
+    colour (`index 1` for ok, rose for failed).
+  - Left-clicking `󰆍` copies the stored command; left-clicking `󰆏` extracts the block's full output
+    (including scrolled lines) via Ghostty's `selectOutput` + `selectionString` with a pin-walk
+    fallback. Both write to the host clipboard via flushed `OSC 52`, flash the clicked icon to `✓`
+    for 1.2 s, and show a `"Copied command"` / `"Copied output"` notification.
+
+## What makes it different
+
+Unlike terminal-native block UIs (such as Warp), command blocks here live in the multiplexer rather
+than the outer terminal or the shell. They therefore work over SSH, inside floats, and across any
+outer terminal that can display Unicode box drawing and `OSC 52` — without locking you into one
+terminal emulator or requiring custom prompt protocols.
+
+## Appearance
+
+Block borders follow the live 256-colour terminal palette (e.g. `lule` / `pywal`):
+
+| state | border & resting icons | hovered / copied icon |
+|---|---|---|
+| ok (`exit == 0`) | palette index `238` | palette index `1` (`✓` on copy) |
+| failed (`exit != 0`) | muted rose `rgb(148, 68, 86)` | bright rose `rgb(243, 139, 168)` |
+| running | muted amber `rgb(160, 142, 98)` | palette index `1` |
+
+When `hexe.mux.margin.x >= 2`, tiled panes get 1 full cell of inner horizontal padding between the
+vertical box walls and pane text (`╭─` / `│ ` / `╰─`). When `margin.x == 1` (or inside floats with
+`pad_x = 1`), the walls hug the inner margin cleanly without overwriting float borders.
+
+## What it cannot do
+
+- **Work without `OSC 133`.** Shells that never emit `OSC 133;A/C/D` leave `semantic_prompt.seen`
+  false and render as plain panes with no boxes.
+- **Draw in the alternate screen.** Full-screen TUIs (`nvim`, `less`, `htop`) bypass block analysis
+  completely.
+- **Draw exterior vertical walls on zero-margin edges.** Against an internal split divider or a
+  zero-margin edge (`margin.x == 0`), only the top rule, `[ 󰆍 | 󰆏 ]` buttons, and bottom border are
+  drawn so split borders and cell text are never overwritten.
+- **Keep commands longer than 1024 bytes in `BlockRecord`.** Longer commands are truncated at 1024
+  bytes when copied via `󰆍` (output copy via `󰆏` has no fixed cap and reads directly from the VT
+  scrollback).
+- **Render Nerd Font icons in fonts without them.** `󰆍` (`U+F018D`) and `󰆏` (`U+F018F`) require a
+  Nerd Font (v3) glyph set in the outer terminal.
+
+## Where it lives
+
+| path | what |
+|---|---|
+| `src/core/blocks.zig` | `BlockRecord`, `BlockTracker`, `analyzeViewport`, `extractCommandFromScreen` |
+| `src/core/vt.zig` | `onSemanticPrompt` feeding `OSC 133;A/B/C/D` into `BlockTracker` |
+| `src/frontends/terminal/block_render.zig` | ANSI box walls & glass card staging, faded `[ 󰆍 \| 󰆏 ]`, sticky header, hit-testing, command/output extraction |
+| `src/frontends/terminal/status_layers.zig` | `hexe.blk.*` (`role=card`) and `hexe.sticky.*` (`role=header`) `OSC 44200`/`44600` layer staging |
+| `src/frontends/terminal/vt_bridge.zig` | per-row block rendering in vaxis panes and glass float layers |
+| `src/frontends/terminal/loop_render.zig` | exterior margin frame drawing for splits and floats, hover/flash cache invalidation |
+| `src/frontends/terminal/loop_mouse.zig` | `.pointer` cursor shape, hover tracking, click-to-copy + flushed `OSC 52` |

@@ -25,6 +25,7 @@ reading twice.
 | [Floats](floats.md) | overlay panes with lifetimes: per-directory, sticky, exclusive, sandboxed |
 | [Keybindings](keybindings.md) | no prefix: chords, conditions, and what happens to the key afterwards |
 | [Reading what already happened](copy-and-search.md) | scrollback search, copy-mode, OSC 133 prompt marks |
+| [Command blocks](blocks.md) | OSC 133 boxed commands, sticky scrolled headers, and click-to-copy buttons |
 | [Overlays and popups](overlays.md) | notifications, questions, pickers, keycast, pane labels |
 | [Dictation](dictation.md) | speech to text as a tool hexe drives, and the sign that a mic is open |
 | [Images](images.md) | kitty and sixel in; kitty out, or half blocks where there are no graphics |

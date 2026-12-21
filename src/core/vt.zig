@@ -5,6 +5,7 @@ const palette_mod = @import("palette.zig");
 const blend_mod = @import("blend.zig");
 const stretch_mod = @import("stretch.zig");
 const sized_text_mod = @import("sized_text.zig");
+const blocks_mod = @import("blocks.zig");
 const logging = @import("logging.zig");
 const image_import = @import("image_import.zig");
 
@@ -164,6 +165,7 @@ pub const VT = struct {
     command_end_seq: u32 = 0,
     recent_exit_codes: [64]?i32 = @splat(null),
     recent_exit_count: usize = 0,
+    blocks: blocks_mod.BlockTracker = .{},
     vt_events: [32]VtEvent = undefined,
     vt_event_len: u8 = 0,
     /// When true, unsolicited OSC 52/5522 clipboard reads are served from cache.
@@ -388,6 +390,7 @@ pub const VT = struct {
         self.blend_state = .{};
         self.stretch = .{};
         self.sized_text = .{};
+        self.blocks.reset();
         self.pushVtEvent(.reset);
     }
 
@@ -397,6 +400,7 @@ pub const VT = struct {
             .prompt_start => {
                 self.command_running = false;
                 self.prompt_seq +%= 1;
+                self.blocks.onPromptStart(self.prompt_seq);
                 self.pushVtEvent(.prompt_start);
             },
             .input_start => {
@@ -404,9 +408,15 @@ pub const VT = struct {
             },
             .output_start => {
                 self.command_running = true;
+                var cmd_tmp: [blocks_mod.MAX_CMD_BYTES]u8 = undefined;
+                const cmd_slice = if (sp.command.len > 0)
+                    sp.command
+                else
+                    blocks_mod.extractCommandFromScreen(self, &cmd_tmp);
+                self.blocks.onOutputStart(cmd_slice, compat.milliTimestamp());
                 var ev: VtEvent = .{ .output_start = .{} };
-                const n = @min(sp.command.len, ev.output_start.cmd_buf.len);
-                if (n > 0) @memcpy(ev.output_start.cmd_buf[0..n], sp.command[0..n]);
+                const n = @min(cmd_slice.len, ev.output_start.cmd_buf.len);
+                if (n > 0) @memcpy(ev.output_start.cmd_buf[0..n], cmd_slice[0..n]);
                 ev.output_start.cmd_len = n;
                 self.pushVtEvent(ev);
             },
@@ -416,6 +426,7 @@ pub const VT = struct {
                 if (sp.exit_code) |code| self.last_exit_code = code;
                 self.recent_exit_codes[self.recent_exit_count % self.recent_exit_codes.len] = sp.exit_code;
                 self.recent_exit_count += 1;
+                self.blocks.onCommandEnd(sp.exit_code, compat.milliTimestamp());
                 self.pushVtEvent(.{ .command_end = .{ .exit_code = sp.exit_code } });
             },
             .invalid => {},
@@ -520,6 +531,7 @@ pub const VT = struct {
     /// state for sequences that arrive split across PTY reads.
     pub fn feed(self: *VT, data: []const u8) !void {
         self.render_state_dirty = true;
+        self.blocks.scanOsc133A(data);
         // Not straight to the stream: sixel has to be lifted out and decoded
         // here, because ghostty's VT drops DCS. Output carrying none reaches
         // the stream as the same slices it arrived in.
