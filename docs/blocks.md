@@ -10,9 +10,19 @@ Blocks render in two tiers automatically:
 
 - **`OSC 44200` / `44600` glass mode** (when the outer terminal advertises `ext_layers_44200` and
   `hexe` layers are enabled): each command block is staged as a borderless tinted surface
-  (`hexe.blk.*`, `role=prompt`, `decor=none`, `border_w=0`) matching the prompt/statusbar panel
-  surface for ok commands and a subtle crimson wash (`#d4465c`, `panel_a=14`) for failed commands;
-  active `modern` prompts (`OSC 133;A;...;frame=1`) get a matching frosted prompt box
+  (`hexe.blk.*`, `role=prompt`, `decor=none`, `border_w=0`) using theme palette tokens (`p1`–`p6`)
+  at low alpha (`7–10%`) by command category and exit status:
+  - Normal / read-only commands: neutral prompt/statusbar wash (`panel_a=46`)
+  - VCS (`git`, `gh`, `jj`, ...): subtle purple (`p5`, `panel_a=8`)
+  - Build / test / package (`cargo`, `zig`, `nix`, `oslo make`, `npm`, `pytest`, ...): subtle blue (`p4`, `panel_a=8`)
+  - Remote / containers / network (`ssh`, `docker`, `kubectl`, `curl`, ...): subtle cyan (`p6`, `panel_a=8`)
+  - Privileged / destructive (`sudo`, `rm`, `dd`, `chmod`, `kill`, `systemctl`, ...): subtle amber (`p3`, `panel_a=9`)
+  - Running commands: subtle amber (`p3`, `panel_a=7`)
+  - Cancelled (`exit 130` / `143`) and not-found (`exit 126` / `127`): muted amber (`p3`, `panel_a=8` / `10`)
+  - Failed (`exit != 0`): soft theme red (`p1`, `panel_a=8`)
+  - Custom overrides via `mux.blocks` in `init.lua` (`defaults`, `normal`, `running`, `failed`,
+    `cancelled`, `not_found`, and ordered `rules` matching `command`, `prefix`, `contains`, `exit`).
+  Active `modern` prompts (`OSC 133;A;...;frame=1`) get a matching frosted prompt box
   (`hexe.prompt.*`); scrolled blocks pin a frosted sticky header (`hexe.sticky.*`, `role=header`);
   and copy confirmations show as frosted toasts (`role=toast`). Inside floats (`hexe.float.*`),
   nested block surfaces attach via `parent=` and composite directly inside the float.
@@ -66,6 +76,33 @@ Unlike terminal-native block UIs (such as Warp), command blocks here live in the
 than the outer terminal or the shell. They therefore work over SSH, inside floats, and across any
 outer terminal that can display Unicode box drawing and `OSC 52` — without locking you into one
 terminal emulator or requiring custom prompt protocols.
+
+## Configuration (`mux.blocks`)
+
+Built-in category and exit-code tints are enabled by default in `OSC 44200`/`44600` glass mode.
+Override any tint or add ordered match rules in `init.lua`:
+
+```lua
+hexe.setup({
+  mux = {
+    blocks = {
+      defaults = true,
+      failed = { bg = "p1", alpha = 8 },
+      cancelled = { bg = "p3", alpha = 8 },
+      running = { bg = "p3", alpha = 7 },
+      normal = { bg = "", alpha = 46 },
+      rules = {
+        { command = "git,gh", bg = "p5", alpha = 9 },
+        { prefix = "oslo make", bg = "p4", alpha = 9 },
+        { contains = "prod", bg = "#c85a6a", alpha = 10 },
+        { exit = 127, bg = "p3", alpha = 10 },
+      },
+    },
+  },
+})
+```
+
+Each `bg` accepts any `term` palette token (`p0`–`p15`, `fg`, `bg`, `bg+N`, `idx:N`) or `#rrggbb`.
 
 ## Appearance
 
