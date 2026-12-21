@@ -1023,21 +1023,26 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
             }
             break :blk null;
         } else null;
+        var hover_block_seq: u32 = 0;
         var hover_seq: u32 = 0;
         var hover_btn: core.blocks.CopyButtonKind = .none;
         if (hit_pane) |hp| {
             const local = toLocalClamped(hp, ev.x, ev.y);
+            hover_block_seq = block_render.hitTestBlock(hp, local.x, local.y, now_ms);
             if (block_render.hitTestButton(hp, local.x, local.y, now_ms)) |hb| {
                 hover_seq = hb.block_seq;
                 hover_btn = hb.kind;
+                if (hover_block_seq == 0) hover_block_seq = hb.block_seq;
             }
         }
         var sp_it = state.currentLayout().splitIterator();
         while (sp_it.next()) |pp| {
             const p = pp.*;
+            const nbs: u32 = if (hit_pane == p) hover_block_seq else 0;
             const ns: u32 = if (hit_pane == p) hover_seq else 0;
             const nb: core.blocks.CopyButtonKind = if (hit_pane == p) hover_btn else .none;
-            if (p.vt.blocks.hover_seq != ns or p.vt.blocks.hover_btn != nb) {
+            if (p.vt.blocks.hover_block_seq != nbs or p.vt.blocks.hover_seq != ns or p.vt.blocks.hover_btn != nb) {
+                p.vt.blocks.hover_block_seq = nbs;
                 p.vt.blocks.hover_seq = ns;
                 p.vt.blocks.hover_btn = nb;
                 p.vt_gen +%= 1;
@@ -1045,9 +1050,11 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
             }
         }
         for (state.view.float_views.items) |fp| {
+            const nbs: u32 = if (hit_pane == fp) hover_block_seq else 0;
             const ns: u32 = if (hit_pane == fp) hover_seq else 0;
             const nb: core.blocks.CopyButtonKind = if (hit_pane == fp) hover_btn else .none;
-            if (fp.vt.blocks.hover_seq != ns or fp.vt.blocks.hover_btn != nb) {
+            if (fp.vt.blocks.hover_block_seq != nbs or fp.vt.blocks.hover_seq != ns or fp.vt.blocks.hover_btn != nb) {
+                fp.vt.blocks.hover_block_seq = nbs;
                 fp.vt.blocks.hover_seq = ns;
                 fp.vt.blocks.hover_btn = nb;
                 fp.vt_gen +%= 1;

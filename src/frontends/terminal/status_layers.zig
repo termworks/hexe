@@ -147,6 +147,7 @@ pub const StatusLayerState = struct {
         delta_cells: bool = false,
         scroll_dy: i16 = 0,
         has_cells: bool = true,
+        has_divider: bool = false,
         ba_auto: bool = false,
         cursor_vis: bool = false,
         cursor_x: u16 = 0,
@@ -163,6 +164,7 @@ pub const StatusLayerState = struct {
         x: u16 = 0,
         y: u16 = 0,
         y_px_off: i16 = 0,
+        h_px_off: i16 = 0,
         ty_pct: i16 = 0,
         width: u16 = 0,
         height: u16 = 1,
@@ -245,7 +247,9 @@ pub const StatusLayerState = struct {
             if (!slot.active and !slot.pending) {
                 slot.name = regions.FixedStr.fromSlice(name);
                 slot.y_px_off = 0;
+                slot.h_px_off = 0;
                 slot.ty_pct = 0;
+                slot.has_divider = false;
                 slot.last_hash = 0;
                 return slot;
             }
@@ -278,6 +282,7 @@ pub const StatusLayerState = struct {
         slot.width = width;
         slot.height = 1;
         slot.has_cells = false;
+        slot.has_divider = false;
         slot.ba_auto = false;
         slot.cursor_vis = false;
         slot.dimmed = modal_dim;
@@ -445,6 +450,7 @@ pub const StatusLayerState = struct {
         slot.width = width;
         slot.height = height;
         slot.has_cells = false;
+        slot.has_divider = false;
         slot.ba_auto = false;
         slot.cursor_vis = false;
         slot.dimmed = false;
@@ -1020,10 +1026,14 @@ pub const StatusLayerState = struct {
         z: i32,
         x: u16,
         y: u16,
+        y_px_off: i16,
+        h_px_off: i16,
         width: u16,
         height: u16,
+        pad_x: u8,
         bg_tok: []const u8,
         panel_a: u8,
+        has_divider: bool,
     ) void {
         if (width == 0 or height == 0) return;
         const slot = self.findOrAllocSlot(name_slice) orelse return;
@@ -1043,8 +1053,8 @@ pub const StatusLayerState = struct {
             .border_a = 0,
             .border_w = 0,
             .radius = 0,
-            .pad_x = 10,
-            .pad_y = 3,
+            .pad_x = pad_x,
+            .pad_y = 0,
             .shadow = 0,
             .shadow_dy = 0,
             .shadow_a = 0,
@@ -1057,8 +1067,8 @@ pub const StatusLayerState = struct {
             .blur = 0,
             .border_a = 0,
             .border_w = 0,
-            .pad_x = 10,
-            .pad_y = 3,
+            .pad_x = pad_x,
+            .pad_y = 0,
             .shadow = 0,
             .shadow_a = 0,
         };
@@ -1068,9 +1078,13 @@ pub const StatusLayerState = struct {
         slot.parent_44200 = false;
         slot.x = x;
         slot.y = y;
+        slot.y_px_off = y_px_off;
+        slot.h_px_off = h_px_off;
+        slot.ty_pct = 0;
         slot.width = width;
         slot.height = height;
         slot.has_cells = false;
+        slot.has_divider = has_divider;
         slot.ba_auto = false;
         slot.cursor_vis = false;
         slot.dimmed = false;
@@ -1085,8 +1099,11 @@ pub const StatusLayerState = struct {
         h.update(slot.parent_name.slice());
         h.update(std.mem.asBytes(&slot.x));
         h.update(std.mem.asBytes(&slot.y));
+        h.update(std.mem.asBytes(&slot.y_px_off));
+        h.update(std.mem.asBytes(&slot.h_px_off));
         h.update(std.mem.asBytes(&slot.width));
         h.update(std.mem.asBytes(&slot.height));
+        h.update(std.mem.asBytes(&slot.has_divider));
         hashLayerChrome(&h, &slot.chrome);
         const digest = h.final();
 
@@ -1111,6 +1128,7 @@ pub const StatusLayerState = struct {
         y: u16,
         width: u16,
         height: u16,
+        pad_x: u8,
     ) void {
         if (width == 0 or height == 0) return;
         const slot = self.findOrAllocSlot(name_slice) orelse return;
@@ -1129,7 +1147,7 @@ pub const StatusLayerState = struct {
             .border_a = 14,
             .border_w = 1,
             .radius = 0,
-            .pad_x = 10,
+            .pad_x = pad_x,
             .pad_y = 5,
             .shadow = 12,
             .shadow_dy = 3,
@@ -1138,7 +1156,7 @@ pub const StatusLayerState = struct {
         chrome.uikit = .{
             .role = regions.FixedStr.fromSlice("prompt"),
             .decor = regions.FixedStr.fromSlice("none"),
-            .pad_x = 10,
+            .pad_x = pad_x,
             .pad_y = 5,
         };
 
@@ -1150,6 +1168,7 @@ pub const StatusLayerState = struct {
         slot.width = width;
         slot.height = height;
         slot.has_cells = false;
+        slot.has_divider = false;
         slot.ba_auto = false;
         slot.cursor_vis = false;
         slot.dimmed = false;
@@ -1166,6 +1185,7 @@ pub const StatusLayerState = struct {
         h.update(std.mem.asBytes(&slot.y));
         h.update(std.mem.asBytes(&slot.width));
         h.update(std.mem.asBytes(&slot.height));
+        h.update(std.mem.asBytes(&slot.has_divider));
         hashLayerChrome(&h, &slot.chrome);
         const digest = h.final();
 
@@ -1188,6 +1208,7 @@ pub const StatusLayerState = struct {
         x: u16,
         y: u16,
         width: u16,
+        pad_x: u8,
         border_tok: []const u8,
         border_a: u8,
         ansi_bytes: []const u8,
@@ -1197,7 +1218,7 @@ pub const StatusLayerState = struct {
             .role = regions.FixedStr.fromSlice("header"),
             .border = regions.FixedStr.fromSlice(border_tok),
             .border_a = border_a,
-            .pad_x = 10,
+            .pad_x = pad_x,
             .pad_y = 2,
         };
         self.stageOverlayCardWithChrome(
@@ -1215,7 +1236,7 @@ pub const StatusLayerState = struct {
             88,
             16,
             8,
-            10,
+            pad_x,
             2,
             false,
             ansi_bytes,
@@ -1249,8 +1270,12 @@ pub const StatusLayerState = struct {
                     const del_anim: []const u8 = if (self.suppress_anim or std.mem.startsWith(u8, slot.name.slice(), "hexe.blk.")) ";anim=0" else "";
                     try writer.print("\x1b]44600;del;id={s}{s}\x1b\\", .{ slot.name.slice(), del_anim });
                 }
+                if (slot.has_divider and (caps.has_44103 or caps.has_44600)) {
+                    try writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{slot.name.slice()});
+                }
                 try writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()});
                 slot.active = false;
+                slot.has_divider = false;
                 slot.dirty = false;
                 slot.last_hash = 0;
                 slot.last_vt_gen = 0;
@@ -1364,10 +1389,23 @@ pub const StatusLayerState = struct {
                     }
                 }
             } else {
-                try writer.print(
-                    "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;vis=1;a=100",
-                    .{ name, c.z, slot.x, slot.y, slot.width, slot.height },
-                );
+                try writer.print("\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c", .{ name, c.z, slot.x });
+                if (slot.y_px_off > 0) {
+                    try writer.print(";ry={d}c+{d}px", .{ slot.y, slot.y_px_off });
+                } else if (slot.y_px_off < 0) {
+                    try writer.print(";ry={d}c-{d}px", .{ slot.y, -slot.y_px_off });
+                } else {
+                    try writer.print(";ry={d}c", .{slot.y});
+                }
+                try writer.print(";rw={d}c", .{slot.width});
+                if (slot.h_px_off > 0) {
+                    try writer.print(";rh={d}c+{d}px", .{ slot.height, slot.h_px_off });
+                } else if (slot.h_px_off < 0) {
+                    try writer.print(";rh={d}c-{d}px", .{ slot.height, -slot.h_px_off });
+                } else {
+                    try writer.print(";rh={d}c", .{slot.height});
+                }
+                try writer.writeAll(";vis=1;a=100");
                 if (caps.has_44600) {
                     try writer.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\");
                     if (uikitRoleForLayer(name)) |def_role| {
@@ -1384,6 +1422,15 @@ pub const StatusLayerState = struct {
                         try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, set_anim });
                         try writeUikitOverrides(writer, &slot.uikit_chrome.uikit);
                         try writer.writeAll("\x1b\\");
+                    }
+                    if ((caps.has_44103 or caps.has_44600) and std.mem.startsWith(u8, name, "hexe.blk.")) {
+                        try writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{name});
+                        if (slot.has_divider) {
+                            try writer.print(
+                                "\x1b]44103;hline;layer={s};x={d};y={d};len={d};edge=b;color=fg;alpha=26;px=1\x1b\\",
+                                .{ name, slot.x, slot.y, slot.width },
+                            );
+                        }
                     }
                 } else {
                     if (c.panel_bg.len > 0) try writer.print(";panel_bg={s}", .{c.panel_bg.slice()});
