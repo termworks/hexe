@@ -162,6 +162,8 @@ pub const StatusLayerState = struct {
         parent_44200: bool = false,
         x: u16 = 0,
         y: u16 = 0,
+        y_px_off: i16 = 0,
+        ty_pct: i16 = 0,
         width: u16 = 0,
         height: u16 = 1,
         dimmed: bool = false,
@@ -242,6 +244,8 @@ pub const StatusLayerState = struct {
         for (&self.slots) |*slot| {
             if (!slot.active and !slot.pending) {
                 slot.name = regions.FixedStr.fromSlice(name);
+                slot.y_px_off = 0;
+                slot.ty_pct = 0;
                 slot.last_hash = 0;
                 return slot;
             }
@@ -726,6 +730,34 @@ pub const StatusLayerState = struct {
         pills: []const regions.PillChrome,
         chrome_opt: ?regions.LayerChrome,
     ) void {
+        self.stageOverlayCardAligned(name_slice, parent_slice, z, x, y, 0, 0, width, height, border_tok, border_a, panel_bg, panel_bg2, panel_a, blur, radius, pad_x, pad_y, unfocused, ansi_bytes, pills, chrome_opt);
+    }
+
+    fn stageOverlayCardAligned(
+        self: *StatusLayerState,
+        name_slice: []const u8,
+        parent_slice: []const u8,
+        z: i32,
+        x: u16,
+        y: u16,
+        y_px_off: i16,
+        ty_pct: i16,
+        width: u16,
+        height: u16,
+        border_tok: []const u8,
+        border_a: u8,
+        panel_bg: []const u8,
+        panel_bg2: []const u8,
+        panel_a: u8,
+        blur: u8,
+        radius: u8,
+        pad_x: u8,
+        pad_y: u8,
+        unfocused: bool,
+        ansi_bytes: []const u8,
+        pills: []const regions.PillChrome,
+        chrome_opt: ?regions.LayerChrome,
+    ) void {
         if (width == 0 or height == 0) return;
         const slot = self.findOrAllocSlot(name_slice) orelse return;
         const name = regions.FixedStr.fromSlice(name_slice);
@@ -757,6 +789,8 @@ pub const StatusLayerState = struct {
         slot.parent_44200 = false;
         slot.x = x;
         slot.y = y;
+        slot.y_px_off = y_px_off;
+        slot.ty_pct = ty_pct;
         slot.width = width;
         slot.height = height;
         slot.has_cells = true;
@@ -776,6 +810,8 @@ pub const StatusLayerState = struct {
         h.update(slot.parent_name.slice());
         h.update(std.mem.asBytes(&slot.x));
         h.update(std.mem.asBytes(&slot.y));
+        h.update(std.mem.asBytes(&slot.y_px_off));
+        h.update(std.mem.asBytes(&slot.ty_pct));
         h.update(std.mem.asBytes(&slot.width));
         h.update(std.mem.asBytes(&slot.height));
         h.update(std.mem.asBytes(&slot.unfocused));
@@ -830,7 +866,7 @@ pub const StatusLayerState = struct {
         ansi_bytes: []const u8,
         pills: []const regions.PillChrome,
     ) void {
-        self.stageFloatTitlePillEx(uuid, x, y, width, focused, ansi_bytes, pills, null);
+        self.stageFloatTitlePillEx(uuid, x, y, 0, 0, width, focused, ansi_bytes, pills, null);
     }
 
     pub fn stageOverlayRunsWithChrome(
@@ -889,6 +925,8 @@ pub const StatusLayerState = struct {
         uuid: [32]u8,
         x: u16,
         y: u16,
+        y_px_off: i16,
+        ty_pct: i16,
         width: u16,
         focused: bool,
         runs: []const regions.Run,
@@ -901,13 +939,19 @@ pub const StatusLayerState = struct {
         const lname = std.fmt.bufPrint(&name_buf, "hexe.ftitle.{s}", .{uuid[0..6]}) catch "hexe.ftitle";
         var pbuf: [32]u8 = undefined;
         const pname = std.fmt.bufPrint(&pbuf, "hexe.float.{s}", .{uuid[0..6]}) catch "hexe.float";
-        self.stageOverlayRunsWithChrome(
+        self.float_row_scratch.clearRetainingCapacity();
+        self.float_row_scratch.appendSlice(self.allocator, "\x1b[1;1H") catch return;
+        encodeRunsAnsi(self.allocator, &self.float_row_scratch, runs, width, stale);
+        self.stageOverlayCardAligned(
             lname,
             pname,
             if (focused) 35 else 27,
             x,
             y,
+            y_px_off,
+            ty_pct,
             width,
+            1,
             if (focused) "p1" else "fg",
             if (focused) 58 else 18,
             if (focused) "bg+10" else "bg+6",
@@ -918,8 +962,7 @@ pub const StatusLayerState = struct {
             8,
             2,
             !focused,
-            runs,
-            stale,
+            self.float_row_scratch.items,
             pills,
             chrome_opt,
         );
@@ -930,6 +973,8 @@ pub const StatusLayerState = struct {
         uuid: [32]u8,
         x: u16,
         y: u16,
+        y_px_off: i16,
+        ty_pct: i16,
         width: u16,
         focused: bool,
         ansi_bytes: []const u8,
@@ -941,12 +986,14 @@ pub const StatusLayerState = struct {
         const lname = std.fmt.bufPrint(&name_buf, "hexe.ftitle.{s}", .{uuid[0..6]}) catch "hexe.ftitle";
         var pbuf: [32]u8 = undefined;
         const pname = std.fmt.bufPrint(&pbuf, "hexe.float.{s}", .{uuid[0..6]}) catch "hexe.float";
-        self.stageOverlayCardWithChrome(
+        self.stageOverlayCardAligned(
             lname,
             pname,
             if (focused) 35 else 27,
             x,
             y,
+            y_px_off,
+            ty_pct,
             width,
             1,
             if (focused) "p1" else "fg",
@@ -1237,10 +1284,25 @@ pub const StatusLayerState = struct {
                             .{ name, c.z, slot.parent_name.slice(), slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
                         );
                     } else {
-                        try writer.print(
-                            "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}",
-                            .{ name, c.z, slot.x, slot.y, slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
-                        );
+                        if (slot.y_px_off > 0) {
+                            try writer.print(
+                                "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c+{d}px;rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}",
+                                .{ name, c.z, slot.x, slot.y, slot.y_px_off, slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
+                            );
+                        } else if (slot.y_px_off < 0) {
+                            try writer.print(
+                                "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c-{d}px;rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}",
+                                .{ name, c.z, slot.x, slot.y, -slot.y_px_off, slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
+                            );
+                        } else {
+                            try writer.print(
+                                "\x1b]44200;cfg;layer={s};z={d};pin=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;local=1;clip=1;vis=1;a={d}",
+                                .{ name, c.z, slot.x, slot.y, slot.width, slot.height, @as(u8, if (slot.dimmed) 35 else 100) },
+                            );
+                        }
+                        if (slot.ty_pct != 0) {
+                            try writer.print(";ty={d}%", .{slot.ty_pct});
+                        }
                     }
                     if (slot.cursor_vis) {
                         const shape_str: []const u8 = switch (slot.cursor_shape) {
@@ -1694,4 +1756,26 @@ test "StatusLayerState OSC 44600 maps float card, skips fcells, and tags roles/f
     defer out2.deinit();
     try st.flush(&out2.writer, caps);
     try std.testing.expect(std.mem.indexOf(u8, out2.written(), "44600;set;id=hexe.status;role=bar;layer=hexe.status;z=40;state=focused;border_w=0;pad_x=2;pad_y=0\x1b\\") != null);
+}
+
+test "float title emits sub-cell border alignment offset" {
+    const alloc = std.testing.allocator;
+    var st = StatusLayerState.init(alloc);
+    defer st.deinit();
+    const caps: core.outer_caps.OuterExtOscCaps = .{ .has_44200 = true, .has_44600 = true };
+    const uuid = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee".*;
+
+    st.beginFrame();
+    st.stageFloatTitlePillEx(uuid, 10, 20, 36, -50, 12, true, "bottom", &.{}, null);
+    var out1: std.Io.Writer.Allocating = .init(alloc);
+    defer out1.deinit();
+    try st.flush(&out1.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, out1.written(), ";ry=20c+36px;rw=12c;rh=1c;local=1;clip=1;vis=1;a=100;ty=-50%;") != null);
+
+    st.beginFrame();
+    st.stageFloatTitlePillEx(uuid, 10, 4, -36, -50, 12, true, "top", &.{}, null);
+    var out2: std.Io.Writer.Allocating = .init(alloc);
+    defer out2.deinit();
+    try st.flush(&out2.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, out2.written(), ";ry=4c-36px;rw=12c;rh=1c;local=1;clip=1;vis=1;a=100;ty=-50%;") != null);
 }
