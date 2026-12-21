@@ -1,6 +1,6 @@
 .{
     .name = .hexa,
-    .version = "0.9.16",
+    .version = "0.9.17",
     .paths = .{
         "build.zig",
         "build.zig.zon",
