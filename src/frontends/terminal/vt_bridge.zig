@@ -741,6 +741,7 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     host_colors: ?*HostColors,
     selection: ?LayerSelection,
     scrolled: bool,
+    blocks_cfg: *const core.config.Config.BlocksConfig,
 ) FloatDiffResult {
     out.clearRetainingCapacity();
     const MAX_REASONABLE_ROWS: usize = 10_000;
@@ -961,7 +962,7 @@ pub fn encodeRenderStateDiffToLayerAnsi(
                 reverse_screen,
                 null,
             );
-            block_render.appendBlockRowAnsi(row_scratch, alloc, yi, cols, scrolled, true, cells_slice.items(.raw), binfo, &vt.blocks, now_ms);
+            block_render.appendBlockRowAnsi(row_scratch, alloc, yi, cols, scrolled, true, cells_slice.items(.raw), binfo, &vt.blocks, blocks_cfg, now_ms);
         }
         if (yi == 0 and scrolled and width >= 10) {
             var sbuf: [64]u8 = undefined;

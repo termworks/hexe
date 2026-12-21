@@ -344,6 +344,7 @@ pub const ViewportBlocks = struct {
     enabled: bool = false,
     rows: [256]RowBlockInfo = @splat(.{}),
     row_count: usize = 0,
+    has_above: bool = false,
     sticky: ?StickyHeader = null,
     sig: u64 = 0,
 };
@@ -398,13 +399,16 @@ pub fn analyzeViewport(
         }
     }
 
+    var has_above = false;
     var has_prompt_above = false;
     {
         var up = row_pins[0].rowIterator(.left_up, null);
         _ = up.next();
         while (up.next()) |pin| {
+            if (!has_above and !rowIsBlank(pin)) has_above = true;
             if (pin.rowAndCell().row.semantic_prompt == .prompt) {
                 has_prompt_above = true;
+                has_above = true;
                 break;
             }
         }
@@ -503,23 +507,9 @@ pub fn analyzeViewport(
         }
     }
 
-    // Sticky header on row 0 when scrolled mid-block.
-    if (has_prompt_above and !out.rows[0].is_start and isBlockKind(out.rows[0].kind)) {
-        if (vt.blocks.fromNewest(idx_from_newest)) |rec| {
-            var sh: StickyHeader = .{
-                .kind = recordKind(rec),
-                .block_seq = rec.seq,
-                .exit_code = rec.exit_code,
-                .duration_ms = rec.durationMs(now_ms),
-            };
-            const shown = @min(rec.cmd_len, sh.cmd_buf.len);
-            if (shown > 0) @memcpy(sh.cmd_buf[0..shown], rec.cmd_buf[0..shown]);
-            sh.cmd_len = @intCast(shown);
-            out.sticky = sh;
-            h.update(&[_]u8{ 0x57, @intFromEnum(sh.kind) });
-            h.update(sh.cmd());
-        }
-    }
+    // Mark overflow above viewport for dashed continuation rules (no sticky row covering row 0).
+    out.has_above = has_above or has_prompt_above;
+    if (out.has_above) h.update(&[_]u8{0x58});
 
     // Annotate each visible block's end row, first non-blank output row, and dedicated bottom border row.
     var r: usize = 0;
