@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.21] - 2026-12-21
+
+### <!-- 0 -->⛰️  Features
+
+- Use stacking contexts for floats
+
 ## [0.9.20] - 2026-12-21
 
 ### <!-- 4 -->⚡ Performance
