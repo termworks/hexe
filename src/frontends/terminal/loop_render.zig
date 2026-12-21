@@ -1158,12 +1158,29 @@ fn stageGlassFloatChrome(
 
     const style = state.paneFloatStyle(pane);
     const pos: core.FloatStylePosition = if (style) |s| (s.position orelse return) else .bottomright;
-    const bx = state.paneBorderX(pane);
-    const by = state.paneBorderY(pane);
     const bw = state.paneBorderW(pane);
-    const bh = state.paneBorderH(pane);
     const inner_w = borders.floatTitleInnerWidth(bw);
     if (inner_w == 0) return;
+
+    const float_pad_y: i16 = blk: {
+        if (card_chrome) |cc| {
+            if (state.outer_ext_caps.has_44600) {
+                if (cc.uikit.pad_y) |py| break :blk @intCast(py);
+            } else {
+                if (cc.pad_y) |py| break :blk @intCast(py);
+            }
+        }
+        if (state.outer_ext_caps.window_pad > 0) break :blk @intCast(state.outer_ext_caps.window_pad);
+        break :blk if (state.outer_ext_caps.has_44600) 6 else 10;
+    };
+    const title_y: u16 = switch (pos) {
+        .topleft, .topcenter, .topright => pane.y,
+        .bottomleft, .bottomcenter, .bottomright => pane.y + pane.height,
+    };
+    const title_y_px: i16 = switch (pos) {
+        .topleft, .topcenter, .topright => -float_pad_y,
+        .bottomleft, .bottomcenter, .bottomright => float_pad_y,
+    };
 
     var title_chrome: ?core.regions.LayerChrome = null;
     if (core.regions.active) |registry| {
@@ -1194,14 +1211,6 @@ fn stageGlassFloatChrome(
             const rw = statusbar.runsWidth(tsnap.runs);
             if (rw > 0) {
                 const pill_w = @min(rw, inner_w);
-                const base_place = borders.floatTitlePlacement(bx, by, bw, bh, pos, pill_w);
-                const pad_px: u16 = state.outer_ext_caps.window_pad;
-                const ch_px: u16 = if (core.vt.cell_px.known and core.vt.cell_px.h > 0) core.vt.cell_px.h else 20;
-                const pad_rows_y: u16 = if (pad_px > ch_px) (pad_px -| (ch_px / 2)) / ch_px else 0;
-                const title_y: u16 = switch (pos) {
-                    .topleft, .topcenter, .topright => base_place.y -| pad_rows_y,
-                    .bottomleft, .bottomcenter, .bottomright => @min(base_place.y +| pad_rows_y, state.term_height -| 2),
-                };
                 const pill_x: u16 = switch (pos) {
                     .topleft, .bottomleft => pane.x,
                     .topcenter, .bottomcenter => pane.x + (pane.width -| pill_w) / 2,
@@ -1211,6 +1220,8 @@ fn stageGlassFloatChrome(
                     pane.uuid,
                     pill_x,
                     title_y,
+                    title_y_px,
+                    -50,
                     pill_w,
                     focused,
                     tsnap.runs,
@@ -1283,14 +1294,6 @@ fn stageGlassFloatChrome(
     }
     w.writeAll("\x1b[0m") catch return;
     const pill_w = @min(@max(vis_w, 1), inner_w);
-    const base_place = borders.floatTitlePlacement(bx, by, bw, bh, pos, pill_w);
-    const pad_px: u16 = state.outer_ext_caps.window_pad;
-    const ch_px: u16 = if (core.vt.cell_px.known and core.vt.cell_px.h > 0) core.vt.cell_px.h else 20;
-    const pad_rows_y: u16 = if (pad_px > ch_px) (pad_px -| (ch_px / 2)) / ch_px else 0;
-    const title_y: u16 = switch (pos) {
-        .topleft, .topcenter, .topright => base_place.y -| pad_rows_y,
-        .bottomleft, .bottomcenter, .bottomright => @min(base_place.y +| pad_rows_y, state.term_height -| 2),
-    };
     const pill_x: u16 = switch (pos) {
         .topleft, .bottomleft => pane.x,
         .topcenter, .bottomcenter => pane.x + (pane.width -| pill_w) / 2,
@@ -1300,6 +1303,8 @@ fn stageGlassFloatChrome(
         pane.uuid,
         pill_x,
         title_y,
+        title_y_px,
+        -50,
         pill_w,
         focused,
         w.buffered(),

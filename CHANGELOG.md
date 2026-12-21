@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.17] - 2026-12-21
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Center title pill on float border line
+
 ## [0.9.16] - 2026-12-21
 
 ### <!-- 0 -->⛰️  Features
