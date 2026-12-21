@@ -162,6 +162,7 @@ pub const StatusLayerState = struct {
         name: regions.FixedStr = .{},
         parent_name: regions.FixedStr = .{},
         parent_44200: bool = false,
+        isolate: bool = false,
         parent_local_x: u16 = 0,
         parent_local_y: u16 = 0,
         x: u16 = 0,
@@ -251,6 +252,7 @@ pub const StatusLayerState = struct {
                 slot.name = regions.FixedStr.fromSlice(name);
                 slot.parent_name = .{};
                 slot.parent_44200 = false;
+                slot.isolate = false;
                 slot.parent_local_x = 0;
                 slot.parent_local_y = 0;
                 slot.y_px_off = 0;
@@ -284,6 +286,7 @@ pub const StatusLayerState = struct {
         slot.name = name;
         slot.parent_name = .{};
         slot.parent_44200 = false;
+        slot.isolate = false;
         slot.x = x;
         slot.y = y;
         slot.width = width;
@@ -349,6 +352,7 @@ pub const StatusLayerState = struct {
         slot.name = chrome.name;
         slot.parent_name = .{};
         slot.parent_44200 = false;
+        slot.isolate = false;
         slot.x = x;
         slot.y = y;
         slot.width = width;
@@ -467,6 +471,7 @@ pub const StatusLayerState = struct {
         slot.name = name;
         slot.parent_name = .{};
         slot.parent_44200 = false;
+        slot.isolate = self.stack_ctx;
         slot.parent_local_x = 0;
         slot.parent_local_y = 0;
         slot.x = x;
@@ -486,6 +491,7 @@ pub const StatusLayerState = struct {
 
         var h = std.hash.Wyhash.init(0xf10a7);
         h.update(slot.name.slice());
+        h.update(&[_]u8{if (slot.isolate) 1 else 0});
         h.update(std.mem.asBytes(&slot.x));
         h.update(std.mem.asBytes(&slot.y));
         h.update(std.mem.asBytes(&slot.width));
@@ -582,10 +588,12 @@ pub const StatusLayerState = struct {
         const slot = prep.slot;
         const want_z: i32 = if (self.stack_ctx) 2 else if (focused) 30 else 22;
         const cfg_changed = !slot.active or prep.full_repaint or
+            slot.isolate != self.stack_ctx or
             slot.chrome.z != want_z or
             slot.cursor_vis != cursor_vis or
             (cursor_vis and (slot.cursor_x != cursor_x or slot.cursor_y != cursor_y or slot.cursor_shape != cursor_shape));
 
+        slot.isolate = self.stack_ctx;
         slot.x = x;
         slot.y = y;
         slot.width = width;
@@ -672,6 +680,7 @@ pub const StatusLayerState = struct {
         slot.name = name;
         slot.parent_name = regions.FixedStr.fromSlice(pname);
         slot.parent_44200 = true;
+        slot.isolate = self.stack_ctx;
         slot.parent_local_x = 0;
         slot.parent_local_y = 0;
         slot.x = x;
@@ -694,6 +703,7 @@ pub const StatusLayerState = struct {
 
         var h = std.hash.Wyhash.init(0xfce115);
         h.update(slot.name.slice());
+        h.update(&[_]u8{if (slot.isolate) 1 else 0});
         h.update(std.mem.asBytes(&slot.x));
         h.update(std.mem.asBytes(&slot.y));
         h.update(std.mem.asBytes(&slot.width));
@@ -825,6 +835,7 @@ pub const StatusLayerState = struct {
         slot.name = name;
         slot.parent_name = regions.FixedStr.fromSlice(parent_slice);
         slot.parent_44200 = parent_44200 and parent_slice.len > 0;
+        slot.isolate = false;
         slot.parent_local_x = local_x;
         slot.parent_local_y = local_y;
         slot.x = x;
@@ -1140,6 +1151,7 @@ pub const StatusLayerState = struct {
         slot.name = name;
         slot.parent_name = regions.FixedStr.fromSlice(parent_slice);
         slot.parent_44200 = self.stack_ctx and parent_slice.len > 0;
+        slot.isolate = false;
         slot.parent_local_x = 0;
         slot.parent_local_y = local_y;
         slot.x = x;
@@ -1232,6 +1244,7 @@ pub const StatusLayerState = struct {
         slot.name = name;
         slot.parent_name = regions.FixedStr.fromSlice(parent_slice);
         slot.parent_44200 = self.stack_ctx and parent_slice.len > 0;
+        slot.isolate = false;
         slot.parent_local_x = 0;
         slot.parent_local_y = local_y;
         slot.x = x;
@@ -1400,7 +1413,8 @@ pub const StatusLayerState = struct {
         const name = slot.name.slice();
         const c = slot.chrome;
         if (!slot.active) {
-            try writer.print("\x1b]44200;alloc;name={s};z={d};pin=1;quiet=1\x1b\\", .{ name, c.z });
+            const iso: []const u8 = if (slot.isolate) ";isolate=1" else "";
+            try writer.print("\x1b]44200;alloc;name={s};z={d};pin=1{s};quiet=1\x1b\\", .{ name, c.z, iso });
             slot.active = true;
         }
 
@@ -1416,6 +1430,9 @@ pub const StatusLayerState = struct {
                 try writer.print("\x1b]44200;cfg;layer={s};z={d};pin=1", .{ name, c.z });
                 if (use_parent_geom) {
                     try writer.print(";parent={s}", .{slot.parent_name.slice()});
+                }
+                if (slot.isolate) {
+                    try writer.writeAll(";isolate=1");
                 }
                 try writer.print(";rx={d}c", .{gx});
                 if (slot.y_px_off > 0) {
@@ -1495,6 +1512,9 @@ pub const StatusLayerState = struct {
             try writer.print("\x1b]44200;cfg;layer={s};z={d};pin=1", .{ name, c.z });
             if (use_parent_geom) {
                 try writer.print(";parent={s}", .{slot.parent_name.slice()});
+            }
+            if (slot.isolate) {
+                try writer.writeAll(";isolate=1");
             }
             try writer.print(";rx={d}c", .{gx});
             if (slot.y_px_off > 0) {
@@ -1963,11 +1983,11 @@ test "StatusLayerState stack_ctx parents float children and supports MRU float Z
     try st.flush(&out.writer, caps);
     const w = out.written();
 
-    try std.testing.expect(std.mem.indexOf(u8, w, "alloc;name=hexe.float.111111;z=20") != null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "alloc;name=hexe.float.222222;z=21") != null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "alloc;name=hexe.float.333333;z=22") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "alloc;name=hexe.float.111111;z=20;pin=1;isolate=1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "alloc;name=hexe.float.222222;z=21;pin=1;isolate=1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "alloc;name=hexe.float.333333;z=22;pin=1;isolate=1") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.blk.111111.1;z=1;pin=1;parent=hexe.float.111111;rx=0c;ry=2c-3px;rw=40c;rh=3c+6px") != null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.fcells.111111;z=2;pin=1;parent=hexe.float.111111;rx=0c;ry=0c") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.fcells.111111;z=2;pin=1;parent=hexe.float.111111;isolate=1;rx=0c;ry=0c") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.ftitle.111111;z=10;pin=1;parent=hexe.float.111111;rx=30c;ry=14c+10px;rw=10c;rh=1c;local=1;clip=1;vis=1;a=100;ty=-50%;") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.ftitle.333333;z=10;pin=1;parent=hexe.float.333333;rx=30c;ry=0c-10px;rw=10c;rh=1c;local=1;clip=1;vis=1;a=100;ty=-50%;") != null);
     // Parent floats emitted before parented children.

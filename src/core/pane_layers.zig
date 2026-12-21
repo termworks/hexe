@@ -72,7 +72,7 @@ pub const PaneLayer = struct {
     id: u8 = 0,
     name: FixedStr(32) = .{},
     parent: FixedStr(32) = .{},
-    isolate: bool = true,
+    isolate: bool = false,
     z: i16 = -15,
     pin: bool = false,
     vis: bool = true,
@@ -605,7 +605,7 @@ pub const PaneLayerStore = struct {
             var name: FixedStr(32) = .{};
             var parent: FixedStr(32) = .{};
             var has_parent: bool = false;
-            var isolate: bool = true;
+            var isolate: bool = false;
             var has_isolate: bool = false;
             var z: i16 = -15;
             var has_z: bool = false;
@@ -1222,7 +1222,7 @@ pub const PaneLayerProxy = struct {
         var slot = &self.slots[found.idx];
         slot.seen = true;
         if (found.created) {
-            try appendFmt(&self.pending, allocator, "\x1b]44200;alloc;name={s};z=0;pin=1;quiet=1\x1b\\", .{cname});
+            try appendFmt(&self.pending, allocator, "\x1b]44200;alloc;name={s};z=0;pin=1;isolate=1;quiet=1\x1b\\", .{cname});
             slot.cfg_hash = 0;
             slot.content_hash = 0;
             slot.shader_hash = 0;
@@ -1233,7 +1233,7 @@ pub const PaneLayerProxy = struct {
         var cbuf: [160]u8 = undefined;
         const cslice = std.fmt.bufPrint(
             &cbuf,
-            "layer={s};z=0;pin=1;vis=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;clip=1;panel_a=0;backdrop_blur=0",
+            "layer={s};z=0;pin=1;isolate=1;vis=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;clip=1;panel_a=0;backdrop_blur=0",
             .{ cname, vp.x, vp.y, vp.w, vp.h },
         ) catch return cname;
         const ch = hashBytes(cslice);
@@ -1342,7 +1342,8 @@ pub const PaneLayerProxy = struct {
                     clampPaneZ(l.z);
 
                 if (found.created) {
-                    try appendFmt(&self.pending, allocator, "\x1b]44200;alloc;name={s};z={d};pin=1;quiet=1\x1b\\", .{ outer_name, eff_z });
+                    const iso: []const u8 = if (caps.has_stack_ctx and l.isolate) ";isolate=1" else "";
+                    try appendFmt(&self.pending, allocator, "\x1b]44200;alloc;name={s};z={d};pin=1{s};quiet=1\x1b\\", .{ outer_name, eff_z, iso });
                     slot.cfg_hash = 0;
                     slot.content_hash = 0;
                     slot.shader_hash = 0;
@@ -1357,7 +1358,7 @@ pub const PaneLayerProxy = struct {
                 var cw = std.Io.Writer.fixed(&cfg_buf);
                 try cw.print("layer={s};z={d};pin=1;vis=1", .{ outer_name, eff_z });
                 if (eff_parent.len > 0) try cw.print(";parent={s}", .{eff_parent});
-                if (caps.has_stack_ctx and !l.isolate) try cw.writeAll(";isolate=0");
+                if (caps.has_stack_ctx and l.isolate) try cw.writeAll(";isolate=1");
                 if (l.local_coords or l.content_len > 0) try cw.writeAll(";local=1;clip=1");
                 try writeCoordPx(&cw, "rx", out_x, l.rx_px);
                 try writeCoordPx(&cw, "ry", out_y, l.ry_px);
@@ -1679,8 +1680,8 @@ test "PaneLayerProxy preserves relative overlay z order inside glass float" {
 test "PaneLayerProxy preserves nested magi float hierarchy, parent links, and pixel offsets under stack-ctx" {
     const allocator = std.testing.allocator;
     var store = PaneLayerStore{};
-    _ = store.applyOsc44200("alloc;name=magi.float;plane=float;pin=1;quiet=1", true, 0, 0, 0, 60, 24);
-    _ = store.applyOsc44200("cfg;layer=magi.float;plane=float;rx=5c;ry=4c;rw=40c;rh=12c;vis=1", true, 0, 0, 0, 60, 24);
+    _ = store.applyOsc44200("alloc;name=magi.float;plane=float;isolate=1;pin=1;quiet=1", true, 0, 0, 0, 60, 24);
+    _ = store.applyOsc44200("cfg;layer=magi.float;plane=float;isolate=1;rx=5c;ry=4c;rw=40c;rh=12c;vis=1", true, 0, 0, 0, 60, 24);
     _ = store.applyOsc44200("alloc;name=magi.fcells;parent=magi.float;z=1;pin=1;quiet=1", true, 0, 0, 0, 60, 24);
     _ = store.applyOsc44200("cfg;layer=magi.fcells;parent=magi.float;z=1;rx=0c;ry=0c;rw=40c;rh=12c;local=1;clip=1;vis=1", true, 0, 0, 0, 60, 24);
     _ = store.applyOsc44200("alloc;name=magi.ftitle;parent=magi.float;z=2;pin=1;quiet=1", true, 0, 0, 0, 60, 24);
@@ -1707,7 +1708,7 @@ test "PaneLayerProxy preserves nested magi float hierarchy, parent links, and pi
     var w = std.Io.Writer.fixed(&out);
     try proxy.endFrameAndFlush(&w);
     const s = w.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, s, "layer=p.aabbcc.magi.float;z=20;pin=1;vis=1;parent=hexe.fcells.aabbcc;rx=5c;ry=4c;rw=40c;rh=12c") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s, "layer=p.aabbcc.magi.float;z=20;pin=1;vis=1;parent=hexe.fcells.aabbcc;isolate=1;rx=5c;ry=4c;rw=40c;rh=12c") != null);
     try std.testing.expect(std.mem.indexOf(u8, s, "layer=p.aabbcc.magi.fcells;z=1;pin=1;vis=1;parent=p.aabbcc.magi.float;local=1;clip=1;rx=0c;ry=0c;rw=40c;rh=12c") != null);
     try std.testing.expect(std.mem.indexOf(u8, s, "layer=p.aabbcc.magi.ftitle;z=2;pin=1;vis=1;parent=p.aabbcc.magi.float;local=1;clip=1;rx=2c;ry=0c-18px;rw=12c;rh=1c;ty=-50%") != null);
 }

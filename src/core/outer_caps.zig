@@ -92,7 +92,7 @@ pub const OuterExtOscCaps = struct {
                 while (it.next()) |feat| {
                     if (std.mem.eql(u8, feat, "cur")) self.has_cur_anchor = true;
                     if (std.mem.eql(u8, feat, "panel-grad")) self.has_panel_grad = true;
-                    if (std.mem.eql(u8, feat, "stack-ctx")) self.has_stack_ctx = true;
+                    if (std.mem.eql(u8, feat, "iso-stack")) self.has_stack_ctx = true;
                 }
             }
             return true;
