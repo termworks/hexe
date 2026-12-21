@@ -9,6 +9,7 @@ pub const OuterExtOscCaps = struct {
     has_44700: bool = false,
     has_cur_anchor: bool = false,
     has_panel_grad: bool = false,
+    window_pad: u8 = 0,
     uikit_have_buf: [96]u8 = undefined,
     uikit_have_len: u8 = 0,
 
@@ -67,6 +68,15 @@ pub const OuterExtOscCaps = struct {
             const n = @min(body.len, self.uikit_have_buf.len);
             @memcpy(self.uikit_have_buf[0..n], body[0..n]);
             self.uikit_have_len = @intCast(n);
+            if (parseUikitPad(body["44600;have;".len..])) |px| {
+                self.window_pad = px;
+            }
+            return true;
+        }
+        if (std.mem.startsWith(u8, body, "44600;ev;id=_theme;")) {
+            if (parseUikitPad(body["44600;ev;id=_theme;".len..])) |px| {
+                self.window_pad = px;
+            }
             return true;
         }
         if (std.mem.startsWith(u8, body, "44200;have;")) {
@@ -101,6 +111,17 @@ pub const OuterExtOscCaps = struct {
     }
 };
 
+fn parseUikitPad(rest: []const u8) ?u8 {
+    var it = std.mem.splitScalar(u8, rest, ';');
+    while (it.next()) |tok| {
+        if (std.mem.startsWith(u8, tok, "pad=")) {
+            const n = std.fmt.parseInt(u16, tok["pad=".len..], 10) catch continue;
+            return @intCast(@min(n, 128));
+        }
+    }
+    return null;
+}
+
 test "OuterExtOscCaps parses TERM_EXT_OSC and OSC replies" {
     var caps = OuterExtOscCaps.parseTermExtOsc("44000:1,44102:1,44200:1,44300:1");
     try std.testing.expect(caps.has_44200);
@@ -113,6 +134,10 @@ test "OuterExtOscCaps parses TERM_EXT_OSC and OSC replies" {
     try std.testing.expect(caps.applyOscReply("44200;have;1;max=63,z,cur,panel-grad"));
     try std.testing.expect(caps.has_cur_anchor);
     try std.testing.expect(caps.has_panel_grad);
+
+    try std.testing.expect(caps.applyOscReply("44600;have;1;theme=tsugumori;glass=1;motion=full;pad=36"));
+    try std.testing.expect(caps.has_44600);
+    try std.testing.expectEqual(@as(u8, 36), caps.window_pad);
 
     try std.testing.expect(caps.applyOscReply("44700;have;1;hold,tap-dance,combo,sequence,layer,wheel,stages,prior-idle"));
     try std.testing.expect(caps.has_44700);

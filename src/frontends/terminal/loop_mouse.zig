@@ -9,6 +9,7 @@ const focus_nav = @import("focus_nav.zig");
 const float_title = @import("float_title.zig");
 const float_util = @import("float_util.zig");
 const mouse_selection = @import("mouse_selection.zig");
+const block_render = @import("block_render.zig");
 const statusbar = @import("statusbar.zig");
 const terminal_main = @import("main.zig");
 
@@ -609,9 +610,23 @@ fn tryPromptClickMove(pane: *Pane, local_x: u16, local_y: u16) bool {
             return true;
         },
         .click_events => |ce| {
-            if (screen.cursor.semantic_content != .input and
-                screen.cursor.page_cell.semantic_content != .input and
-                click_pin.rowAndCell().cell.semantic_content != .input) return false;
+            if (pane.vt.command_running) return false;
+            var prompt_start_y: ?u16 = null;
+            if (screen.pages.getBottomRight(.screen)) |bottom| {
+                var it = bottom.promptIterator(.left_up, null);
+                if (it.next()) |ppin| {
+                    if (screen.pages.pointFromPin(.viewport, ppin)) |pt| {
+                        prompt_start_y = @intCast(@min(pt.viewport.y, std.math.maxInt(u16)));
+                    }
+                }
+            }
+            const start_y = prompt_start_y orelse {
+                if (screen.cursor.semantic_content != .input and
+                    screen.cursor.page_cell.semantic_content != .input and
+                    click_pin.rowAndCell().cell.semantic_content != .input) return false;
+                return false;
+            };
+            if (local_y < start_y) return false;
             var buf: [64]u8 = undefined;
             const sgr: []const u8 = switch (ce) {
                 .absolute => std.fmt.bufPrint(&buf, "\x1b[<0;{d};{d}M\x1b[<0;{d};{d}m", .{
@@ -621,10 +636,11 @@ fn tryPromptClickMove(pane: *Pane, local_x: u16, local_y: u16) bool {
                     @as(u32, local_y) + 1,
                 }) catch return false,
                 .relative => blk: {
-                    const cur = pane.vt.getCursor();
-                    const dx = @as(i32, local_x) - @as(i32, cur.x);
-                    const dy = @as(i32, local_y) - @as(i32, cur.y);
-                    break :blk std.fmt.bufPrint(&buf, "\x1b[<0;{d};{d}M\x1b[<0;{d};{d}m", .{ dx, dy, dx, dy }) catch return false;
+                    const rel_col: u32 = @as(u32, local_x) + 1;
+                    const rel_row: u32 = @as(u32, local_y - start_y) + 1;
+                    break :blk std.fmt.bufPrint(&buf, "\x1b[<0;{d};{d}M\x1b[<0;{d};{d}m", .{
+                        rel_col, rel_row, rel_col, rel_row,
+                    }) catch return false;
                 },
             };
             pane.write(sgr) catch return false;
@@ -667,6 +683,7 @@ fn copyTextToSystemClipboard(state: *State, bytes: []const u8) bool {
         state.notifications.showFor("Clipboard copy failed", 1400);
         return false;
     };
+    writer.interface.flush() catch {};
     return true;
 }
 
@@ -756,6 +773,10 @@ fn desiredMouseShape(state: *State, ev: MouseEvent, override_active: bool) vaxis
 
     const in_content = ev.x >= target.pane.x and ev.x < target.pane.x + target.pane.width and ev.y >= target.pane.y and ev.y < target.pane.y + target.pane.height;
     if (in_content and !override_active) {
+        const local = toLocalClamped(target.pane, ev.x, ev.y);
+        if (block_render.hitTestButton(target.pane, local.x, local.y, core.compat.milliTimestamp()) != null) {
+            return .pointer;
+        }
         if (mapGhosttyMouseShape(target.pane.vt.terminal.mouse_shape)) |pane_shape| {
             return pane_shape;
         }
@@ -993,6 +1014,48 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
     }
 
     const target = findFocusableAt(state, ev.x, ev.y);
+    // Update block copy-button hover highlight across panes.
+    {
+        const now_ms = core.compat.milliTimestamp();
+        const hit_pane: ?*Pane = if (target) |t| blk: {
+            if (!override_active and ev.x >= t.pane.x and ev.x < t.pane.x + t.pane.width and ev.y >= t.pane.y and ev.y < t.pane.y + t.pane.height) {
+                break :blk t.pane;
+            }
+            break :blk null;
+        } else null;
+        var hover_seq: u32 = 0;
+        var hover_btn: core.blocks.CopyButtonKind = .none;
+        if (hit_pane) |hp| {
+            const local = toLocalClamped(hp, ev.x, ev.y);
+            if (block_render.hitTestButton(hp, local.x, local.y, now_ms)) |hb| {
+                hover_seq = hb.block_seq;
+                hover_btn = hb.kind;
+            }
+        }
+        var sp_it = state.currentLayout().splitIterator();
+        while (sp_it.next()) |pp| {
+            const p = pp.*;
+            const ns: u32 = if (hit_pane == p) hover_seq else 0;
+            const nb: core.blocks.CopyButtonKind = if (hit_pane == p) hover_btn else .none;
+            if (p.vt.blocks.hover_seq != ns or p.vt.blocks.hover_btn != nb) {
+                p.vt.blocks.hover_seq = ns;
+                p.vt.blocks.hover_btn = nb;
+                p.vt_gen +%= 1;
+                state.needs_render = true;
+            }
+        }
+        for (state.view.float_views.items) |fp| {
+            const ns: u32 = if (hit_pane == fp) hover_seq else 0;
+            const nb: core.blocks.CopyButtonKind = if (hit_pane == fp) hover_btn else .none;
+            if (fp.vt.blocks.hover_seq != ns or fp.vt.blocks.hover_btn != nb) {
+                fp.vt.blocks.hover_seq = ns;
+                fp.vt.blocks.hover_btn = nb;
+                fp.vt_gen +%= 1;
+                state.needs_render = true;
+            }
+        }
+    }
+
     const forward_to_app = if (target) |t|
         ev.x >= t.pane.x and ev.x < t.pane.x + t.pane.width and
             ev.y >= t.pane.y and ev.y < t.pane.y + t.pane.height and
@@ -1085,6 +1148,37 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
             }
 
             const in_content = ev.x >= t.pane.x and ev.x < t.pane.x + t.pane.width and ev.y >= t.pane.y and ev.y < t.pane.y + t.pane.height;
+            if (in_content and !override_active) {
+                const local = toLocalClamped(t.pane, ev.x, ev.y);
+                const now_ms = core.compat.milliTimestamp();
+                if (block_render.hitTestButton(t.pane, local.x, local.y, now_ms)) |hit| {
+                    const bytes = switch (hit.kind) {
+                        .cmd => block_render.extractBlockCommand(state.allocator, t.pane, hit) catch null,
+                        .out => block_render.extractBlockOutput(state.allocator, t.pane, hit) catch null,
+                        .none => null,
+                    };
+                    if (bytes) |b| {
+                        defer state.allocator.free(b);
+                        if (b.len > 0) {
+                            if (copyTextToSystemClipboard(state, b)) {
+                                state.notifications.showFor(if (hit.kind == .cmd) "Copied command" else "Copied output", 1200);
+                                state.overlay_engine.noteYank(state, t.pane, b.len, now_ms);
+                                t.pane.vt.blocks.copied_seq = hit.block_seq;
+                                t.pane.vt.blocks.copied_btn = hit.kind;
+                                t.pane.vt.blocks.copied_until_ms = now_ms + 1200;
+                                t.pane.vt_gen +%= 1;
+                                state.renderer.invalidate();
+                                state.force_full_render = true;
+                                state.needs_render = true;
+                            }
+                        } else {
+                            state.notifications.showFor(if (hit.kind == .cmd) "No command to copy" else "No output to copy", 1200);
+                            state.needs_render = true;
+                        }
+                    }
+                    return true;
+                }
+            }
             const use_mux_selection = in_content and !forward_to_app;
 
             if (!use_mux_selection and (state.mouse_selection.has_range or state.mouse_selection.active)) {

@@ -1863,7 +1863,8 @@ fn consumeOuterExtOscReplies(state: *State, raw_inp: []const u8) OscConsumeResul
                             prev.has_44300 != state.outer_ext_caps.has_44300 or
                             prev.has_44205 != state.outer_ext_caps.has_44205 or
                             prev.has_44600 != state.outer_ext_caps.has_44600 or
-                            prev.has_44700 != state.outer_ext_caps.has_44700;
+                            prev.has_44700 != state.outer_ext_caps.has_44700 or
+                            prev.window_pad != state.outer_ext_caps.window_pad;
                         if (prev.has_44700 != state.outer_ext_caps.has_44700 and state.outer_ext_caps.has_44700) {
                             state.gesture_sync.markDirty();
                         }

@@ -8,6 +8,7 @@ const Style = ghostty.Style;
 const RenderState = ghostty.RenderState;
 const NamespaceTable = core.palette.NamespaceTable;
 const image_fallback = @import("image_fallback.zig");
+const block_render = @import("block_render.zig");
 const HostColors = @import("host_colors.zig").HostColors;
 
 /// Static ASCII lookup table -- avoids arena allocation for 95%+ of cells.
@@ -140,6 +141,7 @@ pub fn drawRenderState(
     /// Rectangles that will be drawn OVER this window later in the frame, in
     /// screen cells. Images are trimmed to what they leave visible.
     occluders: []const Rect,
+    glass_blocks: bool,
 ) void {
     const MAX_REASONABLE_ROWS: usize = 10_000;
     const MAX_REASONABLE_COLS: usize = 1_000;
@@ -160,13 +162,21 @@ pub fn drawRenderState(
     syncKittyImages(vt, vx, stdout, arena);
 
     const ns_table = &vt.ns_table;
-    // Rows are only scanned for stretch fills once the pane has used OSC 44102.
     const may_stretch = vt.stretch.count > 0;
     const reverse_screen = vt.terminal.modes.get(.reverse_colors);
+    const is_scrolled = !vt.terminal.screens.active.viewportIsBottom();
+    const now_ms = core.compat.milliTimestamp();
+    const vblocks = core.blocks.analyzeViewport(vt, row_pins, available_rows, now_ms);
 
     for (0..available_rows) |yi| {
         const y: u16 = @intCast(yi);
         if (y >= win.height) break;
+
+        const binfo: core.blocks.RowBlockInfo = if (vblocks.enabled and yi < vblocks.row_count)
+            vblocks.rows[yi]
+        else
+            .{};
+        const block_bg = block_render.bgForRow(binfo);
 
         const cells_slice = row_cells[yi].slice();
         const row: RowCtx = .{
@@ -183,17 +193,26 @@ pub fn drawRenderState(
             .reverse_screen = reverse_screen,
             .vt = vt,
             .occluders = occluders,
+            .block_bg = block_bg,
         };
 
         if (may_stretch) {
             if (stretchInfo(row.raw_cells, row.cols)) |info| {
                 drawStretchRow(row, &vt.stretch, info);
+                block_render.drawBlockRowVaxis(win, y, row.cols, is_scrolled, glass_blocks, row.raw_cells, binfo, &vt.blocks, now_ms, arena);
                 continue;
             }
         }
 
         var col: usize = 0;
         while (col < row.cols) col += drawCell(row, col, col);
+        block_render.drawBlockRowVaxis(win, y, row.cols, is_scrolled, glass_blocks, row.raw_cells, binfo, &vt.blocks, now_ms, arena);
+    }
+
+    if (!glass_blocks) {
+        if (vblocks.sticky) |sticky| {
+            block_render.drawStickyHeaderVaxis(win, @min(cols, win.width), is_scrolled, sticky, &vt.blocks, now_ms, arena);
+        }
     }
 
     drawKittyPlacements(win, state, vt, vx.caps.kitty_graphics, occluders);
@@ -498,6 +517,7 @@ fn encodeRowToLayerAnsi(
     selection: ?LayerSelection,
     may_stretch: bool,
     reverse_screen: bool,
+    block_bg: ?vaxis.Color,
 ) void {
     const y: u16 = @intCast(yi);
     const ns_table = &vt.ns_table;
@@ -612,7 +632,7 @@ fn encodeRowToLayerAnsi(
         }
 
         if (!is_sel and !is_direct_color and raw.style_id == 0 and
-            (cp == 0 or cp == ' ') and cell_defaults.bg == null and !reverse_screen)
+            (cp == 0 or cp == ' ') and cell_defaults.bg == null and !reverse_screen and block_bg == null)
         {
             src += cell_width;
             dst += cell_width;
@@ -623,6 +643,9 @@ fn encodeRowToLayerAnsi(
             convertStyle(styles[src], raw, is_direct_color, ns_table, cell_ns, cell_defaults, host_colors)
         else
             convertDefaultStyle(raw, is_direct_color, cell_defaults);
+        if (block_bg) |bbg| {
+            if (style.bg == .default) style.bg = bbg;
+        }
         if (reverse_screen) style.reverse = !style.reverse;
         if (is_sel) {
             if (selection.?.bg_index > 0) {
@@ -731,11 +754,14 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     if (cols == 0 or height == 0) return .{ .changed = full_repaint, .full_clear = full_repaint };
 
     const row_cells = row_slice.items(.cells);
+    const row_pins = row_slice.items(.pin);
     const may_stretch = vt.stretch.count > 0;
     const reverse_screen = vt.terminal.modes.get(.reverse_colors);
+    const now_ms = core.compat.milliTimestamp();
+    const vblocks = core.blocks.analyzeViewport(vt, row_pins, available_rows, now_ms);
     const hc_gen: u64 = if (host_colors) |hc| hc.generation else 0;
     const total_rows: usize = @intCast(height);
-    const can_fast_hash = !may_stretch and selection == null and total_rows <= prev_row_hashes.len and total_rows <= 256;
+    const can_fast_hash = !may_stretch and !vblocks.enabled and selection == null and total_rows <= prev_row_hashes.len and total_rows <= 256;
 
     if (can_fast_hash) {
         var new_hashes: [256]u64 = undefined;
@@ -881,6 +907,7 @@ pub fn encodeRenderStateDiffToLayerAnsi(
                     selection,
                     may_stretch,
                     reverse_screen,
+                    null,
                 );
             }
             if (yi == 0 and scrolled and width >= 10) {
@@ -908,7 +935,13 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     var any_changed = full_repaint;
     for (0..total_rows) |yi| {
         row_scratch.clearRetainingCapacity();
-        if (yi < available_rows) {
+        if (yi == 0 and vblocks.sticky != null) {
+            // Frosted glass sticky header (`hexe.sticky.*`) owns row 0 in glass floats.
+        } else if (yi < available_rows) {
+            const binfo: core.blocks.RowBlockInfo = if (vblocks.enabled and yi < vblocks.row_count)
+                vblocks.rows[yi]
+            else
+                .{};
             const cells_slice = row_cells[yi].slice();
             encodeRowToLayerAnsi(
                 row_scratch,
@@ -924,7 +957,9 @@ pub fn encodeRenderStateDiffToLayerAnsi(
                 selection,
                 may_stretch,
                 reverse_screen,
+                block_render.bgForRow(binfo),
             );
+            block_render.appendBlockRowAnsi(row_scratch, alloc, yi, cols, scrolled, true, cells_slice.items(.raw), binfo, &vt.blocks, now_ms);
         }
         if (yi == 0 and scrolled and width >= 10) {
             var sbuf: [64]u8 = undefined;
@@ -1035,6 +1070,7 @@ const RowCtx = struct {
     reverse_screen: bool = false,
     vt: *core.VT,
     occluders: []const Rect = &.{},
+    block_bg: ?vaxis.Color = null,
 };
 
 /// Draw source cell `src` at column `dst`. Returns the source columns it spans.
@@ -1083,7 +1119,7 @@ fn drawCell(row: RowCtx, src: usize, dst: usize) usize {
         return 1;
     }
     if (!is_direct_color and raw.style_id == 0 and !raw.hyperlink and
-        (cp == 0 or cp == ' ') and cell_defaults.bg == null and !row.reverse_screen)
+        (cp == 0 or cp == ' ') and cell_defaults.bg == null and !row.reverse_screen and row.block_bg == null)
     {
         return 1;
     }
@@ -1101,6 +1137,9 @@ fn drawCell(row: RowCtx, src: usize, dst: usize) usize {
         convertStyle(row.styles[src], raw, is_direct_color, row.ns_table, cell_ns, cell_defaults, row.host_colors)
     else
         convertDefaultStyle(raw, is_direct_color, cell_defaults);
+    if (row.block_bg) |bbg| {
+        if (style.bg == .default) style.bg = bbg;
+    }
     if (row.reverse_screen) style.reverse = !style.reverse;
 
     const link = resolveCellLink(row.arena, row.pin, @intCast(src), raw);

@@ -1,7 +1,7 @@
 const std = @import("std");
 const outer_caps_mod = @import("outer_caps.zig");
 
-pub const MAX_PANE_LAYERS: usize = 4;
+pub const MAX_PANE_LAYERS: usize = 6;
 pub const MAX_PANE_PILLS: usize = 12;
 pub const MAX_ACTIVE_OUTER: usize = 32;
 
