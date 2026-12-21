@@ -1,10 +1,11 @@
 # Command blocks
 
-Every shell command that emits standard `OSC 133` marks is wrapped in a bordered block with no
-solid background fill and two faded Nerd Font copy buttons (`[ 󰆍 | 󰆏 ]`) at the right end of its
-header — one to copy the command, one to copy the full output. When a long command scrolls past the
-top of the pane, row 0 pins a matching sticky header (`▴ <cmd> ... [ 󰆍 | 󰆏 ]`) so you can still see
-and copy it.
+Every shell command that emits standard `OSC 133` marks is rendered as a clean tinted card with
+zero right-side clutter when idle, a thin horizontal divider between the header and output (omitted
+on 1-row no-output commands), and generous left/right internal padding. Hovering anywhere over a
+block reveals two minimal Nerd Font copy buttons (`󰆍  󰆏`) on the right of its header — one to copy
+the command, one to copy the full output. When a long command scrolls past the top of the pane, row 0
+pins a matching sticky header (`▴ <cmd>`) so you can still see and copy it.
 
 Blocks render in two tiers automatically:
 
@@ -26,9 +27,10 @@ Blocks render in two tiers automatically:
   (`hexe.prompt.*`); scrolled blocks pin a frosted sticky header (`hexe.sticky.*`, `role=header`);
   and copy confirmations show as frosted toasts (`role=toast`). Inside floats (`hexe.float.*`),
   nested block surfaces attach via `parent=` and composite directly inside the float.
-- **Plain-ANSI fallback** (any other terminal, or `layer = "off"`): draws continuous Unicode rounded
-  box borders (`╭───[ cmd ]───[ 󰆍 | 󰆏 ]──╮`, `│ ... │`, `╰───╯`) and a bordered sticky header in
-  both tiled panes and floats, following the live terminal palette.
+- **Plain-ANSI fallback** (any other terminal, or `layer = "off"`): renders matching semantic tinted
+  cards with half-block top/bottom caps (`▄▄▄` / `▀▀▀`), a thin centered divider under headers with
+  output, hover-reveal `󰆍  󰆏` buttons, and full left/right card extension into exterior pane
+  margins (`hexe.mux.margin.x`).
 
 ## How it works
 
@@ -51,13 +53,13 @@ pixy ──(ANSI + region JSON)──► oslo ──(standard OSC 133 A/B/C/D)�
   `.prompt` row is scrolled above row 0.
 - **Glass & ANSI rendering** (`src/frontends/terminal/block_render.zig`, `status_layers.zig`):
   - In **`OSC 44200` glass mode**, clears transcript rule hyphens (`---`) and trailing clocks on the
-    header row, draws only the clean faded `[ 󰆍 | 󰆏 ]` copy buttons, and stages `hexe.blk.*`
-    (`role=card`, `panel_a=14`, `pad_x=10`, `pad_y=3`) plus `hexe.sticky.*` (`role=header`,
-    `backdrop_blur=16`) via `OSC 44200`/`44600`.
-  - In **plain-ANSI fallback**, draws the top horizontal rule (`─`, normalizing leading `---[` into
-    solid `───[`), the faded `[ 󰆍 | 󰆏 ]──` button group (`\u{f018d}` copy command, `\u{f018f}` copy
-    output), exterior margin walls (`╭ │ ╰`, `╮ │ ╯`), and bottom border (`╰───╯`). No duration/timer
-    pill is drawn in either mode, and block cells keep their original terminal background.
+    header row, stages `hexe.blk.*` (`role=prompt`, `decor=none`, `pad_y=0`, `pad_x=16` on full-width
+    panes, pixel-gapped vertically so adjacent cards never overlap) plus `hexe.sticky.*`
+    (`role=header`, `backdrop_blur=16`) via `OSC 44200`/`44600`, and draws a thin divider between
+    header and output (centered `─` row or `OSC 44103;hline` fallback).
+  - In **plain-ANSI fallback**, paints the semantic card background across each block row and into
+    `left_margin`/`right_margin`, caps top/bottom blank rows with `▄`/`▀`, draws the centered `─`
+    divider under headers with output, and reveals `󰆍  󰆏` only while hovered or flashing `✓`.
 - **Active `modern` prompt frame (`OSC 133;A;...;frame=1`):** when a shell emits `frame=1` on its
   primary `OSC 133;A` mark (such as `oslo.prompt.style = "modern"`), `hexe` also wraps the active
   prompt composer in a padded rounded box border (`╭───╮`, 1-column left/right margin padding,

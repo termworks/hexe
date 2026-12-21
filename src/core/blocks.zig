@@ -45,6 +45,7 @@ const Osc133ScanState = enum(u8) {
 pub const BlockTracker = struct {
     ring: [MAX_BLOCKS]BlockRecord = @splat(.{}),
     count: usize = 0,
+    hover_block_seq: u32 = 0,
     hover_seq: u32 = 0,
     hover_btn: CopyButtonKind = .none,
     copied_seq: u32 = 0,
@@ -58,6 +59,7 @@ pub const BlockTracker = struct {
 
     pub fn reset(self: *BlockTracker) void {
         self.count = 0;
+        self.hover_block_seq = 0;
         self.hover_seq = 0;
         self.hover_btn = .none;
         self.copied_seq = 0;
@@ -202,12 +204,20 @@ pub const BlockTracker = struct {
         return null;
     }
 
+    pub fn isBlockHovered(self: *const BlockTracker, seq: u32) bool {
+        return seq != 0 and self.hover_block_seq == seq;
+    }
+
     pub fn isHovered(self: *const BlockTracker, seq: u32, btn: CopyButtonKind) bool {
         return seq != 0 and self.hover_seq == seq and self.hover_btn == btn;
     }
 
     pub fn isCopiedActive(self: *const BlockTracker, seq: u32, btn: CopyButtonKind, now_ms: i64) bool {
         return seq != 0 and self.copied_seq == seq and self.copied_btn == btn and now_ms < self.copied_until_ms;
+    }
+
+    pub fn isAnyCopiedActive(self: *const BlockTracker, seq: u32, now_ms: i64) bool {
+        return seq != 0 and self.copied_seq == seq and now_ms < self.copied_until_ms;
     }
 };
 
@@ -306,6 +316,8 @@ pub const RowBlockInfo = struct {
     is_end: bool = false,
     is_first_output: bool = false,
     has_output: bool = false,
+    is_header_divider: bool = false,
+    has_divider_row: bool = false,
     has_top_row: bool = false,
     is_top_border: bool = false,
     has_bottom_row: bool = false,
@@ -547,6 +559,23 @@ pub fn analyzeViewport(
         if (first_out) |fo| {
             out.rows[fo].is_first_output = true;
             for (bstart..bend + 1) |by| out.rows[by].has_output = true;
+            if (out.rows[bstart].is_start and fo > bstart + 1 and rowIsBlank(row_pins[bstart + 1])) {
+                out.rows[bstart + 1].is_header_divider = true;
+                out.rows[bstart].has_divider_row = true;
+            }
+        }
+
+        if (isBlockKind(bkind) and bstart > 0 and
+            out.rows[bstart - 1].kind == .none and rowIsBlank(row_pins[bstart - 1]))
+        {
+            out.rows[bstart - 1] = .{
+                .kind = bkind,
+                .block_seq = bseq,
+                .is_top_border = true,
+                .has_output = (first_out != null),
+                .has_divider_row = out.rows[bstart].has_divider_row,
+            };
+            for (bstart..bend + 1) |by| out.rows[by].has_top_row = true;
         }
 
         if (isBlockKind(bkind) and bend + 1 < n and

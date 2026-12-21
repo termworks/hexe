@@ -231,6 +231,7 @@ fn drawPaneRenderState(
     left_margin: u16,
     right_margin: u16,
     glass_blocks: bool,
+    blocks_cfg: *const core.config.Config.BlocksConfig,
 ) void {
     const root = renderer.vx.window();
     const win = root.child(.{
@@ -239,12 +240,13 @@ fn drawPaneRenderState(
         .width = width,
         .height = height,
     });
-    vt_bridge.drawRenderState(win, state, width, height, renderer.frame_arena.allocator(), &pane.vt, host_colors, &renderer.vx, stdout, occluders, glass_blocks);
+    const has_side_pad = glass_blocks or left_margin > 0 or right_margin > 0;
+    vt_bridge.drawRenderState(win, state, width, height, renderer.frame_arena.allocator(), &pane.vt, host_colors, &renderer.vx, stdout, occluders, glass_blocks, has_side_pad, blocks_cfg);
     if (!glass_blocks and (left_margin > 0 or right_margin > 0)) {
         const row_slice = state.row_data.slice();
         const available_rows = @min(@as(usize, height), row_slice.len);
         const vblocks = core.blocks.analyzeViewport(&pane.vt, row_slice.items(.pin), available_rows, core.compat.milliTimestamp());
-        @import("block_render.zig").drawBlockFrameVaxis(root, x, y, width, left_margin, right_margin, vblocks, occluders);
+        @import("block_render.zig").drawBlockFrameVaxis(root, x, y, width, left_margin, right_margin, vblocks, &pane.vt.blocks, blocks_cfg, occluders);
     }
 }
 
@@ -454,6 +456,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             z0_h.update(std.mem.asBytes(&p.width));
             z0_h.update(std.mem.asBytes(&p.height));
             z0_h.update(std.mem.asBytes(&p.vt_gen));
+            z0_h.update(std.mem.asBytes(&p.vt.blocks.hover_block_seq));
             z0_h.update(std.mem.asBytes(&p.vt.blocks.hover_seq));
             const hbtn_b: u8 = @intFromEnum(p.vt.blocks.hover_btn);
             const cact_b: u8 = if (core.compat.milliTimestamp() < p.vt.blocks.copied_until_ms) @intFromEnum(p.vt.blocks.copied_btn) else 0;
@@ -484,7 +487,8 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         }
         if (z0_unchanged) {
             if (use_glass_floats) {
-                @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, &state.config.blocks, "", -12, 16);
+                const card_pad_x: u8 = if (pane.*.width == state.layout_width) 16 else 4;
+                @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, &state.config.blocks, "", -12, 16, card_pad_x);
             }
             syncPaneLayers(state, pane.*, split_occluders, true, null, null);
             continue;
@@ -498,9 +502,10 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             @min(state.term_width -| (pane.*.x + pane.*.width), 2)
         else
             0;
-        drawPaneRenderState(renderer, &state.host_colors, pane.*, render_state, pane.*.x, pane.*.y, pane.*.width, pane.*.height, stdout, split_occluders, split_left_m, split_right_m, use_glass_floats);
+        drawPaneRenderState(renderer, &state.host_colors, pane.*, render_state, pane.*.x, pane.*.y, pane.*.width, pane.*.height, stdout, split_occluders, split_left_m, split_right_m, use_glass_floats, &state.config.blocks);
         if (use_glass_floats) {
-            @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, &state.config.blocks, "", -12, 16);
+            const card_pad_x: u8 = if (pane.*.width == state.layout_width) 16 else 4;
+            @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, &state.config.blocks, "", -12, 16, card_pad_x);
         }
 
         if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane.*)) |range| {
@@ -628,7 +633,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
 
             const fl_left_m: u16 = @min(pane.x -| (state.paneBorderX(pane) + 1), 2);
             const fl_right_m: u16 = @min((state.paneBorderX(pane) + state.paneBorderW(pane) -| 1) -| (pane.x + pane.width), 2);
-            drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, above, fl_left_m, fl_right_m, false);
+            drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, above, fl_left_m, fl_right_m, false, &state.config.blocks);
 
             if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |range| {
                 mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.x, pane.y, pane.width, pane.height, range, state.config.selection_color);
@@ -704,7 +709,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
                 if (pane.getRenderState()) |render_state| {
                     const afl_left_m: u16 = @min(pane.x -| (state.paneBorderX(pane) + 1), 2);
                     const afl_right_m: u16 = @min((state.paneBorderX(pane) + state.paneBorderW(pane) -| 1) -| (pane.x + pane.width), 2);
-                    drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, &.{}, afl_left_m, afl_right_m, false);
+                    drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, &.{}, afl_left_m, afl_right_m, false, &state.config.blocks);
 
                     if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |range| {
                         mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.x, pane.y, pane.width, pane.height, range, state.config.selection_color);
@@ -1005,6 +1010,7 @@ fn stageGlassFloatOverlay(
             fpname,
             if (focused) 29 else 21,
             if (focused) 31 else 23,
+            8,
         );
     }
 

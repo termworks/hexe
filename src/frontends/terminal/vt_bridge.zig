@@ -142,6 +142,8 @@ pub fn drawRenderState(
     /// screen cells. Images are trimmed to what they leave visible.
     occluders: []const Rect,
     glass_blocks: bool,
+    has_side_pad: bool,
+    blocks_cfg: *const core.config.Config.BlocksConfig,
 ) void {
     const MAX_REASONABLE_ROWS: usize = 10_000;
     const MAX_REASONABLE_COLS: usize = 1_000;
@@ -176,7 +178,7 @@ pub fn drawRenderState(
             vblocks.rows[yi]
         else
             .{};
-        const block_bg = block_render.bgForRow(binfo);
+        const block_bg = block_render.bgForRow(binfo, &vt.blocks, blocks_cfg, glass_blocks);
 
         const cells_slice = row_cells[yi].slice();
         const row: RowCtx = .{
@@ -199,19 +201,19 @@ pub fn drawRenderState(
         if (may_stretch) {
             if (stretchInfo(row.raw_cells, row.cols)) |info| {
                 drawStretchRow(row, &vt.stretch, info);
-                block_render.drawBlockRowVaxis(win, y, row.cols, is_scrolled, glass_blocks, row.raw_cells, binfo, &vt.blocks, now_ms, arena);
+                block_render.drawBlockRowVaxis(win, y, row.cols, is_scrolled, glass_blocks, has_side_pad, row.raw_cells, binfo, &vt.blocks, blocks_cfg, now_ms, arena);
                 continue;
             }
         }
 
         var col: usize = 0;
         while (col < row.cols) col += drawCell(row, col, col);
-        block_render.drawBlockRowVaxis(win, y, row.cols, is_scrolled, glass_blocks, row.raw_cells, binfo, &vt.blocks, now_ms, arena);
+        block_render.drawBlockRowVaxis(win, y, row.cols, is_scrolled, glass_blocks, has_side_pad, row.raw_cells, binfo, &vt.blocks, blocks_cfg, now_ms, arena);
     }
 
     if (!glass_blocks) {
         if (vblocks.sticky) |sticky| {
-            block_render.drawStickyHeaderVaxis(win, @min(cols, win.width), is_scrolled, sticky, &vt.blocks, now_ms, arena);
+            block_render.drawStickyHeaderVaxis(win, @min(cols, win.width), is_scrolled, sticky, &vt.blocks, blocks_cfg, now_ms, arena);
         }
     }
 
@@ -957,7 +959,7 @@ pub fn encodeRenderStateDiffToLayerAnsi(
                 selection,
                 may_stretch,
                 reverse_screen,
-                block_render.bgForRow(binfo),
+                null,
             );
             block_render.appendBlockRowAnsi(row_scratch, alloc, yi, cols, scrolled, true, cells_slice.items(.raw), binfo, &vt.blocks, now_ms);
         }

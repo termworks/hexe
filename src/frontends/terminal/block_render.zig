@@ -11,9 +11,9 @@ const RowKind = core.blocks.RowKind;
 const StickyHeader = core.blocks.StickyHeader;
 const CopyButtonKind = core.blocks.CopyButtonKind;
 
-// `[ 󰆍 | 󰆏 ]──` = 11 cells total:
-//  0:'[' 1:' ' 2:cmd_icon 3:' ' 4:'|' 5:' ' 6:out_icon 7:' ' 8:']' 9:'─' 10:'─'
-pub const WIDGET_WIDTH: usize = 11;
+// ` 󰆍  󰆏 ` = 6 cells total (hover-revealed on the right of the header):
+//  0:' ' 1:cmd_icon 2:' ' 3:' ' 4:out_icon 5:' '
+pub const WIDGET_WIDTH: usize = 6;
 const ICON_CMD = "\u{f018d}"; // nf-md-console
 const ICON_OUT = "\u{f018f}"; // nf-md-content_copy
 const ICON_OK = "✓";
@@ -24,8 +24,58 @@ pub const HitButton = struct {
     row_y: u16,
 };
 
-pub fn bgForRow(_: RowBlockInfo) ?vaxis.Color {
-    return null;
+fn ansiCardBgForTint(tint: ResolvedCardTint) vaxis.Color {
+    if (std.mem.eql(u8, tint.bg, "p1")) return .{ .rgb = .{ 44, 27, 33 } };
+    if (std.mem.eql(u8, tint.bg, "p3")) return .{ .rgb = .{ 42, 36, 27 } };
+    if (std.mem.eql(u8, tint.bg, "p4")) return .{ .rgb = .{ 27, 33, 46 } };
+    if (std.mem.eql(u8, tint.bg, "p5")) return .{ .rgb = .{ 36, 29, 46 } };
+    if (std.mem.eql(u8, tint.bg, "p6")) return .{ .rgb = .{ 25, 37, 42 } };
+    if (tint.bg.len == 7 and tint.bg[0] == '#') {
+        const r = std.fmt.parseInt(u8, tint.bg[1..3], 16) catch 29;
+        const g = std.fmt.parseInt(u8, tint.bg[3..5], 16) catch 31;
+        const b = std.fmt.parseInt(u8, tint.bg[5..7], 16) catch 39;
+        return .{ .rgb = .{
+            @intCast((@as(u16, r) * 2 + 24 * 8) / 10),
+            @intCast((@as(u16, g) * 2 + 26 * 8) / 10),
+            @intCast((@as(u16, b) * 2 + 32 * 8) / 10),
+        } };
+    }
+    return .{ .rgb = .{ 29, 31, 39 } };
+}
+
+pub fn cardBgForInfo(
+    info: RowBlockInfo,
+    blocks: *const core.blocks.BlockTracker,
+    blocks_cfg: *const core.config.Config.BlocksConfig,
+) ?vaxis.Color {
+    if (info.kind != .ok and info.kind != .failed and info.kind != .running) return null;
+    const rec = blocks.findBySeq(info.block_seq);
+    const tint = resolveBlockCardTint(rec, info.kind, blocks_cfg);
+    return ansiCardBgForTint(tint);
+}
+
+fn liftRgb(c: vaxis.Color, delta: u8) vaxis.Color {
+    return switch (c) {
+        .rgb => |rgb| .{ .rgb = .{
+            rgb[0] +| delta,
+            rgb[1] +| delta,
+            rgb[2] +| delta,
+        } },
+        else => c,
+    };
+}
+
+pub fn bgForRow(
+    info: RowBlockInfo,
+    blocks: *const core.blocks.BlockTracker,
+    blocks_cfg: *const core.config.Config.BlocksConfig,
+    glass_blocks: bool,
+) ?vaxis.Color {
+    if (glass_blocks) return null;
+    if (info.is_top_border or info.is_bottom_border) return null;
+    const base = cardBgForInfo(info, blocks, blocks_cfg) orelse return null;
+    if (info.is_start and info.has_output and !info.has_divider_row) return liftRgb(base, 7);
+    return base;
 }
 
 fn borderColor(kind: RowKind) ?vaxis.Color {
@@ -44,23 +94,24 @@ fn borderColorForInfo(info: RowBlockInfo) ?vaxis.Color {
     return borderColor(info.kind);
 }
 
-fn fadedIconStyle(kind: RowKind, hovered: bool, copied: bool) vaxis.Style {
+fn fadedIconStyle(kind: RowKind, hovered: bool, copied: bool, bg: vaxis.Color) vaxis.Style {
     if (copied) {
         return .{
             .fg = .{ .index = 1 },
-            .bg = .default,
+            .bg = bg,
             .bold = true,
         };
     }
     if (hovered) {
         return .{
             .fg = if (kind == .failed) .{ .rgb = .{ 243, 139, 168 } } else .{ .index = 1 },
-            .bg = .default,
+            .bg = bg,
+            .bold = true,
         };
     }
     return .{
-        .fg = borderColor(kind) orelse .{ .index = 238 },
-        .bg = .default,
+        .fg = .{ .index = 248 },
+        .bg = bg,
     };
 }
 
@@ -203,25 +254,33 @@ fn fillRuleVaxis(win: vaxis.Window, x0: usize, x1: usize, y: u16, fg: vaxis.Colo
     }
 }
 
-/// Normalize leading/bracket transcript hyphens (`---[ cmd ]---`):
-/// in plain ANSI mode turns them into solid `─`, in glass mode clears them to clean spaces.
+fn fillHalfCapVaxis(win: vaxis.Window, cols: usize, y: u16, glyph: []const u8, fg: vaxis.Color) void {
+    const end = @min(cols, win.width);
+    const st: vaxis.Style = .{ .fg = fg, .bg = .default };
+    for (0..end) |x| {
+        win.writeCell(@intCast(x), y, .{
+            .char = .{ .grapheme = glyph, .width = 1 },
+            .style = st,
+        });
+    }
+}
+
+/// Clear leading/trailing transcript hyphens (`---[ cmd ]---`) to clean spaces on the header bg.
 fn normalizeTranscriptRuleVaxis(
     win: vaxis.Window,
     y: u16,
     raw_cells: []const pagepkg.Cell,
     fill_from: usize,
     bfg: vaxis.Color,
-    glass_blocks: bool,
+    row_bg: vaxis.Color,
 ) void {
     const limit = @min(@min(fill_from, raw_cells.len), win.width);
-    const st: vaxis.Style = .{ .fg = bfg, .bg = .default };
-    const blank: vaxis.Style = .{ .bg = .default };
-    const lead_glyph: []const u8 = if (glass_blocks) " " else "─";
-    const lead_style: vaxis.Style = if (glass_blocks) blank else st;
+    const st: vaxis.Style = .{ .fg = bfg, .bg = row_bg };
+    const blank: vaxis.Style = .{ .bg = row_bg };
 
     var i: usize = 0;
     while (i < limit and (raw_cells[i].codepoint() == '-' or raw_cells[i].codepoint() == 0x2500)) : (i += 1) {
-        writeCellGlyph(win, i, y, lead_glyph, lead_style);
+        writeCellGlyph(win, i, y, " ", blank);
     }
     if (i > 0 and i < limit and raw_cells[i].codepoint() == '[') {
         writeCellGlyph(win, i, y, "[", st);
@@ -230,7 +289,7 @@ fn normalizeTranscriptRuleVaxis(
             k -= 1;
             const cp = raw_cells[k].codepoint();
             if (cp == '-' or cp == 0x2500) {
-                writeCellGlyph(win, k, y, lead_glyph, lead_style);
+                writeCellGlyph(win, k, y, " ", blank);
             } else if (cp == ']') {
                 writeCellGlyph(win, k, y, "]", st);
                 break;
@@ -241,10 +300,10 @@ fn normalizeTranscriptRuleVaxis(
     }
 }
 
-fn fillBlankVaxis(win: vaxis.Window, x0: usize, x1: usize, y: u16) void {
+fn fillBlankVaxis(win: vaxis.Window, x0: usize, x1: usize, y: u16, bg: vaxis.Color) void {
     const end = @min(x1, win.width);
     if (x0 >= end) return;
-    const blank: vaxis.Style = .{ .bg = .default };
+    const blank: vaxis.Style = .{ .bg = bg };
     for (x0..end) |x| {
         win.writeCell(@intCast(x), y, .{
             .char = .{ .grapheme = " ", .width = 1 },
@@ -261,73 +320,98 @@ fn drawCopyGroupVaxis(
     block_seq: u32,
     blocks: *const core.blocks.BlockTracker,
     now_ms: i64,
-    glass_blocks: bool,
+    row_bg: vaxis.Color,
 ) void {
-    const bfg = borderColor(kind) orelse return;
-    const bstyle: vaxis.Style = .{ .fg = bfg, .bg = .default };
-    const blank: vaxis.Style = .{ .bg = .default };
+    const blank: vaxis.Style = .{ .bg = row_bg };
+    const show = blocks.isBlockHovered(block_seq) or blocks.isAnyCopiedActive(block_seq, now_ms);
+    if (!show) {
+        fillBlankVaxis(win, group_x, group_x + WIDGET_WIDTH, y, row_bg);
+        return;
+    }
 
     const cmd_hov = blocks.isHovered(block_seq, .cmd);
     const cmd_cop = blocks.isCopiedActive(block_seq, .cmd, now_ms);
     const out_hov = blocks.isHovered(block_seq, .out);
     const out_cop = blocks.isCopiedActive(block_seq, .out, now_ms);
 
-    writeCellGlyph(win, group_x + 0, y, "[", bstyle);
-    writeCellGlyph(win, group_x + 1, y, " ", blank);
-    writeCellGlyph(win, group_x + 2, y, if (cmd_cop) ICON_OK else ICON_CMD, fadedIconStyle(kind, cmd_hov, cmd_cop));
+    writeCellGlyph(win, group_x + 0, y, " ", blank);
+    writeCellGlyph(win, group_x + 1, y, if (cmd_cop) ICON_OK else ICON_CMD, fadedIconStyle(kind, cmd_hov, cmd_cop, row_bg));
+    writeCellGlyph(win, group_x + 2, y, " ", blank);
     writeCellGlyph(win, group_x + 3, y, " ", blank);
-    writeCellGlyph(win, group_x + 4, y, "|", bstyle);
+    writeCellGlyph(win, group_x + 4, y, if (out_cop) ICON_OK else ICON_OUT, fadedIconStyle(kind, out_hov, out_cop, row_bg));
     writeCellGlyph(win, group_x + 5, y, " ", blank);
-    writeCellGlyph(win, group_x + 6, y, if (out_cop) ICON_OK else ICON_OUT, fadedIconStyle(kind, out_hov, out_cop));
-    writeCellGlyph(win, group_x + 7, y, " ", blank);
-    writeCellGlyph(win, group_x + 8, y, "]", bstyle);
-    if (glass_blocks) {
-        writeCellGlyph(win, group_x + 9, y, " ", blank);
-        writeCellGlyph(win, group_x + 10, y, " ", blank);
-    } else {
-        writeCellGlyph(win, group_x + 9, y, "─", bstyle);
-        writeCellGlyph(win, group_x + 10, y, "─", bstyle);
-    }
 }
 
-/// Draw consistent solid box header rule + faded `[ 󰆍 | 󰆏 ]──` buttons or bottom border (vaxis).
+/// Draw half-block card caps, clean header (hover-only right icons), and header divider (vaxis).
 pub fn drawBlockRowVaxis(
     win: vaxis.Window,
     y: u16,
     cols: usize,
     is_scrolled: bool,
     glass_blocks: bool,
+    has_side_pad: bool,
     raw_cells: []const pagepkg.Cell,
     info: RowBlockInfo,
     blocks: *const core.blocks.BlockTracker,
+    blocks_cfg: *const core.config.Config.BlocksConfig,
     now_ms: i64,
     _: std.mem.Allocator,
 ) void {
     const bfg = borderColorForInfo(info) orelse return;
 
     if (info.is_top_border or info.is_bottom_border) {
-        if (!glass_blocks) fillRuleVaxis(win, 0, cols, y, bfg);
+        if (!glass_blocks) {
+            if (info.kind == .active_prompt) {
+                fillRuleVaxis(win, 0, cols, y, bfg);
+            } else if (cardBgForInfo(info, blocks, blocks_cfg)) |cbg| {
+                const cap_fg = if (info.is_top_border and info.has_output and !info.has_divider_row) liftRgb(cbg, 7) else cbg;
+                fillHalfCapVaxis(win, cols, y, if (info.is_top_border) "▄" else "▀", cap_fg);
+            }
+        }
+        return;
+    }
+
+    if (info.is_header_divider) {
+        const end = @min(cols, win.width);
+        const d0: usize = if (has_side_pad) 0 else 1;
+        const d1: usize = if (has_side_pad) end else end -| 1;
+        if (glass_blocks) {
+            const div_st: vaxis.Style = .{ .fg = .{ .index = 238 }, .bg = .default };
+            const blank_st: vaxis.Style = .{ .bg = .default };
+            if (!has_side_pad and end > 0) writeCellGlyph(win, 0, y, " ", blank_st);
+            if (d1 > d0) {
+                for (d0..d1) |x| writeCellGlyph(win, x, y, "─", div_st);
+            }
+            if (!has_side_pad and end > 1) writeCellGlyph(win, end - 1, y, " ", blank_st);
+        } else if (cardBgForInfo(info, blocks, blocks_cfg)) |cbg| {
+            const div_st: vaxis.Style = .{ .fg = liftRgb(cbg, 28), .bg = cbg };
+            const blank_st: vaxis.Style = .{ .bg = cbg };
+            if (!has_side_pad and end > 0) writeCellGlyph(win, 0, y, " ", blank_st);
+            if (d1 > d0) {
+                for (d0..d1) |x| writeCellGlyph(win, x, y, "─", div_st);
+            }
+            if (!has_side_pad and end > 1) writeCellGlyph(win, end - 1, y, " ", blank_st);
+        }
         return;
     }
 
     if (info.is_start) {
+        const row_bg: vaxis.Color = if (glass_blocks)
+            .default
+        else blk: {
+            const base = cardBgForInfo(info, blocks, blocks_cfg) orelse break :blk .default;
+            break :blk if (info.has_output and !info.has_divider_row) liftRgb(base, 7) else base;
+        };
+
         if (computeHeaderLayout(raw_cells, cols, y, is_scrolled, info)) |lay| {
-            normalizeTranscriptRuleVaxis(win, y, raw_cells, lay.fill_from, bfg, glass_blocks);
-            if (glass_blocks) {
-                fillBlankVaxis(win, lay.fill_from, lay.group_x, y);
-            } else {
-                fillRuleVaxis(win, lay.fill_from, lay.group_x, y, bfg);
-            }
-            drawCopyGroupVaxis(win, y, lay.group_x, info.kind, info.block_seq, blocks, now_ms, glass_blocks);
+            normalizeTranscriptRuleVaxis(win, y, raw_cells, lay.fill_from, bfg, row_bg);
+            fillBlankVaxis(win, lay.fill_from, lay.group_x, y, row_bg);
+            drawCopyGroupVaxis(win, y, lay.group_x, info.kind, info.block_seq, blocks, now_ms, row_bg);
             if (lay.target_end < cols) {
-                if (glass_blocks) {
-                    fillBlankVaxis(win, lay.target_end, cols, y);
-                } else {
-                    fillRuleVaxis(win, lay.target_end, cols, y, bfg);
-                }
+                fillBlankVaxis(win, lay.target_end, cols, y, row_bg);
             }
         } else {
-            normalizeTranscriptRuleVaxis(win, y, raw_cells, cols, bfg, glass_blocks);
+            normalizeTranscriptRuleVaxis(win, y, raw_cells, cols, bfg, row_bg);
         }
     }
 }
@@ -348,7 +432,39 @@ fn writeRootCell(root: vaxis.Window, x: u16, y: u16, glyph: []const u8, fg: vaxi
     });
 }
 
-/// Draw the left and right rounded box walls (`╭ │ ╰`, `╮ │ ╯`) in the pane's exterior margin gutters.
+fn writeRootStyledCell(root: vaxis.Window, x: u16, y: u16, glyph: []const u8, style: vaxis.Style, occluders: anytype) void {
+    if (x >= root.width or y >= root.height) return;
+    if (cellOccluded(x, y, occluders)) return;
+    root.writeCell(x, y, .{
+        .char = .{ .grapheme = glyph, .width = 1 },
+        .style = style,
+    });
+}
+
+fn fillMarginCells(
+    root: vaxis.Window,
+    pane_x: u16,
+    pane_w: u16,
+    sy: u16,
+    left_margin: u16,
+    right_margin: u16,
+    glyph: []const u8,
+    style: vaxis.Style,
+    occluders: anytype,
+) void {
+    const lm = @min(left_margin, pane_x);
+    var li: u16 = 0;
+    while (li < lm) : (li += 1) {
+        writeRootStyledCell(root, pane_x - lm + li, sy, glyph, style, occluders);
+    }
+    const rx = pane_x +| pane_w;
+    var ri: u16 = 0;
+    while (ri < right_margin and rx +| ri < root.width) : (ri += 1) {
+        writeRootStyledCell(root, rx + ri, sy, glyph, style, occluders);
+    }
+}
+
+/// Extend ANSI block cards (padding + half-block caps) and framed prompt walls into exterior margin gutters.
 pub fn drawBlockFrameVaxis(
     root: vaxis.Window,
     pane_x: u16,
@@ -357,6 +473,8 @@ pub fn drawBlockFrameVaxis(
     left_margin: u16,
     right_margin: u16,
     vblocks: core.blocks.ViewportBlocks,
+    blocks: *const core.blocks.BlockTracker,
+    blocks_cfg: *const core.config.Config.BlocksConfig,
     occluders: anytype,
 ) void {
     if (!vblocks.enabled) return;
@@ -366,15 +484,30 @@ pub fn drawBlockFrameVaxis(
         const sy = pane_y +| @as(u16, @intCast(yi));
         if (sy >= root.height) break;
 
-        const info: RowBlockInfo = if (yi == 0 and vblocks.sticky != null)
-            .{
-                .kind = vblocks.sticky.?.kind,
-                .block_seq = vblocks.sticky.?.block_seq,
-                .is_start = true,
-                .has_output = true,
+        if (yi == 0) {
+            if (vblocks.sticky) |sticky| {
+                const sinfo: RowBlockInfo = .{ .kind = sticky.kind, .block_seq = sticky.block_seq };
+                if (cardBgForInfo(sinfo, blocks, blocks_cfg)) |base| {
+                    fillMarginCells(root, pane_x, pane_w, sy, left_margin, right_margin, " ", .{ .bg = liftRgb(base, 7) }, occluders);
+                }
+                continue;
             }
-        else
-            vblocks.rows[yi];
+        }
+
+        const info: RowBlockInfo = vblocks.rows[yi];
+        if (info.kind == .ok or info.kind == .failed or info.kind == .running) {
+            if (info.is_top_border or info.is_bottom_border) {
+                if (cardBgForInfo(info, blocks, blocks_cfg)) |cbg| {
+                    const cap_fg = if (info.is_top_border and info.has_output and !info.has_divider_row) liftRgb(cbg, 7) else cbg;
+                    fillMarginCells(root, pane_x, pane_w, sy, left_margin, right_margin, if (info.is_top_border) "▄" else "▀", .{ .fg = cap_fg, .bg = .default }, occluders);
+                }
+            } else if (bgForRow(info, blocks, blocks_cfg, false)) |row_bg| {
+                fillMarginCells(root, pane_x, pane_w, sy, left_margin, right_margin, " ", .{ .bg = row_bg }, occluders);
+            }
+            continue;
+        }
+
+        if (!(info.kind == .active_prompt and info.prompt_framed)) continue;
 
         const fg = borderColorForInfo(info) orelse continue;
         const is_top = info.is_top_border or (info.is_start and !info.has_top_row);
@@ -415,13 +548,14 @@ pub fn drawBlockFrameVaxis(
     }
 }
 
-/// Draw a bordered 1-row sticky block header on row 0 when scrolled mid-block (vaxis).
+/// Draw a clean 1-row sticky block header on row 0 when scrolled mid-block (vaxis).
 pub fn drawStickyHeaderVaxis(
     win: vaxis.Window,
     cols: usize,
     is_scrolled: bool,
     sticky: StickyHeader,
     blocks: *const core.blocks.BlockTracker,
+    blocks_cfg: *const core.config.Config.BlocksConfig,
     now_ms: i64,
     arena: std.mem.Allocator,
 ) void {
@@ -429,44 +563,20 @@ pub fn drawStickyHeaderVaxis(
     const lay = computeStickyLayout(cols, is_scrolled) orelse return;
     if (win.height == 0) return;
 
-    for (0..@min(cols, win.width)) |x| {
-        win.writeCell(@intCast(x), 0, .{
-            .char = .{ .grapheme = " ", .width = 1 },
-            .style = .{ .bg = .default },
-        });
-    }
+    const sinfo: RowBlockInfo = .{ .kind = sticky.kind, .block_seq = sticky.block_seq };
+    const row_bg = if (cardBgForInfo(sinfo, blocks, blocks_cfg)) |base| liftRgb(base, 7) else vaxis.Color.default;
+    fillBlankVaxis(win, 0, cols, 0, row_bg);
 
-    const bstyle: vaxis.Style = .{ .fg = bfg, .bg = .default };
-    const cmd_style: vaxis.Style = .{ .fg = .{ .index = 15 }, .bg = .default, .bold = true };
+    const bstyle: vaxis.Style = .{ .fg = bfg, .bg = row_bg };
+    const cmd_style: vaxis.Style = .{ .fg = .{ .index = 15 }, .bg = row_bg, .bold = true };
 
-    // Format consistently as `───[ ▴ <cmd> ]─────────[ 󰆍 | 󰆏 ]──`
-    fillRuleVaxis(win, 0, 3, 0, bfg);
-    writeCellGlyph(win, 3, 0, "[", bstyle);
-    writeCellGlyph(win, 4, 0, " ", .{ .bg = .default });
-    writeCellGlyph(win, 5, 0, "▴", bstyle);
-    writeCellGlyph(win, 6, 0, " ", .{ .bg = .default });
-
-    const cmd_limit = if (lay.group_x > 9) lay.group_x - 2 else lay.group_x;
+    writeCellGlyph(win, 1, 0, "▴", bstyle);
+    const cmd_limit = if (lay.group_x > 4) lay.group_x - 1 else lay.group_x;
     const cmd = sticky.cmd();
-    var after_cmd: usize = 7;
-    if (cmd.len > 0 and cmd_limit > 7) {
-        const shown_cols = @min(displayCols(cmd), cmd_limit - 7);
-        writeUtf8Vaxis(win, 7, 0, cmd_limit, cmd, cmd_style, arena);
-        after_cmd = 7 + shown_cols;
+    if (cmd.len > 0 and cmd_limit > 3) {
+        writeUtf8Vaxis(win, 3, 0, cmd_limit, cmd, cmd_style, arena);
     }
-    if (after_cmd + 2 <= lay.group_x) {
-        writeCellGlyph(win, after_cmd, 0, " ", .{ .bg = .default });
-        writeCellGlyph(win, after_cmd + 1, 0, "]", bstyle);
-        after_cmd += 2;
-    }
-
-    if (after_cmd < lay.group_x) {
-        fillRuleVaxis(win, after_cmd, lay.group_x, 0, bfg);
-    }
-    drawCopyGroupVaxis(win, 0, lay.group_x, sticky.kind, sticky.block_seq, blocks, now_ms, false);
-    if (lay.target_end < cols) {
-        fillRuleVaxis(win, lay.target_end, cols, 0, bfg);
-    }
+    drawCopyGroupVaxis(win, 0, lay.group_x, sticky.kind, sticky.block_seq, blocks, now_ms, row_bg);
 }
 
 fn appendAnsiColor(out: *std.ArrayList(u8), alloc: std.mem.Allocator, color: vaxis.Color, is_bg: bool) void {
@@ -512,20 +622,24 @@ fn appendCopyGroupAnsi(
     block_seq: u32,
     blocks: *const core.blocks.BlockTracker,
     now_ms: i64,
-    glass_blocks: bool,
+    _: bool,
 ) void {
-    const bfg = borderColor(kind) orelse return;
-    const bstyle: vaxis.Style = .{ .fg = bfg };
+    const show = blocks.isBlockHovered(block_seq) or blocks.isAnyCopiedActive(block_seq, now_ms);
+    if (!show) {
+        appendAnsiBlanks(out, alloc, yi, group_x, group_x + WIDGET_WIDTH);
+        return;
+    }
+
     const cmd_hov = blocks.isHovered(block_seq, .cmd);
     const cmd_cop = blocks.isCopiedActive(block_seq, .cmd, now_ms);
     const out_hov = blocks.isHovered(block_seq, .out);
     const out_cop = blocks.isCopiedActive(block_seq, .out, now_ms);
 
-    appendAnsiStyledText(out, alloc, yi, group_x + 0, bstyle, "[ ");
-    appendAnsiStyledText(out, alloc, yi, group_x + 2, fadedIconStyle(kind, cmd_hov, cmd_cop), if (cmd_cop) ICON_OK else ICON_CMD);
-    appendAnsiStyledText(out, alloc, yi, group_x + 3, bstyle, " | ");
-    appendAnsiStyledText(out, alloc, yi, group_x + 6, fadedIconStyle(kind, out_hov, out_cop), if (out_cop) ICON_OK else ICON_OUT);
-    appendAnsiStyledText(out, alloc, yi, group_x + 7, bstyle, if (glass_blocks) " ]  " else " ]──");
+    appendAnsiBlanks(out, alloc, yi, group_x, group_x + 1);
+    appendAnsiStyledText(out, alloc, yi, group_x + 1, fadedIconStyle(kind, cmd_hov, cmd_cop, .default), if (cmd_cop) ICON_OK else ICON_CMD);
+    appendAnsiBlanks(out, alloc, yi, group_x + 2, group_x + 4);
+    appendAnsiStyledText(out, alloc, yi, group_x + 4, fadedIconStyle(kind, out_hov, out_cop, .default), if (out_cop) ICON_OK else ICON_OUT);
+    appendAnsiBlanks(out, alloc, yi, group_x + 5, group_x + 6);
 }
 
 fn appendAnsiBlanks(out: *std.ArrayList(u8), alloc: std.mem.Allocator, yi: usize, x0: usize, x1: usize) void {
@@ -845,6 +959,7 @@ pub fn stagePaneBlockLayers(
     parent_slice: []const u8,
     card_z: i32,
     sticky_z: i32,
+    card_pad_x: u8,
 ) void {
     if (pane.vt.inAltScreen() or pane.vt.blocks.count == 0 or pane.width == 0 or pane.height == 0) return;
     const rs = pane.getRenderState() catch return;
@@ -860,7 +975,7 @@ pub fn stagePaneBlockLayers(
     var r: usize = 0;
     while (r < vblocks.row_count and card_idx < 12) {
         const info = vblocks.rows[r];
-        if ((info.kind != .ok and info.kind != .failed and info.kind != .running) or info.is_bottom_border) {
+        if ((info.kind != .ok and info.kind != .failed and info.kind != .running) or info.is_top_border or info.is_bottom_border) {
             r += 1;
             continue;
         }
@@ -871,7 +986,7 @@ pub fn stagePaneBlockLayers(
         while (bend + 1 < vblocks.row_count) {
             const nxt = vblocks.rows[bend + 1];
             if ((nxt.kind != .ok and nxt.kind != .failed and nxt.kind != .running) or
-                nxt.is_start or nxt.is_bottom_border or nxt.block_seq != bseq)
+                nxt.is_start or nxt.is_top_border or nxt.is_bottom_border or nxt.block_seq != bseq)
             {
                 break;
             }
@@ -880,6 +995,18 @@ pub fn stagePaneBlockLayers(
 
         const rec = pane.vt.blocks.findBySeq(bseq);
         const tint = resolveBlockCardTint(rec, bkind, blocks_cfg);
+        const has_divider = bend > bstart and vblocks.rows[bstart].has_output and !vblocks.rows[bstart].has_divider_row;
+        const above_is_free = (bstart == 0) or
+            vblocks.rows[bstart - 1].kind == .none or
+            vblocks.rows[bstart - 1].is_top_border or
+            vblocks.rows[bstart - 1].is_bottom_border;
+        const below_is_free = (bend + 1 >= vblocks.row_count) or
+            vblocks.rows[bend + 1].kind == .none or
+            vblocks.rows[bend + 1].is_top_border or
+            vblocks.rows[bend + 1].is_bottom_border;
+        const top_px: i16 = if (above_is_free) -3 else 3;
+        const bot_px: i16 = if (below_is_free) 3 else -3;
+        const h_px_off: i16 = bot_px - top_px;
         var nbuf: [32]u8 = undefined;
         const lname = std.fmt.bufPrint(&nbuf, "hexe.blk.{s}.{d}", .{ pane.uuid[0..6], bseq }) catch "hexe.blk";
         status_layers.stageBlockCard(
@@ -888,10 +1015,14 @@ pub fn stagePaneBlockLayers(
             card_z,
             pane.x,
             pane.y +| @as(u16, @intCast(bstart)),
+            top_px,
+            h_px_off,
             pane.width,
             @intCast(bend - bstart + 1),
+            card_pad_x,
             tint.bg,
             tint.panel_a,
+            has_divider,
         );
         card_idx += 1;
         r = bend + 1;
@@ -918,6 +1049,7 @@ pub fn stagePaneBlockLayers(
             pane.y +| @as(u16, @intCast(ps)),
             pane.width,
             @intCast(pend - ps + 1),
+            card_pad_x,
         );
     }
 
@@ -948,6 +1080,7 @@ pub fn stagePaneBlockLayers(
                 pane.x,
                 pane.y,
                 pane.width,
+                card_pad_x,
                 sborder,
                 sborder_a,
                 ansi.items,
@@ -957,13 +1090,36 @@ pub fn stagePaneBlockLayers(
 }
 
 fn hitTestGroup(local_x: u16, group_x: usize, block_seq: u32, row_y: u16) ?HitButton {
-    if (local_x >= group_x + 1 and local_x < group_x + 4) {
+    if (local_x >= group_x and local_x < group_x + 3) {
         return .{ .kind = .cmd, .block_seq = block_seq, .row_y = row_y };
     }
-    if (local_x >= group_x + 5 and local_x < group_x + 8) {
+    if (local_x >= group_x + 3 and local_x < group_x + WIDGET_WIDTH) {
         return .{ .kind = .out, .block_seq = block_seq, .row_y = row_y };
     }
     return null;
+}
+
+/// Return the `block_seq` of any visible command block row (header or output) under `(local_x, local_y)`.
+pub fn hitTestBlock(pane: *Pane, local_x: u16, local_y: u16, now_ms: i64) u32 {
+    if (pane.vt.inAltScreen() or pane.vt.blocks.count == 0) return 0;
+    if (local_x >= pane.width or local_y >= pane.height) return 0;
+    const rs = pane.getRenderState() catch return 0;
+    const row_slice = rs.row_data.slice();
+    const available_rows = @min(@as(usize, pane.height), row_slice.len);
+    if (local_y >= available_rows) return 0;
+
+    const vblocks = core.blocks.analyzeViewport(&pane.vt, row_slice.items(.pin), available_rows, now_ms);
+    if (!vblocks.enabled) return 0;
+
+    if (local_y == 0) {
+        if (vblocks.sticky) |sticky| return sticky.block_seq;
+    }
+    const info = vblocks.rows[local_y];
+    if (info.is_top_border or info.is_bottom_border) return 0;
+    if (info.kind == .ok or info.kind == .failed or info.kind == .running) {
+        return info.block_seq;
+    }
+    return 0;
 }
 
 /// Hit-test pane-local coordinates `(local_x, local_y)` against visible `[ 󰆍 | 󰆏 ]` copy buttons.
