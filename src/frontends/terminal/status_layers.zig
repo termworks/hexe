@@ -1052,7 +1052,7 @@ pub const StatusLayerState = struct {
         chrome.uikit = .{
             .role = regions.FixedStr.fromSlice("prompt"),
             .decor = regions.FixedStr.fromSlice("none"),
-            .bg = regions.FixedStr.fromSlice(bg_tok),
+            .bg = regions.FixedStr.fromSlice(if (bg_tok.len > 0) bg_tok else "default"),
             .panel_a = panel_a,
             .blur = 0,
             .border_a = 0,
@@ -1242,13 +1242,12 @@ pub const StatusLayerState = struct {
     pub fn flush(self: *StatusLayerState, writer: anytype, caps: core.outer_caps.OuterExtOscCaps) !void {
         if (!self.hasPendingWork()) return;
 
-        const anim_tail: []const u8 = if (self.suppress_anim) ";anim=0" else "";
-
         // Pass 1: free removed layers before allocating new ones.
         for (&self.slots) |*slot| {
             if (slot.active and !slot.pending) {
                 if (caps.has_44600 and uikitRoleForLayer(slot.name.slice()) != null) {
-                    try writer.print("\x1b]44600;del;id={s}{s}\x1b\\", .{ slot.name.slice(), anim_tail });
+                    const del_anim: []const u8 = if (self.suppress_anim or std.mem.startsWith(u8, slot.name.slice(), "hexe.blk.")) ";anim=0" else "";
+                    try writer.print("\x1b]44600;del;id={s}{s}\x1b\\", .{ slot.name.slice(), del_anim });
                 }
                 try writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()});
                 slot.active = false;
@@ -1329,7 +1328,8 @@ pub const StatusLayerState = struct {
                             if (!slot.parent_44200 and slot.parent_name.len > 0) {
                                 try writer.print(";parent={s}", .{slot.parent_name.slice()});
                             }
-                            try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, anim_tail });
+                            const set_anim: []const u8 = if (self.suppress_anim or std.mem.startsWith(u8, name, "hexe.blk.")) ";anim=0" else "";
+                        try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, set_anim });
                             try writeUikitOverrides(writer, &slot.uikit_chrome.uikit);
                             try writer.writeAll("\x1b\\");
                         }
@@ -1380,7 +1380,8 @@ pub const StatusLayerState = struct {
                         if (slot.parent_name.len > 0) {
                             try writer.print(";parent={s}", .{slot.parent_name.slice()});
                         }
-                        try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, anim_tail });
+                        const set_anim: []const u8 = if (self.suppress_anim or std.mem.startsWith(u8, name, "hexe.blk.")) ";anim=0" else "";
+                        try writer.print(";z={d};state={s}{s}", .{ c.z, ui_state, set_anim });
                         try writeUikitOverrides(writer, &slot.uikit_chrome.uikit);
                         try writer.writeAll("\x1b\\");
                     }

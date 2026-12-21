@@ -667,11 +667,181 @@ pub fn appendStickyHeaderAnsi(
     appendCopyGroupAnsi(out, alloc, 0, lay.group_x, sticky.kind, sticky.block_seq, blocks, now_ms, false);
 }
 
+pub const ResolvedCardTint = struct {
+    bg: []const u8,
+    panel_a: u8,
+};
+
+const CmdTokens = struct {
+    raw_first: []const u8 = "",
+    exec: []const u8 = "",
+    second: []const u8 = "",
+};
+
+fn baseExecName(tok: []const u8) []const u8 {
+    const trimmed = std.mem.trim(u8, tok, "\"'");
+    if (std.mem.lastIndexOfScalar(u8, trimmed, '/')) |slash| {
+        if (slash + 1 < trimmed.len) return trimmed[slash + 1 ..];
+    }
+    return trimmed;
+}
+
+fn isEnvAssignment(tok: []const u8) bool {
+    const eq = std.mem.indexOfScalar(u8, tok, '=') orelse return false;
+    if (eq == 0) return false;
+    for (tok[0..eq]) |c| {
+        if (!(std.ascii.isAlphanumeric(c) or c == '_')) return false;
+    }
+    return true;
+}
+
+fn isTransparentWrapper(name: []const u8) bool {
+    const wrappers = [_][]const u8{
+        "env", "time", "command", "builtin", "exec", "nohup", "nice", "ionice", "timeout", "watch",
+    };
+    for (wrappers) |w| {
+        if (std.mem.eql(u8, name, w)) return true;
+    }
+    return false;
+}
+
+fn isPrivilegedCmd(name: []const u8) bool {
+    const list = [_][]const u8{ "sudo", "doas", "pkexec", "su" };
+    for (list) |w| {
+        if (std.mem.eql(u8, name, w)) return true;
+    }
+    return false;
+}
+
+fn parseCmdTokens(cmd_raw: []const u8) CmdTokens {
+    var out: CmdTokens = .{};
+    const trimmed = std.mem.trim(u8, cmd_raw, " \t\r\n");
+    if (trimmed.len == 0) return out;
+    var it = std.mem.tokenizeAny(u8, trimmed, " \t");
+    while (it.next()) |tok| {
+        if (isEnvAssignment(tok)) continue;
+        const base = baseExecName(tok);
+        if (out.raw_first.len == 0) out.raw_first = base;
+        if (isTransparentWrapper(base)) {
+            if (std.mem.eql(u8, base, "timeout")) _ = it.next();
+            continue;
+        }
+        if (std.mem.startsWith(u8, tok, "-")) continue;
+        out.exec = base;
+        while (it.next()) |arg| {
+            if (std.mem.startsWith(u8, arg, "-")) continue;
+            out.second = baseExecName(arg);
+            break;
+        }
+        break;
+    }
+    return out;
+}
+
+fn tokenInList(name: []const u8, list: []const []const u8) bool {
+    for (list) |item| {
+        if (std.mem.eql(u8, name, item)) return true;
+    }
+    return false;
+}
+
+fn matchRuleCommand(rule_cmd: []const u8, cmd_trimmed: []const u8, toks: CmdTokens) bool {
+    var it = std.mem.splitScalar(u8, rule_cmd, ',');
+    while (it.next()) |entry_raw| {
+        const entry = std.mem.trim(u8, entry_raw, " \t");
+        if (entry.len == 0) continue;
+        if (std.mem.indexOfScalar(u8, entry, ' ') != null) {
+            if (std.mem.startsWith(u8, cmd_trimmed, entry) and
+                (cmd_trimmed.len == entry.len or cmd_trimmed[entry.len] == ' ' or cmd_trimmed[entry.len] == '\t'))
+            {
+                return true;
+            }
+        } else if (std.mem.eql(u8, toks.exec, entry) or std.mem.eql(u8, toks.raw_first, entry)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Resolve the OSC 44xxx glass card background token and alpha for one command block.
+pub fn resolveBlockCardTint(
+    rec: ?*const core.blocks.BlockRecord,
+    kind: RowKind,
+    cfg: *const core.config.Config.BlocksConfig,
+) ResolvedCardTint {
+    const cmd_str = if (rec) |r| std.mem.trim(u8, r.cmd(), " \t\r\n") else "";
+    const exit_opt: ?i32 = if (rec) |r| r.exit_code else null;
+    const toks = parseCmdTokens(cmd_str);
+
+    for (cfg.rules) |*rule| {
+        const rcmd = rule.command.slice();
+        const rpfx = rule.prefix.slice();
+        const rcnt = rule.contains.slice();
+        if (rcmd.len == 0 and rpfx.len == 0 and rcnt.len == 0 and rule.exit_code == null) continue;
+        if (rcmd.len > 0 and !matchRuleCommand(rcmd, cmd_str, toks)) continue;
+        if (rpfx.len > 0 and !std.mem.startsWith(u8, cmd_str, rpfx)) continue;
+        if (rcnt.len > 0 and std.mem.indexOf(u8, cmd_str, rcnt) == null) continue;
+        if (rule.exit_code) |want_exit| {
+            if (exit_opt == null or exit_opt.? != want_exit) continue;
+        }
+        return .{ .bg = rule.bg.slice(), .panel_a = rule.alpha };
+    }
+
+    if (kind == .running) {
+        return .{ .bg = cfg.running.bg.slice(), .panel_a = cfg.running.alpha };
+    }
+
+    if (kind == .failed or (exit_opt != null and exit_opt.? != 0)) {
+        if (exit_opt) |code| {
+            if (code == 130 or code == 143) {
+                return .{ .bg = cfg.cancelled.bg.slice(), .panel_a = cfg.cancelled.alpha };
+            }
+            if (code == 126 or code == 127) {
+                return .{ .bg = cfg.not_found.bg.slice(), .panel_a = cfg.not_found.alpha };
+            }
+        }
+        return .{ .bg = cfg.failed.bg.slice(), .panel_a = cfg.failed.alpha };
+    }
+
+    if (cfg.defaults and toks.exec.len > 0) {
+        if (isPrivilegedCmd(toks.raw_first) or tokenInList(toks.exec, &.{
+            "rm", "rmdir", "shred", "dd", "mkfs", "fdisk", "parted",
+            "chmod", "chown", "kill", "killall", "pkill", "reboot", "shutdown", "systemctl",
+        })) {
+            return .{ .bg = "p3", .panel_a = 9 };
+        }
+        if (tokenInList(toks.exec, &.{
+            "git", "gh", "glab", "jj", "hg", "tig", "lazygit", "git-cliff", "git-rel",
+        })) {
+            return .{ .bg = "p5", .panel_a = 8 };
+        }
+        if ((std.mem.eql(u8, toks.exec, "oslo") and std.mem.eql(u8, toks.second, "make")) or
+            tokenInList(toks.exec, &.{
+                "cargo", "rustc", "zig", "nix", "nixos-rebuild", "make", "cmake", "ninja",
+                "meson", "xmake", "fol", "go", "npm", "pnpm", "yarn", "bun", "deno",
+                "uv", "pip", "pytest", "python", "python3", "gradle", "mvn", "bazel", "just",
+            }))
+        {
+            return .{ .bg = "p4", .panel_a = 8 };
+        }
+        if (tokenInList(toks.exec, &.{
+            "ssh", "scp", "sftp", "rsync", "mosh", "docker", "podman", "kubectl", "k9s",
+            "helm", "terraform", "tofu", "ansible", "vagrant", "curl", "wget", "http",
+            "ping", "dig", "nmap", "tailscale", "wg",
+        })) {
+            return .{ .bg = "p6", .panel_a = 8 };
+        }
+    }
+
+    return .{ .bg = cfg.normal.bg.slice(), .panel_a = cfg.normal.alpha };
+}
+
 /// Stage OSC 44200/44600 glass cards (`role=card`) and sticky glass header (`role=header`) for a pane's visible blocks.
 pub fn stagePaneBlockLayers(
     status_layers: *@import("status_layers.zig").StatusLayerState,
     allocator: std.mem.Allocator,
     pane: *Pane,
+    blocks_cfg: *const core.config.Config.BlocksConfig,
     parent_slice: []const u8,
     card_z: i32,
     sticky_z: i32,
@@ -708,17 +878,10 @@ pub fn stagePaneBlockLayers(
             bend += 1;
         }
 
-        const bg_tok: []const u8 = switch (bkind) {
-            .failed => "#d4465c",
-            else => "",
-        };
-        const panel_a: u8 = switch (bkind) {
-            .failed => 14,
-            .running => 36,
-            else => 46,
-        };
+        const rec = pane.vt.blocks.findBySeq(bseq);
+        const tint = resolveBlockCardTint(rec, bkind, blocks_cfg);
         var nbuf: [32]u8 = undefined;
-        const lname = std.fmt.bufPrint(&nbuf, "hexe.blk.{s}.{d}", .{ pane.uuid[0..6], card_idx }) catch "hexe.blk";
+        const lname = std.fmt.bufPrint(&nbuf, "hexe.blk.{s}.{d}", .{ pane.uuid[0..6], bseq }) catch "hexe.blk";
         status_layers.stageBlockCard(
             lname,
             parent_slice,
@@ -727,8 +890,8 @@ pub fn stagePaneBlockLayers(
             pane.y +| @as(u16, @intCast(bstart)),
             pane.width,
             @intCast(bend - bstart + 1),
-            bg_tok,
-            panel_a,
+            tint.bg,
+            tint.panel_a,
         );
         card_idx += 1;
         r = bend + 1;
@@ -774,8 +937,8 @@ pub fn stagePaneBlockLayers(
             }
             appendCopyGroupAnsi(&ansi, allocator, 0, lay.group_x, sticky.kind, sticky.block_seq, &pane.vt.blocks, now_ms, true);
 
-            const sborder: []const u8 = if (sticky.kind == .failed) "#e05568" else "p1";
-            const sborder_a: u8 = if (sticky.kind == .failed) 48 else 26;
+            const sborder: []const u8 = if (sticky.kind == .failed) "p1" else "p1";
+            const sborder_a: u8 = if (sticky.kind == .failed) 32 else 26;
             var snbuf: [32]u8 = undefined;
             const sname = std.fmt.bufPrint(&snbuf, "hexe.sticky.{s}", .{pane.uuid[0..6]}) catch "hexe.sticky";
             status_layers.stageStickyGlassHeader(
@@ -908,4 +1071,71 @@ pub fn extractBlockOutput(allocator: std.mem.Allocator, pane: *Pane, hit: HitBut
     defer allocator.free(text_z);
     const slice = std.mem.trim(u8, std.mem.sliceTo(text_z, 0), "\r\n");
     return allocator.dupe(u8, slice);
+}
+
+test "resolveBlockCardTint classifies categories, exit codes, and custom rules" {
+    const cfg = core.config.Config.BlocksConfig{};
+    var rec: core.blocks.BlockRecord = .{};
+
+    const setCmd = struct {
+        fn f(r: *core.blocks.BlockRecord, s: []const u8, exit: ?i32) void {
+            @memcpy(r.cmd_buf[0..s.len], s);
+            r.cmd_len = @intCast(s.len);
+            r.exit_code = exit;
+        }
+    }.f;
+
+    setCmd(&rec, "git status -sb", 0);
+    const git_t = resolveBlockCardTint(&rec, .ok, &cfg);
+    try std.testing.expectEqualStrings("p5", git_t.bg);
+    try std.testing.expectEqual(@as(u8, 8), git_t.panel_a);
+
+    setCmd(&rec, "RUST_LOG=debug cargo test", 0);
+    const build_t = resolveBlockCardTint(&rec, .ok, &cfg);
+    try std.testing.expectEqualStrings("p4", build_t.bg);
+
+    setCmd(&rec, "oslo make build", 0);
+    const oslo_t = resolveBlockCardTint(&rec, .ok, &cfg);
+    try std.testing.expectEqualStrings("p4", oslo_t.bg);
+
+    setCmd(&rec, "ssh prod-box", 0);
+    const net_t = resolveBlockCardTint(&rec, .ok, &cfg);
+    try std.testing.expectEqualStrings("p6", net_t.bg);
+
+    setCmd(&rec, "sudo systemctl restart nginx", 0);
+    const priv_t = resolveBlockCardTint(&rec, .ok, &cfg);
+    try std.testing.expectEqualStrings("p3", priv_t.bg);
+    try std.testing.expectEqual(@as(u8, 9), priv_t.panel_a);
+
+    setCmd(&rec, "ls -la", 0);
+    const norm_t = resolveBlockCardTint(&rec, .ok, &cfg);
+    try std.testing.expectEqualStrings("", norm_t.bg);
+    try std.testing.expectEqual(@as(u8, 46), norm_t.panel_a);
+
+    setCmd(&rec, "ls /missing", 2);
+    const fail_t = resolveBlockCardTint(&rec, .failed, &cfg);
+    try std.testing.expectEqualStrings("p1", fail_t.bg);
+    try std.testing.expectEqual(@as(u8, 8), fail_t.panel_a);
+
+    setCmd(&rec, "sleep 10", 130);
+    const cancel_t = resolveBlockCardTint(&rec, .failed, &cfg);
+    try std.testing.expectEqualStrings("p3", cancel_t.bg);
+    try std.testing.expectEqual(@as(u8, 8), cancel_t.panel_a);
+
+    setCmd(&rec, "nope", 127);
+    const nf_t = resolveBlockCardTint(&rec, .failed, &cfg);
+    try std.testing.expectEqualStrings("p3", nf_t.bg);
+    try std.testing.expectEqual(@as(u8, 10), nf_t.panel_a);
+
+    const rules = [_]core.config.Config.BlockTintRule{.{
+        .command = core.config.Config.BlockText.fromSlice("git"),
+        .bg = core.config.Config.BlockText.fromSlice("#2288aa"),
+        .alpha = 11,
+    }};
+    var custom_cfg = cfg;
+    custom_cfg.rules = &rules;
+    setCmd(&rec, "git log", 0);
+    const rule_t = resolveBlockCardTint(&rec, .ok, &custom_cfg);
+    try std.testing.expectEqualStrings("#2288aa", rule_t.bg);
+    try std.testing.expectEqual(@as(u8, 11), rule_t.panel_a);
 }

@@ -69,6 +69,8 @@ pub const MuxConfigBuilder = struct {
     // Decoration slots around every pane.
     decor: ?config.DecorConfig = null,
     margin: ?config.Config.MarginConfig = null,
+    blocks: ?config.Config.BlocksConfig = null,
+    block_rules: std.ArrayList(config.Config.BlockTintRule) = .empty,
     mouse_selection_override_mods: ?u8 = null,
 
     // Keybindings, OSC 44700 temporal gestures, and modal layers
@@ -180,6 +182,7 @@ pub const MuxConfigBuilder = struct {
         self.gestures.deinit(self.allocator);
         for (self.layers.items) |ly| config.Config.freeGestureLayer(self.allocator, ly);
         self.layers.deinit(self.allocator);
+        self.block_rules.deinit(self.allocator);
     }
 
     /// Helper: Deep copy a Bind to prevent use-after-free
@@ -330,6 +333,10 @@ pub const MuxConfigBuilder = struct {
         }
         if (self.decor) |d| result.decor = d;
         if (self.margin) |m| result.margin = m;
+        if (self.blocks) |b| result.blocks = b;
+        if (self.block_rules.items.len > 0) {
+            result.blocks.rules = try self.allocator.dupe(config.Config.BlockTintRule, self.block_rules.items);
+        }
         if (self.mouse_selection_override_mods) |v| result.mouse.selection_override_mods = v;
 
         // Apply binds (deep copy to prevent use-after-free)

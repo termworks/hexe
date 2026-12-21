@@ -484,7 +484,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         }
         if (z0_unchanged) {
             if (use_glass_floats) {
-                @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, "", -12, 16);
+                @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, &state.config.blocks, "", -12, 16);
             }
             syncPaneLayers(state, pane.*, split_occluders, true, null, null);
             continue;
@@ -500,7 +500,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             0;
         drawPaneRenderState(renderer, &state.host_colors, pane.*, render_state, pane.*.x, pane.*.y, pane.*.width, pane.*.height, stdout, split_occluders, split_left_m, split_right_m, use_glass_floats);
         if (use_glass_floats) {
-            @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, "", -12, 16);
+            @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, &state.config.blocks, "", -12, 16);
         }
 
         if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane.*)) |range| {
@@ -1001,6 +1001,7 @@ fn stageGlassFloatOverlay(
             &state.status_layers,
             state.allocator,
             pane,
+            &state.config.blocks,
             fpname,
             if (focused) 29 else 21,
             if (focused) 31 else 23,

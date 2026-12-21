@@ -1113,6 +1113,9 @@ pub const Config = struct {
     /// Outer cell margin around the main session (default 0 on all sides).
     margin: MarginConfig = .{},
 
+    /// OSC 44xxx command block background tinting and Lua override rules.
+    blocks: BlocksConfig = .{},
+
     // Selection color (palette index, default 240)
     selection_color: u8 = 240,
 
@@ -1142,6 +1145,47 @@ pub const Config = struct {
         pub fn isZero(self: MarginConfig) bool {
             return self.top == 0 and self.bottom == 0 and self.left == 0 and self.right == 0;
         }
+    };
+
+    pub const BlockText = struct {
+        buf: [64]u8 = undefined,
+        len: u8 = 0,
+
+        pub fn fromSlice(s: []const u8) BlockText {
+            var out: BlockText = .{};
+            const n = @min(s.len, out.buf.len);
+            @memcpy(out.buf[0..n], s[0..n]);
+            out.len = @intCast(n);
+            return out;
+        }
+
+        pub fn slice(self: *const BlockText) []const u8 {
+            return self.buf[0..self.len];
+        }
+    };
+
+    pub const BlockTint = struct {
+        bg: BlockText = .{},
+        alpha: u8 = 8,
+    };
+
+    pub const BlockTintRule = struct {
+        command: BlockText = .{},
+        prefix: BlockText = .{},
+        contains: BlockText = .{},
+        exit_code: ?i32 = null,
+        bg: BlockText = .{},
+        alpha: u8 = 8,
+    };
+
+    pub const BlocksConfig = struct {
+        defaults: bool = true,
+        normal: BlockTint = .{ .bg = .{}, .alpha = 46 },
+        running: BlockTint = .{ .bg = BlockText.fromSlice("p3"), .alpha = 7 },
+        failed: BlockTint = .{ .bg = BlockText.fromSlice("p1"), .alpha = 8 },
+        cancelled: BlockTint = .{ .bg = BlockText.fromSlice("p3"), .alpha = 8 },
+        not_found: BlockTint = .{ .bg = BlockText.fromSlice("p3"), .alpha = 10 },
+        rules: []const BlockTintRule = &.{},
     };
 
     pub fn load(allocator: std.mem.Allocator) Config {
@@ -1318,6 +1362,9 @@ pub const Config = struct {
                     mutable_rule.deinit(alloc);
                 }
                 freeSlice(alloc, self.float_match_rules);
+            }
+            if (self.blocks.rules.len > 0) {
+                freeSlice(alloc, self.blocks.rules);
             }
         }
     }

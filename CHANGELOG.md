@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.18] - 2026-12-21
+
+### <!-- 0 -->⛰️  Features
+
+- Add semantic tints and scroll fix
+
 ## [0.9.17] - 2026-12-21
 
 ### <!-- 1 -->🐛 Bug Fixes
