@@ -487,8 +487,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         }
         if (z0_unchanged) {
             if (use_glass_floats) {
-                const card_pad_x: u8 = if (pane.*.width == state.layout_width) 16 else 4;
-                @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, &state.config.blocks, "", -12, 16, card_pad_x);
+                state.status_layers.keepPaneBlockSlotsAlive(pane.*.uuid);
             }
             syncPaneLayers(state, pane.*, split_occluders, true, null, null);
             continue;

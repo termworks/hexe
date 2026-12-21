@@ -16,6 +16,7 @@ const terminal_main = @import("main.zig");
 
 const LoopTimerContext = struct {
     last_fire: i64 = 0,
+    next_fire_ms: i64 = 0,
     state: *State,
     ticker: xev.Timer,
     last_pane_sync: i64,
@@ -24,19 +25,74 @@ const LoopTimerContext = struct {
     heartbeat_interval: i64,
 };
 
-/// How long the loop timer may sleep. A painter's next_frame_ms is useless if
-/// nothing wakes to serve it, and the ticker was pinned at 100ms, so animation
-/// could never beat ~10fps. Never sleeps below 16ms.
-fn tickDelayMs(state: *const State) u64 {
-    const base: u64 = 100;
+fn hasActiveApiConns(state: *const State) bool {
+    if (state.api_server) |*srv| {
+        if (srv.hasConns()) return true;
+    }
+    for (state.plugin_servers.items) |*srv| {
+        if (srv.hasConns()) return true;
+    }
+    for (state.pane_servers.items) |*srv| {
+        if (srv.hasConns()) return true;
+    }
+    return false;
+}
+
+fn transientUiDelayMs(state: *State, now_ms: i64) ?u64 {
+    var soonest: ?u64 = null;
+    const clampExpiry = struct {
+        fn apply(dst: *?u64, exp_opt: ?i64, now: i64) void {
+            const exp = exp_opt orelse return;
+            const rem: u64 = @intCast(@max(exp - now, 16));
+            dst.* = if (dst.*) |cur| @min(cur, rem) else rem;
+        }
+    }.apply;
+
+    if (state.overlays.hasContent() or state.popups.isBlocked()) {
+        soonest = 100;
+    }
+    clampExpiry(&soonest, state.notifications.nextExpiryMs(), now_ms);
+    for (state.view.tab_views.items) |*tab| {
+        if (tab.popups.isBlocked()) {
+            soonest = if (soonest) |cur| @min(cur, 100) else 100;
+        }
+        clampExpiry(&soonest, tab.notifications.nextExpiryMs(), now_ms);
+        var it = tab.layout.splitIterator();
+        while (it.next()) |pane| {
+            if (pane.*.popups.isBlocked()) {
+                soonest = if (soonest) |cur| @min(cur, 100) else 100;
+            }
+            if (pane.*.notifications_initialized) {
+                clampExpiry(&soonest, pane.*.notifications.nextExpiryMs(), now_ms);
+            }
+        }
+    }
+    for (state.view.float_views.items) |pane| {
+        if (pane.popups.isBlocked()) {
+            soonest = if (soonest) |cur| @min(cur, 100) else 100;
+        }
+        if (pane.notifications_initialized) {
+            clampExpiry(&soonest, pane.notifications.nextExpiryMs(), now_ms);
+        }
+    }
+    return soonest;
+}
+
+/// Compute sleep duration until the earliest active timer, region, animation, or periodic sync deadline.
+fn tickDelayMs(state: *State, timer_ctx: *const LoopTimerContext) u64 {
     const now_ms = core.compat.milliTimestamp();
-    var delay = base;
+    const sync_rem = timer_ctx.pane_sync_interval - (now_ms - timer_ctx.last_pane_sync);
+    const hb_rem = timer_ctx.heartbeat_interval - (now_ms - timer_ctx.last_heartbeat);
+    var delay: u64 = @intCast(@max(@min(sync_rem, hb_rem), 16));
+    delay = @min(delay, 1000);
+
     if (core.regions.active) |registry| {
-        // Painter answers are read on loop wakes.
-        if (registry.busy()) delay = 16;
+        if (registry.busy()) delay = @min(delay, 16);
         if (registry.msUntilDue(now_ms)) |delta| {
-            const clamped: u64 = @intCast(@max(delta, 16));
-            delay = @min(delay, clamped);
+            delay = @min(delay, @as(u64, @intCast(@max(delta, 16))));
+        }
+        if (registry.msUntilFrame(now_ms)) |delta| {
+            delay = @min(delay, @as(u64, @intCast(@max(delta, 16))));
         }
     }
     if (state.host_colors.pollDelayMs(now_ms)) |poll_delay| {
@@ -46,11 +102,37 @@ fn tickDelayMs(state: *const State) u64 {
         delay = @min(delay, @as(u64, @intCast(@max(at - now_ms, 16))));
     }
     if (state.overlay_engine.msUntilDue(now_ms)) |delta| {
-        const clamped: u64 = @intCast(@max(delta, 16));
-        delay = @min(delay, clamped);
+        delay = @min(delay, @as(u64, @intCast(@max(delta, 16))));
     }
     if (state.held_escape_deadline_ms != 0) {
-        delay = @min(delay, @as(u64, @intCast(@max(state.held_escape_deadline_ms - now_ms, 16))));
+        delay = @min(delay, @as(u64, @intCast(@max(state.held_escape_deadline_ms - now_ms, 8))));
+    }
+    for (state.key_timers.items) |t| {
+        delay = @min(delay, @as(u64, @intCast(@max(t.deadline_ms - now_ms, 8))));
+    }
+    if (state.async_cmds.hasInFlight()) {
+        delay = @min(delay, 16);
+    }
+    if (state.capture.pane != null) {
+        delay = @min(delay, 100);
+    }
+    if (state.mouse_selection.active and state.mouse_selection.edge_scroll != .none) {
+        delay = @min(delay, @as(u64, @intCast(core.constants.Timing.key_timer_interval)));
+    }
+    for (state.stream_plugins.items) |*p| {
+        if (p.attached()) {
+            delay = @min(delay, 50);
+            break;
+        }
+    }
+    if (transientUiDelayMs(state, now_ms)) |ui_delay| {
+        delay = @min(delay, ui_delay);
+    }
+    if (hasActiveApiConns(state)) {
+        delay = @min(delay, 16);
+    }
+    if (state.runtime.getCtlFd() == null or state.runtime.getVtFd() == null) {
+        delay = @min(delay, 500);
     }
     if (state.html_server.isRunning()) {
         delay = @min(delay, if (state.html_server.hasActiveConns()) @as(u64, 16) else @as(u64, 50));
@@ -61,8 +143,102 @@ fn tickDelayMs(state: *const State) u64 {
     return delay;
 }
 
+const ApiWakeContext = struct {
+    epoll_fd: std.posix.fd_t = -1,
+    armed: bool = false,
+    completion: xev.Completion = .{},
+    reg_fds: [64]std.posix.fd_t = @splat(-1),
+    reg_len: usize = 0,
+
+    fn isRegistered(self: *const ApiWakeContext, fd: std.posix.fd_t) bool {
+        for (self.reg_fds[0..self.reg_len]) |r| {
+            if (r == fd) return true;
+        }
+        return false;
+    }
+
+    fn noteRegistered(self: *ApiWakeContext, fd: std.posix.fd_t) void {
+        if (self.reg_len < self.reg_fds.len) {
+            self.reg_fds[self.reg_len] = fd;
+            self.reg_len += 1;
+        }
+    }
+};
+
+fn apiWakeCallback(
+    ctx: ?*ApiWakeContext,
+    _: *xev.Loop,
+    _: *xev.Completion,
+    _: xev.File,
+    _: xev.PollError!xev.PollEvent,
+) xev.CallbackAction {
+    if (ctx) |c| c.armed = false;
+    return .disarm;
+}
+
+fn createApiEpollFd() std.posix.fd_t {
+    if (@import("builtin").os.tag != .linux) return -1;
+    const linux = std.os.linux;
+    const rc = linux.epoll_create1(linux.EPOLL.CLOEXEC);
+    if (linux.errno(rc) != .SUCCESS) return -1;
+    return @intCast(rc);
+}
+
+fn registerApiListenerFd(api_wake: *ApiWakeContext, fd: std.posix.fd_t) void {
+    if (@import("builtin").os.tag != .linux) return;
+    if (api_wake.epoll_fd < 0 or fd < 0) return;
+    if (api_wake.isRegistered(fd)) return;
+    const linux = std.os.linux;
+    var ev: linux.epoll_event = .{
+        .events = linux.EPOLL.IN,
+        .data = .{ .fd = fd },
+    };
+    const rc = linux.epoll_ctl(api_wake.epoll_fd, linux.EPOLL.CTL_ADD, fd, &ev);
+    const err = linux.errno(rc);
+    if (err == .SUCCESS or err == .EXIST) {
+        api_wake.noteRegistered(fd);
+    }
+}
+
+fn hasListenerFd(state: *const State, fd: std.posix.fd_t) bool {
+    if (state.api_server) |*srv| {
+        if (srv.fd == fd) return true;
+    }
+    for (state.plugin_servers.items) |*srv| {
+        if (srv.fd == fd) return true;
+    }
+    for (state.pane_servers.items) |*srv| {
+        if (srv.fd == fd) return true;
+    }
+    return false;
+}
+
+fn syncAndArmApiWake(state: *const State, loop: *xev.Loop, api_wake: *ApiWakeContext) void {
+    if (api_wake.epoll_fd < 0) return;
+    var ri: usize = 0;
+    while (ri < api_wake.reg_len) {
+        if (!hasListenerFd(state, api_wake.reg_fds[ri])) {
+            api_wake.reg_len -= 1;
+            api_wake.reg_fds[ri] = api_wake.reg_fds[api_wake.reg_len];
+            api_wake.reg_fds[api_wake.reg_len] = -1;
+        } else {
+            ri += 1;
+        }
+    }
+    if (state.api_server) |*srv| registerApiListenerFd(api_wake, srv.fd);
+    for (state.plugin_servers.items) |*srv| registerApiListenerFd(api_wake, srv.fd);
+    for (state.pane_servers.items) |*srv| registerApiListenerFd(api_wake, srv.fd);
+    if (!api_wake.armed) {
+        api_wake.armed = true;
+        api_wake.completion = .{};
+        const file = xev.File.initFd(api_wake.epoll_fd);
+        file.poll(loop, &api_wake.completion, .read, ApiWakeContext, api_wake, apiWakeCallback);
+    }
+}
+
 const RenderWakeContext = struct {
     armed: bool = false,
+    target_ms: i64 = 0,
 };
 
 fn renderWakeCallback(
@@ -71,7 +247,10 @@ fn renderWakeCallback(
     _: *xev.Completion,
     _: xev.Timer.RunError!void,
 ) xev.CallbackAction {
-    if (ctx) |c| c.armed = false;
+    if (ctx) |c| {
+        c.armed = false;
+        c.target_ms = 0;
+    }
     return .disarm;
 }
 
@@ -134,8 +313,9 @@ fn loopTimerCallback(
 ) xev.CallbackAction {
     const timer_ctx = ctx orelse return .disarm;
     _ = result catch {
-        // Re-arm with fresh absolute timestamp (workaround for xev io_uring timer re-arm bug)
-        timer_ctx.ticker.run(loop, completion, tickDelayMs(timer_ctx.state), LoopTimerContext, timer_ctx, loopTimerCallback);
+        const err_delay = tickDelayMs(timer_ctx.state, timer_ctx);
+        timer_ctx.next_fire_ms = core.compat.milliTimestamp() + @as(i64, @intCast(err_delay));
+        timer_ctx.ticker.run(loop, completion, err_delay, LoopTimerContext, timer_ctx, loopTimerCallback);
         return .disarm;
     };
 
@@ -161,9 +341,11 @@ fn loopTimerCallback(
     // ignore it, which is worse than not having one.
     @import("capture.zig").tick(timer_ctx.state);
 
-    timer_ctx.last_fire = core.compat.milliTimestamp();
-    // Re-arm with fresh absolute timestamp (workaround for xev io_uring timer re-arm bug)
-    timer_ctx.ticker.run(loop, completion, tickDelayMs(timer_ctx.state), LoopTimerContext, timer_ctx, loopTimerCallback);
+    const done_now = core.compat.milliTimestamp();
+    timer_ctx.last_fire = done_now;
+    const next_delay = tickDelayMs(timer_ctx.state, timer_ctx);
+    timer_ctx.next_fire_ms = done_now + @as(i64, @intCast(next_delay));
+    timer_ctx.ticker.run(loop, completion, next_delay, LoopTimerContext, timer_ctx, loopTimerCallback);
     return .disarm;
 }
 
@@ -333,8 +515,14 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         .heartbeat_interval = heartbeat_interval,
     };
     var timer_completion: xev.Completion = .{};
-    timer_ctx.last_fire = core.compat.milliTimestamp();
-    loop_timer.run(loop, &timer_completion, tickDelayMs(state), LoopTimerContext, &timer_ctx, loopTimerCallback);
+    const init_now = core.compat.milliTimestamp();
+    timer_ctx.last_fire = init_now;
+    const init_delay = tickDelayMs(state, &timer_ctx);
+    timer_ctx.next_fire_ms = init_now + @as(i64, @intCast(init_delay));
+    loop_timer.run(loop, &timer_completion, init_delay, LoopTimerContext, &timer_ctx, loopTimerCallback);
+
+    var api_wake: ApiWakeContext = .{ .epoll_fd = createApiEpollFd() };
+    defer if (api_wake.epoll_fd >= 0) core.compat.closeFd(api_wake.epoll_fd);
 
     var render_timer = try xev.Timer.init();
     defer render_timer.deinit();
@@ -369,6 +557,7 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         loop_watchers.ensureSesVtWatcherArmed(state, &resources.ses_vt_watcher, &resources.ses_vt_buffer);
         loop_watchers.ensureSesCtlWatcherArmed(state, &resources.ses_ctl_watcher, &resources.ses_ctl_buffer);
         loop_watchers.ensureStdinWatcherArmed(state, &resources.stdin_watcher, &resources.stdin_buffer, &hooks);
+        syncAndArmApiWake(state, loop, &api_wake);
 
         const dbg_t0 = core.compat.milliTimestamp();
         // A loop error must not tear the frontend down (it used to propagate
@@ -405,7 +594,9 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         if (dbg_t1 - timer_ctx.last_fire > 5000) {
             terminal_main.debugLog("loop ticker silent {d}ms; resurrecting", .{dbg_t1 - timer_ctx.last_fire});
             timer_ctx.last_fire = dbg_t1;
-            timer_ctx.ticker.run(loop, &timer_completion, tickDelayMs(state), LoopTimerContext, &timer_ctx, loopTimerCallback);
+            const res_delay = tickDelayMs(state, &timer_ctx);
+            timer_ctx.next_fire_ms = dbg_t1 + @as(i64, @intCast(res_delay));
+            timer_ctx.ticker.run(loop, &timer_completion, res_delay, LoopTimerContext, &timer_ctx, loopTimerCallback);
         }
         if (runtime_events.applyRuntimeStopRequest(state, hooks)) break;
         if (!state.running) break;
@@ -478,19 +669,32 @@ pub fn runMainLoop(state: *State, hooks: HostHooks, loop: *xev.Loop, loop_timer:
         hooks.renderIfDue(state, &last_render);
         // Start the painter fetches this frame queued.
         pollRegions(state);
-        // Arm a one-shot wake timer when a frame is deferred by throttle or sync hold.
-        if (state.needs_render and !render_wake_ctx.armed) {
+        // Arm a one-shot wake timer when a frame or a shorter deadline falls before the main ticker.
+        {
             const wake_now = core.compat.milliTimestamp();
-            const interactive = state.last_input_ms != 0 and (wake_now - state.last_input_ms) < 50;
-            const min_iv: i64 = if (interactive) 4 else 8;
-            const elapsed = wake_now - last_render;
-            const wait_ms: u64 = if (elapsed < min_iv)
-                @intCast(@max(@as(i64, 1), min_iv - elapsed))
-            else
-                8;
-            render_wake_ctx.armed = true;
-            render_wake_completion = .{};
-            render_timer.run(loop, &render_wake_completion, wait_ms, RenderWakeContext, &render_wake_ctx, renderWakeCallback);
+            var desired_wait: ?u64 = null;
+            if (state.needs_render) {
+                const interactive = state.last_input_ms != 0 and (wake_now - state.last_input_ms) < 50;
+                const min_iv: i64 = if (interactive) 4 else 8;
+                const elapsed = wake_now - last_render;
+                desired_wait = if (elapsed < min_iv)
+                    @intCast(@max(@as(i64, 1), min_iv - elapsed))
+                else
+                    8;
+            } else {
+                const next_d = tickDelayMs(state, &timer_ctx);
+                if (wake_now + @as(i64, @intCast(next_d)) + 4 < timer_ctx.next_fire_ms) {
+                    desired_wait = next_d;
+                }
+            }
+            if (desired_wait) |wait_ms| {
+                if (!render_wake_ctx.armed) {
+                    render_wake_ctx.armed = true;
+                    render_wake_ctx.target_ms = wake_now + @as(i64, @intCast(wait_ms));
+                    render_wake_completion = .{};
+                    render_timer.run(loop, &render_wake_completion, wait_ms, RenderWakeContext, &render_wake_ctx, renderWakeCallback);
+                }
+            }
         }
         const dbg_t3 = core.compat.milliTimestamp();
         if (dbg_t3 - dbg_t2 > 300) terminal_main.debugLog("SLOW renderIfDue: {d}ms", .{dbg_t3 - dbg_t2});

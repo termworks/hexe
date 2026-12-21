@@ -130,6 +130,15 @@ pub const VT = struct {
     // call invalidateRenderState(). Without complete invalidation coverage a
     // cached snapshot makes panes appear frozen — the historical bug here.
     render_state_dirty: bool = true,
+    render_state_gen: u64 = 0,
+    vblocks_cache: blocks_mod.ViewportBlocks = .{},
+    vblocks_cache_gen: u64 = 0,
+    vblocks_cache_rows: usize = 0,
+    vblocks_cache_blocks_count: usize = 0,
+    vblocks_cache_last_seq: u32 = 0,
+    vblocks_cache_alt: bool = false,
+    vblocks_cache_running: bool = false,
+    vblocks_cache_dur_bucket: i64 = -1,
 
     /// Per-pane palette namespaces (PLAN.md M1). Slot 0 is the pane's ordinary
     /// palette and passes indices through untouched, so this is inert until a
@@ -208,6 +217,7 @@ pub const VT = struct {
         const self = vtFromHandler(handler);
         if (held) {
             self.render_state.update(self.allocator, &self.terminal) catch {};
+            self.render_state_gen +%= 1;
             self.render_hold = true;
             self.render_hold_since_ms = compat.milliTimestamp();
             self.render_state_dirty = false;
@@ -563,6 +573,38 @@ pub const VT = struct {
         return self.clipboard_writes.toOwnedSlice(self.allocator) catch &.{};
     }
 
+    /// Return cached viewport command-block analysis for the current render state.
+    pub fn getViewportBlocks(
+        self: *VT,
+        row_pins: []const ghostty.PageList.Pin,
+        available_rows: usize,
+        now_ms: i64,
+    ) *const blocks_mod.ViewportBlocks {
+        const alt = self.inAltScreen();
+        const latest_seq: u32 = if (self.blocks.fromNewest(0)) |r| r.seq else 0;
+        const dur_bucket: i64 = if (self.command_running) @divTrunc(now_ms, 100) else 0;
+        if (self.vblocks_cache_gen != 0 and
+            self.vblocks_cache_gen == self.render_state_gen and
+            self.vblocks_cache_rows == available_rows and
+            self.vblocks_cache_blocks_count == self.blocks.count and
+            self.vblocks_cache_last_seq == latest_seq and
+            self.vblocks_cache_alt == alt and
+            self.vblocks_cache_running == self.command_running and
+            self.vblocks_cache_dur_bucket == dur_bucket)
+        {
+            return &self.vblocks_cache;
+        }
+        self.vblocks_cache = blocks_mod.analyzeViewport(self, row_pins, available_rows, now_ms);
+        self.vblocks_cache_gen = self.render_state_gen;
+        self.vblocks_cache_rows = available_rows;
+        self.vblocks_cache_blocks_count = self.blocks.count;
+        self.vblocks_cache_last_seq = latest_seq;
+        self.vblocks_cache_alt = alt;
+        self.vblocks_cache_running = self.command_running;
+        self.vblocks_cache_dur_bucket = dur_bucket;
+        return &self.vblocks_cache;
+    }
+
     /// Mark the VT as needing a fresh render snapshot.
     pub fn invalidateRenderState(self: *VT) void {
         self.render_state_dirty = true;
@@ -809,6 +851,7 @@ pub const VT = struct {
             self.render_state = .empty;
             return err;
         };
+        self.render_state_gen +%= 1;
 
         // Validate the RenderState dimensions are reasonable
         // Large scrollback can cause rows to become extremely large

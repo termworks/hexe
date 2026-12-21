@@ -968,7 +968,7 @@ pub fn stagePaneBlockLayers(
     if (available_rows == 0) return;
 
     const now_ms = core.compat.milliTimestamp();
-    const vblocks = core.blocks.analyzeViewport(&pane.vt, row_slice.items(.pin), available_rows, now_ms);
+    const vblocks = pane.vt.getViewportBlocks(row_slice.items(.pin), available_rows, now_ms);
     if (!vblocks.enabled) return;
 
     var card_idx: usize = 0;
@@ -1099,60 +1099,64 @@ fn hitTestGroup(local_x: u16, group_x: usize, block_seq: u32, row_y: u16) ?HitBu
     return null;
 }
 
-/// Return the `block_seq` of any visible command block row (header or output) under `(local_x, local_y)`.
-pub fn hitTestBlock(pane: *Pane, local_x: u16, local_y: u16, now_ms: i64) u32 {
-    if (pane.vt.inAltScreen() or pane.vt.blocks.count == 0) return 0;
-    if (local_x >= pane.width or local_y >= pane.height) return 0;
-    const rs = pane.getRenderState() catch return 0;
+pub const BlockHoverHit = struct {
+    block_seq: u32 = 0,
+    button: ?HitButton = null,
+};
+
+/// Hit-test both the command block and its copy buttons in a single viewport lookup.
+pub fn hitTestBlockAndButton(pane: *Pane, local_x: u16, local_y: u16, now_ms: i64) BlockHoverHit {
+    if (pane.vt.inAltScreen() or pane.vt.blocks.count == 0) return .{};
+    if (local_x >= pane.width or local_y >= pane.height) return .{};
+    const rs = pane.getRenderState() catch return .{};
     const row_slice = rs.row_data.slice();
     const available_rows = @min(@as(usize, pane.height), row_slice.len);
-    if (local_y >= available_rows) return 0;
+    if (local_y >= available_rows) return .{};
 
-    const vblocks = core.blocks.analyzeViewport(&pane.vt, row_slice.items(.pin), available_rows, now_ms);
-    if (!vblocks.enabled) return 0;
-
-    if (local_y == 0) {
-        if (vblocks.sticky) |sticky| return sticky.block_seq;
-    }
-    const info = vblocks.rows[local_y];
-    if (info.is_top_border or info.is_bottom_border) return 0;
-    if (info.kind == .ok or info.kind == .failed or info.kind == .running) {
-        return info.block_seq;
-    }
-    return 0;
-}
-
-/// Hit-test pane-local coordinates `(local_x, local_y)` against visible `[ 󰆍 | 󰆏 ]` copy buttons.
-pub fn hitTestButton(pane: *Pane, local_x: u16, local_y: u16, now_ms: i64) ?HitButton {
-    if (pane.vt.inAltScreen() or pane.vt.blocks.count == 0) return null;
-    if (local_x >= pane.width or local_y >= pane.height) return null;
-    const rs = pane.getRenderState() catch return null;
-    const row_slice = rs.row_data.slice();
-    const available_rows = @min(@as(usize, pane.height), row_slice.len);
-    if (local_y >= available_rows) return null;
+    const vblocks = pane.vt.getViewportBlocks(row_slice.items(.pin), available_rows, now_ms);
+    if (!vblocks.enabled) return .{};
 
     const cols = @min(@as(usize, pane.width), @as(usize, rs.cols));
     const is_scrolled = pane.isScrolled();
-    const vblocks = core.blocks.analyzeViewport(&pane.vt, row_slice.items(.pin), available_rows, now_ms);
-    if (!vblocks.enabled) return null;
+    var out: BlockHoverHit = .{};
 
     if (local_y == 0) {
         if (vblocks.sticky) |sticky| {
+            out.block_seq = sticky.block_seq;
             if (computeStickyLayout(cols, is_scrolled)) |lay| {
-                return hitTestGroup(local_x, lay.group_x, sticky.block_seq, 0);
+                out.button = hitTestGroup(local_x, lay.group_x, sticky.block_seq, 0);
             }
-            return null;
+            return out;
         }
     }
 
     const yi: usize = local_y;
     const info = vblocks.rows[yi];
-    if (!info.is_start) return null;
-    const raw_cells = row_slice.items(.cells)[yi].slice().items(.raw);
-    if (computeHeaderLayout(raw_cells, cols, yi, is_scrolled, info)) |lay| {
-        return hitTestGroup(local_x, lay.group_x, info.block_seq, local_y);
+    if (!info.is_top_border and !info.is_bottom_border and
+        (info.kind == .ok or info.kind == .failed or info.kind == .running))
+    {
+        out.block_seq = info.block_seq;
     }
-    return null;
+    if (info.is_start) {
+        const raw_cells = row_slice.items(.cells)[yi].slice().items(.raw);
+        if (computeHeaderLayout(raw_cells, cols, yi, is_scrolled, info)) |lay| {
+            out.button = hitTestGroup(local_x, lay.group_x, info.block_seq, local_y);
+            if (out.button) |hb| {
+                if (out.block_seq == 0) out.block_seq = hb.block_seq;
+            }
+        }
+    }
+    return out;
+}
+
+/// Return the `block_seq` of any visible command block row (header or output) under `(local_x, local_y)`.
+pub fn hitTestBlock(pane: *Pane, local_x: u16, local_y: u16, now_ms: i64) u32 {
+    return hitTestBlockAndButton(pane, local_x, local_y, now_ms).block_seq;
+}
+
+/// Hit-test pane-local coordinates `(local_x, local_y)` against visible `[ 󰆍 | 󰆏 ]` copy buttons.
+pub fn hitTestButton(pane: *Pane, local_x: u16, local_y: u16, now_ms: i64) ?HitButton {
+    return hitTestBlockAndButton(pane, local_x, local_y, now_ms).button;
 }
 
 /// Extract the command text for a clicked command-copy button.

@@ -154,6 +154,12 @@ pub const NotificationManager = struct {
         return self.current != null;
     }
 
+    /// Return expiry timestamp (ms) of the active notification, if any.
+    pub fn nextExpiryMs(self: *const NotificationManager) ?i64 {
+        if (self.current) |notif| return notif.expires_at;
+        return null;
+    }
+
     /// Clear all notifications
     pub fn clear(self: *NotificationManager) void {
         if (self.current) |notif| {

@@ -1245,6 +1245,26 @@ pub const StatusLayerState = struct {
         );
     }
 
+    /// Keep existing block, prompt, and sticky slots alive for an unchanged pane without re-staging.
+    pub fn keepPaneBlockSlotsAlive(self: *StatusLayerState, uuid: [32]u8) void {
+        var b_pre: [16]u8 = undefined;
+        const blk_pre = std.fmt.bufPrint(&b_pre, "hexe.blk.{s}.", .{uuid[0..6]}) catch return;
+        var p_pre: [19]u8 = undefined;
+        const prm_name = std.fmt.bufPrint(&p_pre, "hexe.prompt.{s}", .{uuid[0..6]}) catch return;
+        var s_pre: [19]u8 = undefined;
+        const stk_name = std.fmt.bufPrint(&s_pre, "hexe.sticky.{s}", .{uuid[0..6]}) catch return;
+        for (&self.slots) |*slot| {
+            if (!slot.active) continue;
+            const name = slot.name.slice();
+            if (std.mem.startsWith(u8, name, blk_pre) or
+                std.mem.eql(u8, name, prm_name) or
+                std.mem.eql(u8, name, stk_name))
+            {
+                slot.pending = true;
+            }
+        }
+    }
+
     pub fn hasPendingWork(self: *const StatusLayerState) bool {
         for (self.slots) |slot| {
             if ((slot.active and !slot.pending) or (slot.pending and slot.dirty)) return true;
