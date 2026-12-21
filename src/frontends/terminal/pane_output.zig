@@ -442,10 +442,16 @@ fn consumeLayerOsc(self: *Pane, code: u32, seq: []const u8) void {
             .ask => {
                 if (shared_outer_ext_caps.has_44200) {
                     const use_bel = seq.len > 0 and seq[seq.len - 1] == 0x07;
-                    const reply = if (use_bel)
-                        "\x1b]44200;have;1,panel-blur,cur,panel-grad\x07"
+                    const reply = if (shared_outer_ext_caps.has_stack_ctx)
+                        (if (use_bel)
+                            "\x1b]44200;have;1;max=127,z,name,parent,stack-ctx,plane,panel-blur,cur,panel-grad\x07"
+                        else
+                            "\x1b]44200;have;1;max=127,z,name,parent,stack-ctx,plane,panel-blur,cur,panel-grad\x1b\\")
                     else
-                        "\x1b]44200;have;1,panel-blur,cur,panel-grad\x1b\\";
+                        (if (use_bel)
+                            "\x1b]44200;have;1;max=63,z,name,parent,panel-blur,cur,panel-grad\x07"
+                        else
+                            "\x1b]44200;have;1;max=63,z,name,parent,panel-blur,cur,panel-grad\x1b\\");
                     writeResponse(self, reply, "OSC 44200 capability response write failed");
                 }
             },

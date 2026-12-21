@@ -391,6 +391,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
 
     // Begin a new frame.
     state.status_layers.beginFrame();
+    state.status_layers.stack_ctx = state.outer_ext_caps.has_stack_ctx;
     state.status_layers.painter_exec = state.config.tabs.status.exec;
     state.pane_layer_proxy.beginFrame();
 
@@ -489,7 +490,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             if (use_glass_floats) {
                 state.status_layers.keepPaneBlockSlotsAlive(pane.*.uuid);
             }
-            syncPaneLayers(state, pane.*, split_occluders, true, null, null);
+            syncPaneLayers(state, pane.*, split_occluders, true, "", null, null);
             continue;
         }
         const render_state = pane.*.getRenderState() catch |err| {
@@ -535,7 +536,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         }
 
         decor.draw(state, renderer, pane.*, stdout);
-        syncPaneLayers(state, pane.*, split_occluders, true, null, null);
+        syncPaneLayers(state, pane.*, split_occluders, true, "", null, null);
         // Last, so the meter is never painted over by chrome: it is the one
         // thing on screen that says a microphone is open.
         @import("capture.zig").draw(state, renderer, pane.*);
@@ -582,6 +583,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
     // Draw visible floats (on top of splits).
     // Draw inactive floats first, then active one last so it's on top.
     var drawn_floats: usize = 0;
+    var float_stack_idx: i32 = 0;
     for (state.view.float_views.items, 0..) |pane, i| {
         if (!state.paneVisibleOnTab(pane, state.activeTabIndex())) continue;
         if (!state.isCurrentFamilyMember(pane)) continue;
@@ -611,13 +613,21 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         drawn_floats += 1;
         const above = if (drawn_floats <= float_rects.len) float_rects[drawn_floats..] else float_rects[0..0];
         if (float_glass) {
-            stageGlassFloatOverlay(state, renderer, pane, float_label, header.family, false);
+            const float_z: ?i32 = if (state.outer_ext_caps.has_stack_ctx) @min(@as(i32, 37), 20 + float_stack_idx) else null;
+            float_stack_idx += 1;
+            stageGlassFloatOverlay(state, renderer, pane, float_label, header.family, false, float_z);
             if (pane.hasActiveNotification()) {
                 var nbuf: [28]u8 = undefined;
                 const nname = std.fmt.bufPrint(&nbuf, "hexe.pnotif.{s}", .{pane.uuid[0..6]}) catch "hexe.pnotif";
                 notification.renderInBoundsGlass(&pane.notifications, pane.x, pane.y, pane.width, pane.height, false, &state.status_layers, nname);
             }
-            syncPaneLayers(state, pane, &.{}, false, 21, 23);
+            if (state.outer_ext_caps.has_stack_ctx) {
+                var fcbuf: [32]u8 = undefined;
+                const fcname = std.fmt.bufPrint(&fcbuf, "hexe.fcells.{s}", .{pane.uuid[0..6]}) catch "hexe.fcells";
+                syncPaneLayers(state, pane, &.{}, false, fcname, null, null);
+            } else {
+                syncPaneLayers(state, pane, &.{}, false, "", 21, 23);
+            }
         } else {
             const render_state = pane.getRenderState() catch |err| {
                 core.logging.logError("terminal", "failed to get floating pane render state", err);
@@ -651,7 +661,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             }
 
             decor.draw(state, renderer, pane, stdout);
-            syncPaneLayers(state, pane, above, false, null, null);
+            syncPaneLayers(state, pane, above, false, "", null, null);
 
             state.overlay_engine.float_matrix.captureFloat(renderer, pane.uuid, fm_inact_rect);
             if (fm_inact_showing) {
@@ -690,13 +700,20 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             const active_float_label = sanitizeLabelUtf8(active_header.title, &active_float_label_buf);
 
             if (active_float_glass) {
-                stageGlassFloatOverlay(state, renderer, pane, active_float_label, active_header.family, true);
+                const active_float_z: ?i32 = if (state.outer_ext_caps.has_stack_ctx) @min(@as(i32, 37), 20 + float_stack_idx) else null;
+                stageGlassFloatOverlay(state, renderer, pane, active_float_label, active_header.family, true, active_float_z);
                 if (pane.hasActiveNotification()) {
                     var nbuf: [28]u8 = undefined;
                     const nname = std.fmt.bufPrint(&nbuf, "hexe.pnotif.{s}", .{pane.uuid[0..6]}) catch "hexe.pnotif";
                     notification.renderInBoundsGlass(&pane.notifications, pane.x, pane.y, pane.width, pane.height, false, &state.status_layers, nname);
                 }
-                syncPaneLayers(state, pane, &.{}, false, 29, 31);
+                if (state.outer_ext_caps.has_stack_ctx) {
+                    var fcbuf: [32]u8 = undefined;
+                    const fcname = std.fmt.bufPrint(&fcbuf, "hexe.fcells.{s}", .{pane.uuid[0..6]}) catch "hexe.fcells";
+                    syncPaneLayers(state, pane, &.{}, false, fcname, null, null);
+                } else {
+                    syncPaneLayers(state, pane, &.{}, false, "", 29, 31);
+                }
             } else {
                 borders.drawFloatingBorder(renderer, state.paneBorderX(pane), state.paneBorderY(pane), state.paneBorderW(pane), state.paneBorderH(pane), true, active_float_label, active_header.family, state.paneBorderColor(pane), state.paneFloatStyle(pane), state);
                 if (state.float_rename_uuid) |uuid| {
@@ -728,7 +745,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
                 }
 
                 decor.draw(state, renderer, pane, stdout);
-                syncPaneLayers(state, pane, &.{}, false, null, null);
+                syncPaneLayers(state, pane, &.{}, false, "", null, null);
 
                 state.overlay_engine.float_matrix.captureFloat(renderer, pane.uuid, fm_rect);
                 if (fm_showing) {
@@ -996,19 +1013,22 @@ fn stageGlassFloatOverlay(
     label: []const u8,
     family: borders.FloatFamilyChips,
     focused: bool,
+    float_z: ?i32,
 ) void {
-    stageGlassFloatChrome(state, pane, label, family, focused);
+    stageGlassFloatChrome(state, pane, label, family, focused, float_z);
     {
         var fpbuf: [32]u8 = undefined;
         const fpname = std.fmt.bufPrint(&fpbuf, "hexe.float.{s}", .{pane.uuid[0..6]}) catch "hexe.float";
+        const card_z: i32 = if (state.outer_ext_caps.has_stack_ctx) 1 else if (focused) 29 else 21;
+        const sticky_z: i32 = if (state.outer_ext_caps.has_stack_ctx) 3 else if (focused) 31 else 23;
         @import("block_render.zig").stagePaneBlockLayers(
             &state.status_layers,
             state.allocator,
             pane,
             &state.config.blocks,
             fpname,
-            if (focused) 29 else 21,
-            if (focused) 31 else 23,
+            card_z,
+            sticky_z,
             8,
         );
     }
@@ -1123,6 +1143,7 @@ fn stageGlassFloatChrome(
     label: []const u8,
     family: borders.FloatFamilyChips,
     focused: bool,
+    float_z: ?i32,
 ) void {
     const title = if (label.len > 0) label else "float";
     const painter_exec = state.config.tabs.status.exec;
@@ -1152,13 +1173,14 @@ fn stageGlassFloatChrome(
     }
 
     state.status_layers.float_pad_px = state.outer_ext_caps.window_pad;
-    state.status_layers.stageFloatCardEx(
+    state.status_layers.stageFloatCardWithZ(
         pane.uuid,
         pane.x,
         pane.y,
         pane.width,
         pane.height,
         focused,
+        float_z,
         card_chrome,
     );
 
@@ -1226,6 +1248,8 @@ fn stageGlassFloatChrome(
                     pane.uuid,
                     pill_x,
                     title_y,
+                    pill_x -| pane.x,
+                    title_y -| pane.y,
                     title_y_px,
                     -50,
                     pill_w,
@@ -1305,10 +1329,12 @@ fn stageGlassFloatChrome(
         .topcenter, .bottomcenter => pane.x + (pane.width -| pill_w) / 2,
         .topright, .bottomright => pane.x + pane.width -| pill_w,
     };
-    state.status_layers.stageFloatTitlePillEx(
+    state.status_layers.stageFloatTitlePillLocal(
         pane.uuid,
         pill_x,
         title_y,
+        pill_x -| pane.x,
+        title_y -| pane.y,
         title_y_px,
         -50,
         pill_w,
@@ -1324,6 +1350,7 @@ fn syncPaneLayers(
     pane: *Pane,
     occluders: []const vt_bridge.Rect,
     is_split: bool,
+    parent_layer: []const u8,
     z_underlay_override: ?i16,
     z_overlay_override: ?i16,
 ) void {
@@ -1337,7 +1364,7 @@ fn syncPaneLayers(
     else
         sb_rows;
     const multi_split = is_split and state.zoomed_pane_uuid == null and state.currentLayout().splitCount() > 1;
-    const vp = core.pane_layers.PaneViewport{
+    var vp = core.pane_layers.PaneViewport{
         .uuid = pane.uuid,
         .x = pane.x,
         .y = pane.y,
@@ -1353,6 +1380,7 @@ fn syncPaneLayers(
         .z_underlay_override = z_underlay_override,
         .z_overlay_override = z_overlay_override,
     };
+    vp.parent_layer.set(parent_layer);
     var occ_buf: [MAX_TRACKED_FLOATS]core.pane_layers.Rect = undefined;
     const n = @min(occluders.len, occ_buf.len);
     for (occluders[0..n], 0..) |r, i| {

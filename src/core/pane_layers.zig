@@ -1,14 +1,16 @@
 const std = @import("std");
 const outer_caps_mod = @import("outer_caps.zig");
 
-pub const MAX_PANE_LAYERS: usize = 6;
+pub const MAX_PANE_LAYERS: usize = 12;
 pub const MAX_PANE_PILLS: usize = 12;
-pub const MAX_ACTIVE_OUTER: usize = 32;
+pub const MAX_ACTIVE_OUTER: usize = 64;
 
 pub const UNDERLAY_Z_MIN: i16 = -20;
 pub const UNDERLAY_Z_MAX: i16 = -1;
 pub const OVERLAY_Z_MIN: i16 = 1;
 pub const OVERLAY_Z_MAX: i16 = 19;
+pub const STACK_Z_MIN: i16 = -1000;
+pub const STACK_Z_MAX: i16 = 1000;
 
 pub fn FixedStr(comptime N: usize) type {
     return struct {
@@ -60,6 +62,7 @@ pub const PaneViewport = struct {
     has_right_split: bool = false,
     has_top_split: bool = false,
     has_bottom_split: bool = false,
+    parent_layer: FixedStr(32) = .{},
     z_underlay_override: ?i16 = null,
     z_overlay_override: ?i16 = null,
 };
@@ -68,6 +71,8 @@ pub const PaneLayer = struct {
     active: bool = false,
     id: u8 = 0,
     name: FixedStr(32) = .{},
+    parent: FixedStr(32) = .{},
+    isolate: bool = true,
     z: i16 = -15,
     pin: bool = false,
     vis: bool = true,
@@ -75,8 +80,13 @@ pub const PaneLayer = struct {
     clip: bool = false,
     rx: i32 = 0,
     ry: i32 = 0,
+    rx_px: i16 = 0,
+    ry_px: i16 = 0,
+    ty_pct: i16 = 0,
     rw: i32 = 0,
     rh: i32 = 1,
+    fg_a: ?u8 = null,
+    bg_a: ?u8 = null,
     has_anchor_srow: bool = false,
     anchor_srow: i64 = 0,
     panel_bg: FixedStr(16) = .{},
@@ -175,6 +185,21 @@ pub fn clampPaneZ(z: i16) i16 {
     return std.math.clamp(z, OVERLAY_Z_MIN, OVERLAY_Z_MAX);
 }
 
+pub fn clampStackZ(z: i16) i16 {
+    return std.math.clamp(z, STACK_Z_MIN, STACK_Z_MAX);
+}
+
+fn parsePlaneZ(val: []const u8) ?i16 {
+    const s = std.mem.trim(u8, val, " \t");
+    if (std.ascii.eqlIgnoreCase(s, "underlay") or std.ascii.eqlIgnoreCase(s, "bg") or std.ascii.eqlIgnoreCase(s, "back")) return -10;
+    if (std.ascii.eqlIgnoreCase(s, "content") or std.ascii.eqlIgnoreCase(s, "base") or std.ascii.eqlIgnoreCase(s, "body")) return 0;
+    if (std.ascii.eqlIgnoreCase(s, "overlay") or std.ascii.eqlIgnoreCase(s, "fg") or std.ascii.eqlIgnoreCase(s, "chrome")) return 10;
+    if (std.ascii.eqlIgnoreCase(s, "float") or std.ascii.eqlIgnoreCase(s, "floating") or std.ascii.eqlIgnoreCase(s, "panel")) return 20;
+    if (std.ascii.eqlIgnoreCase(s, "hud") or std.ascii.eqlIgnoreCase(s, "bar") or std.ascii.eqlIgnoreCase(s, "status")) return 40;
+    if (std.ascii.eqlIgnoreCase(s, "modal") or std.ascii.eqlIgnoreCase(s, "popup") or std.ascii.eqlIgnoreCase(s, "toast")) return 50;
+    return null;
+}
+
 fn parseCellInt(val: []const u8) ?i32 {
     var s = std.mem.trim(u8, val, " \t");
     if (s.len == 0) return null;
@@ -185,6 +210,7 @@ fn parseCellInt(val: []const u8) ?i32 {
 const CurAnchorVal = struct {
     is_cur: bool,
     value: i32,
+    px: i16 = 0,
 };
 
 fn parseAxisExpr(val: []const u8, cursor_pos: i32, pane_span: i32) ?CurAnchorVal {
@@ -203,6 +229,25 @@ fn parseAxisExpr(val: []const u8, cursor_pos: i32, pane_span: i32) ?CurAnchorVal
         return .{ .is_cur = false, .value = @divTrunc(pane_span * pct, 100) };
     }
     _ = cursor_pos;
+    // Support compound cell + pixel offsets such as `12c-18px` or `0c+4px`.
+    if (std.mem.endsWith(u8, s, "px")) {
+        const body = s[0 .. s.len - 2];
+        if (std.mem.lastIndexOfAny(u8, body, "+-")) |op_idx| {
+            if (op_idx > 0) {
+                const c_part = body[0..op_idx];
+                const px_part = body[op_idx..];
+                if (parseCellInt(c_part)) |cells| {
+                    if (std.fmt.parseInt(i16, px_part, 10)) |px_off| {
+                        return .{ .is_cur = false, .value = cells, .px = px_off };
+                    } else |_| {}
+                }
+            }
+        }
+        if (std.fmt.parseInt(i16, body, 10)) |px_only| {
+            return .{ .is_cur = false, .value = 0, .px = px_only };
+        } else |_| {}
+        return null;
+    }
     const cells = parseCellInt(s) orelse return null;
     return .{ .is_cur = false, .value = cells };
 }
@@ -260,7 +305,7 @@ pub const PaneLayerStore = struct {
     }
 
     const SNAP_MAGIC = "HXPL";
-    const SNAP_VERSION: u8 = 1;
+    const SNAP_VERSION: u8 = 2;
 
     fn writeInt(out: *std.ArrayList(u8), allocator: std.mem.Allocator, comptime T: type, v: T) !void {
         var buf: [@sizeOf(T)]u8 = undefined;
@@ -354,6 +399,17 @@ pub const PaneLayerStore = struct {
             if (l.shadow_blur) |v| try out.append(allocator, v);
             if (l.uikit_extra.len > 0) try writeStr(out, allocator, l.uikit_extra.slice());
             if (l.uikit_parent.len > 0) try writeStr(out, allocator, l.uikit_parent.slice());
+            try writeStr(out, allocator, l.parent.slice());
+            try out.append(allocator, @intFromBool(l.isolate));
+            try writeInt(out, allocator, i16, l.rx_px);
+            try writeInt(out, allocator, i16, l.ry_px);
+            try writeInt(out, allocator, i16, l.ty_pct);
+            var alpha_mask: u8 = 0;
+            if (l.fg_a != null) alpha_mask |= 1 << 0;
+            if (l.bg_a != null) alpha_mask |= 1 << 1;
+            try out.append(allocator, alpha_mask);
+            if (l.fg_a) |v| try out.append(allocator, v);
+            if (l.bg_a) |v| try out.append(allocator, v);
             try writeInt(out, allocator, u16, l.content_len);
             if (l.content_len > 0) try out.appendSlice(allocator, l.contentSlice());
         }
@@ -385,7 +441,7 @@ pub const PaneLayerStore = struct {
         }
     }
 
-    fn decodeTable(data: []const u8, pos: *usize, tbl: *ScreenTable) !void {
+    fn decodeTable(data: []const u8, pos: *usize, tbl: *ScreenTable, ver: u8) !void {
         const lcount = try readInt(data, pos, u8);
         if (lcount > MAX_PANE_LAYERS) return error.InvalidSnapshot;
         var li: u8 = 0;
@@ -431,6 +487,16 @@ pub const PaneLayerStore = struct {
             if ((opt_mask & (1 << 10)) != 0) l.shadow_blur = try readInt(data, pos, u8);
             if ((opt_mask & (1 << 11)) != 0) try readFixedStr(160, data, pos, &l.uikit_extra);
             if ((opt_mask & (1 << 12)) != 0) try readFixedStr(32, data, pos, &l.uikit_parent);
+            if (ver >= 2) {
+                try readFixedStr(32, data, pos, &l.parent);
+                l.isolate = (try readInt(data, pos, u8)) != 0;
+                l.rx_px = try readInt(data, pos, i16);
+                l.ry_px = try readInt(data, pos, i16);
+                l.ty_pct = try readInt(data, pos, i16);
+                const alpha_mask = try readInt(data, pos, u8);
+                if ((alpha_mask & (1 << 0)) != 0) l.fg_a = try readInt(data, pos, u8);
+                if ((alpha_mask & (1 << 1)) != 0) l.bg_a = try readInt(data, pos, u8);
+            }
             const clen = try readInt(data, pos, u16);
             if (clen > l.content_buf.len) return error.InvalidSnapshot;
             const cslice = try readBytes(data, pos, clen);
@@ -484,10 +550,10 @@ pub const PaneLayerStore = struct {
         const magic = try readBytes(data, &pos, SNAP_MAGIC.len);
         if (!std.mem.eql(u8, magic, SNAP_MAGIC)) return error.InvalidSnapshot;
         const ver = try readInt(data, &pos, u8);
-        if (ver != SNAP_VERSION) return error.InvalidSnapshot;
+        if (ver != 1 and ver != SNAP_VERSION) return error.InvalidSnapshot;
         var store: PaneLayerStore = .{ .dirty = true };
-        try decodeTable(data, &pos, &store.main);
-        try decodeTable(data, &pos, &store.alt);
+        try decodeTable(data, &pos, &store.main, ver);
+        try decodeTable(data, &pos, &store.alt, ver);
         return store;
     }
 
@@ -537,15 +603,38 @@ pub const PaneLayerStore = struct {
         }
         if (std.ascii.eqlIgnoreCase(op, "alloc")) {
             var name: FixedStr(32) = .{};
+            var parent: FixedStr(32) = .{};
+            var has_parent: bool = false;
+            var isolate: bool = true;
+            var has_isolate: bool = false;
             var z: i16 = -15;
+            var has_z: bool = false;
+            var plane_z: ?i16 = null;
             var pin: bool = false;
             var quiet: bool = false;
             while (it.next()) |kv| {
                 const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
                 const k = std.mem.trim(u8, kv[0..eq], " \t");
                 const v = std.mem.trim(u8, kv[eq + 1 ..], " \t");
-                if (std.mem.eql(u8, k, "name")) name.set(v) else if (std.mem.eql(u8, k, "z")) {
-                    if (std.fmt.parseInt(i16, v, 10)) |zv| z = zv else |_| {}
+                if (std.mem.eql(u8, k, "name")) name.set(v) else if (std.mem.eql(u8, k, "parent") or std.mem.eql(u8, k, "p")) {
+                    has_parent = true;
+                    if (v.len == 0 or std.mem.eql(u8, v, "0") or std.ascii.eqlIgnoreCase(v, "none")) {
+                        parent.clear();
+                    } else {
+                        parent.set(v);
+                    }
+                } else if (std.mem.eql(u8, k, "isolate") or std.mem.eql(u8, k, "stack")) {
+                    if (parseBoolVal(v)) |iv| {
+                        has_isolate = true;
+                        isolate = iv;
+                    }
+                } else if (std.mem.eql(u8, k, "plane")) {
+                    if (parsePlaneZ(v)) |pz| plane_z = pz;
+                } else if (std.mem.eql(u8, k, "z")) {
+                    if (std.fmt.parseInt(i16, v, 10)) |zv| {
+                        z = zv;
+                        has_z = true;
+                    } else |_| {}
                 } else if (std.mem.eql(u8, k, "pin")) {
                     if (parseBoolVal(v)) |pv| pin = pv;
                 } else if (std.mem.eql(u8, k, "quiet") or std.mem.eql(u8, k, "noreply")) {
@@ -572,7 +661,10 @@ pub const PaneLayerStore = struct {
                 const def = std.fmt.bufPrint(&nbuf, "l{d}", .{l.id}) catch "l";
                 l.name.set(def);
             }
-            l.z = clampPaneZ(z);
+            if (has_parent) l.parent = parent;
+            if (has_isolate) l.isolate = isolate;
+            const eff_alloc_z: i16 = if (has_z) z else (plane_z orelse z);
+            l.z = clampStackZ(eff_alloc_z);
             l.pin = pin;
             l.vis = true;
             self.dirty = true;
@@ -632,12 +724,27 @@ pub const PaneLayerStore = struct {
             var l = &tbl.layers[idx];
             var rx_expr: ?CurAnchorVal = null;
             var ry_expr: ?CurAnchorVal = null;
+            var cfg_has_z: bool = false;
+            var cfg_plane_z: ?i16 = null;
             while (it.next()) |kv| {
                 const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
                 const k = std.mem.trim(u8, kv[0..eq], " \t");
                 const v = std.mem.trim(u8, kv[eq + 1 ..], " \t");
                 if (std.mem.eql(u8, k, "z")) {
-                    if (std.fmt.parseInt(i16, v, 10)) |zv| l.z = clampPaneZ(zv) else |_| {}
+                    if (std.fmt.parseInt(i16, v, 10)) |zv| {
+                        l.z = clampStackZ(zv);
+                        cfg_has_z = true;
+                    } else |_| {}
+                } else if (std.mem.eql(u8, k, "plane")) {
+                    if (parsePlaneZ(v)) |pz| cfg_plane_z = pz;
+                } else if (std.mem.eql(u8, k, "parent") or std.mem.eql(u8, k, "p")) {
+                    if (v.len == 0 or std.mem.eql(u8, v, "0") or std.ascii.eqlIgnoreCase(v, "none")) {
+                        l.parent.clear();
+                    } else {
+                        l.parent.set(v);
+                    }
+                } else if (std.mem.eql(u8, k, "isolate") or std.mem.eql(u8, k, "stack")) {
+                    if (parseBoolVal(v)) |iv| l.isolate = iv;
                 } else if (std.mem.eql(u8, k, "pin")) {
                     if (parseBoolVal(v)) |pv| l.pin = pv;
                 } else if (std.mem.eql(u8, k, "vis")) {
@@ -650,6 +757,22 @@ pub const PaneLayerStore = struct {
                     rx_expr = parseAxisExpr(v, @intCast(cursor_x), @intCast(pane_w));
                 } else if (std.mem.eql(u8, k, "ry")) {
                     ry_expr = parseAxisExpr(v, @intCast(cursor_y), @intCast(pane_h));
+                } else if (std.mem.eql(u8, k, "ty")) {
+                    if (std.mem.endsWith(u8, v, "%")) {
+                        if (std.fmt.parseInt(i16, v[0 .. v.len - 1], 10)) |tp| l.ty_pct = tp else |_| {}
+                    }
+                } else if (std.mem.eql(u8, k, "fg_a")) {
+                    if (std.ascii.eqlIgnoreCase(v, "auto")) {
+                        l.fg_a = null;
+                    } else if (std.fmt.parseInt(u8, v, 10)) |fa| {
+                        l.fg_a = @min(fa, 100);
+                    } else |_| {}
+                } else if (std.mem.eql(u8, k, "bg_a")) {
+                    if (std.ascii.eqlIgnoreCase(v, "auto")) {
+                        l.bg_a = null;
+                    } else if (std.fmt.parseInt(u8, v, 10)) |ba| {
+                        l.bg_a = @min(ba, 100);
+                    } else |_| {}
                 } else if (std.mem.eql(u8, k, "rw")) {
                     if (parseAxisExpr(v, 0, @intCast(pane_w))) |e| l.rw = @max(0, e.value);
                 } else if (std.mem.eql(u8, k, "rh")) {
@@ -692,10 +815,15 @@ pub const PaneLayerStore = struct {
                     l.ease.set(v);
                 }
             }
+            if (!cfg_has_z) {
+                if (cfg_plane_z) |pz| l.z = clampStackZ(pz);
+            }
             if (rx_expr) |e| {
                 l.rx = if (e.is_cur) @as(i32, @intCast(cursor_x)) + e.value else e.value;
+                l.rx_px = e.px;
             }
             if (ry_expr) |e| {
+                l.ry_px = e.px;
                 if (e.is_cur) {
                     if (l.pin) {
                         l.has_anchor_srow = false;
@@ -1073,6 +1201,49 @@ pub const PaneLayerProxy = struct {
         return null;
     }
 
+    fn writeCoordPx(cw: anytype, key: []const u8, cells: i32, px: i16) !void {
+        if (px > 0) {
+            try cw.print(";{s}={d}c+{d}px", .{ key, cells, px });
+        } else if (px < 0) {
+            try cw.print(";{s}={d}c-{d}px", .{ key, cells, -px });
+        } else {
+            try cw.print(";{s}={d}c", .{ key, cells });
+        }
+    }
+
+    fn ensureSplitContainer(
+        self: *PaneLayerProxy,
+        allocator: std.mem.Allocator,
+        vp: PaneViewport,
+        name_buf: *[32]u8,
+    ) ![]const u8 {
+        const cname = std.fmt.bufPrint(name_buf, "hexe.pane.{s}", .{vp.uuid[0..6]}) catch "hexe.pane";
+        const found = self.findOrAllocSlot(cname) orelse return "";
+        var slot = &self.slots[found.idx];
+        slot.seen = true;
+        if (found.created) {
+            try appendFmt(&self.pending, allocator, "\x1b]44200;alloc;name={s};z=0;pin=1;quiet=1\x1b\\", .{cname});
+            slot.cfg_hash = 0;
+            slot.content_hash = 0;
+            slot.shader_hash = 0;
+            slot.pills_hash = 0;
+            slot.uikit_hash = 0;
+            slot.has_uikit = false;
+        }
+        var cbuf: [160]u8 = undefined;
+        const cslice = std.fmt.bufPrint(
+            &cbuf,
+            "layer={s};z=0;pin=1;vis=1;rx={d}c;ry={d}c;rw={d}c;rh={d}c;clip=1;panel_a=0;backdrop_blur=0",
+            .{ cname, vp.x, vp.y, vp.w, vp.h },
+        ) catch return cname;
+        const ch = hashBytes(cslice);
+        if (ch != slot.cfg_hash) {
+            try appendFmt(&self.pending, allocator, "\x1b]44200;cfg;{s}\x1b\\", .{cslice});
+            slot.cfg_hash = ch;
+        }
+        return cname;
+    }
+
     pub fn syncPane(
         self: *PaneLayerProxy,
         allocator: std.mem.Allocator,
@@ -1083,153 +1254,233 @@ pub const PaneLayerProxy = struct {
     ) !void {
         if (!caps.has_44200) return;
         const tbl = store.tableConst(vp.in_alt);
-        for (&tbl.layers) |*l| {
-            const place = computeOuterPlacement(l, vp, occluders) orelse continue;
-            var name_buf: [32]u8 = undefined;
-            const outer_name = formatOuterName(&name_buf, vp.uuid, l.name.slice());
-            const found = self.findOrAllocSlot(outer_name) orelse continue;
-            var slot = &self.slots[found.idx];
-            slot.seen = true;
 
-            const eff_z: i16 = if (l.z < 0)
-                (vp.z_underlay_override orelse l.z)
-            else if (vp.z_overlay_override) |base|
-                base + overlayRank(tbl, l.z)
-            else
-                l.z;
-
-            if (found.created) {
-                try appendFmt(&self.pending, allocator, "\x1b]44200;alloc;name={s};z={d};pin=1;quiet=1\x1b\\", .{ outer_name, eff_z });
-                slot.cfg_hash = 0;
-                slot.content_hash = 0;
-                slot.shader_hash = 0;
-                slot.pills_hash = 0;
-                slot.uikit_hash = 0;
-                slot.has_uikit = false;
-            }
-
-            const ui_role = effectiveUikitRole(l);
-            const use_uikit = caps.has_44600 and ui_role.len > 0;
-            var cfg_buf: [512]u8 = undefined;
-            var cw = std.Io.Writer.fixed(&cfg_buf);
-            try cw.print("layer={s};z={d};pin=1;vis=1", .{ outer_name, eff_z });
-            if (l.local_coords or l.content_len > 0) try cw.writeAll(";local=1;clip=1");
-            try cw.print(";rx={d}c;ry={d}c;rw={d}c;rh={d}c", .{ place.x, place.y, place.w, place.h });
-            if (use_uikit) {
-                try cw.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0");
-            } else {
-                if (l.panel_bg.len > 0) try cw.print(";panel_bg={s}", .{l.panel_bg.slice()});
-                if (l.panel_bg2.len > 0) try cw.print(";panel_bg2={s}", .{l.panel_bg2.slice()});
-                if (l.panel_grad.len > 0) try cw.print(";panel_grad={s}", .{l.panel_grad.slice()});
-                if (l.panel_a) |a| try cw.print(";panel_a={d}", .{a});
-                if (l.backdrop_blur) |b| try cw.print(";backdrop_blur={d}", .{b});
-                if (l.border.len > 0) try cw.print(";border={s}", .{l.border.slice()});
-                if (l.border_a) |ba| try cw.print(";border_a={d}", .{ba});
-                if (l.border_w) |bw| try cw.print(";border_w={d}", .{bw});
-                if (l.radius) |r| try cw.print(";radius={d}", .{r});
-                if (place.pad_x) |px| try cw.print(";pad_x={d}", .{px});
-                if (place.pad_y) |py| try cw.print(";pad_y={d}", .{py});
-                if (l.shadow_blur) |sb| {
-                    if (sb > 0) try cw.print(";shadow={d}", .{sb});
+        var split_ctr_buf: [32]u8 = undefined;
+        var split_ctr_name: []const u8 = "";
+        if (caps.has_stack_ctx and vp.parent_layer.len == 0 and vp.w > 0 and vp.h > 0) {
+            var needs_split_ctr = false;
+            for (&tbl.layers) |*l| {
+                if (l.active and l.vis and l.parent.len == 0 and l.z >= 0) {
+                    if (computeOuterPlacement(l, vp, occluders) != null) {
+                        needs_split_ctr = true;
+                        break;
+                    }
                 }
-                if (l.shadow.len > 0) try cw.print(";shadow_rgb={s}", .{l.shadow.slice()});
-                if (l.shadow_a) |sa| try cw.print(";shadow_a={d}", .{sa});
-                if (l.shadow_x) |sx| try cw.print(";shadow_dx={d}", .{sx});
-                if (l.shadow_y) |sy| try cw.print(";shadow_dy={d}", .{sy});
-                if (l.dur.len > 0) try cw.print(";dur={s}", .{l.dur.slice()});
-                if (l.ease.len > 0) try cw.print(";ease={s}", .{l.ease.slice()});
             }
-            const cfg_slice = cw.buffered();
-            const cfg_h = hashBytes(cfg_slice);
-            if (cfg_h != slot.cfg_hash) {
-                try appendFmt(&self.pending, allocator, "\x1b]44200;cfg;{s}\x1b\\", .{cfg_slice});
-                slot.cfg_hash = cfg_h;
+            if (needs_split_ctr) {
+                split_ctr_name = try self.ensureSplitContainer(allocator, vp, &split_ctr_buf);
             }
-            if (use_uikit) {
-                var ubuf: [384]u8 = undefined;
-                var uw = std.Io.Writer.fixed(&ubuf);
-                const st_s = if (l.uikit_state.len > 0) l.uikit_state.slice() else "focused";
-                uw.print(
-                    "set;id={s};role={s};layer={s}",
-                    .{ outer_name, ui_role, outer_name },
-                ) catch {};
-                if (l.uikit_parent.len > 0) {
-                    var pbuf: [32]u8 = undefined;
-                    const oparent = formatOuterName(&pbuf, vp.uuid, l.uikit_parent.slice());
-                    uw.print(";parent={s}", .{oparent}) catch {};
-                }
-                uw.print(";z={d};state={s};anim=0{s}", .{ eff_z, st_s, l.uikit_extra.slice() }) catch {};
-                const uikit_slice = uw.buffered();
-                const uh = hashBytes(uikit_slice);
-                if (uikit_slice.len > 0 and uh != slot.uikit_hash) {
-                    try appendFmt(&self.pending, allocator, "\x1b]44600;{s}\x1b\\", .{uikit_slice});
-                    slot.uikit_hash = uh;
-                    slot.has_uikit = true;
-                }
-            } else if (slot.has_uikit) {
-                try appendFmt(&self.pending, allocator, "\x1b]44600;del;id={s};anim=0\x1b\\", .{outer_name});
-                slot.uikit_hash = 0;
-                slot.has_uikit = false;
-            }
+        }
 
-            if (l.content_len > 0 and l.content_hash != slot.content_hash) {
-                try appendFmt(&self.pending, allocator, "\x1b]44200;clear;layer={s}\x1b\\\x1b]44201;use;layer={s};own_cursor=1;ba=auto\x1b\\", .{ outer_name, outer_name });
-                try self.pending.appendSlice(allocator, l.contentSlice());
-                try self.pending.appendSlice(allocator, "\x1b]44201;end\x1b\\");
-                slot.content_hash = l.content_hash;
-                slot.pills_hash = 0;
-            } else if (l.content_len == 0 and slot.content_hash != 0) {
-                try appendFmt(&self.pending, allocator, "\x1b]44200;clear;layer={s}\x1b\\", .{outer_name});
-                slot.content_hash = 0;
-            }
+        // Emit root layers (pass 0) before child layers (pass 1) so `parent=` always resolves cleanly.
+        var pass: u8 = 0;
+        while (pass < 2) : (pass += 1) {
+            for (&tbl.layers) |*l| {
+                const is_child = l.parent.len > 0;
+                if (caps.has_stack_ctx) {
+                    if ((pass == 0 and is_child) or (pass == 1 and !is_child)) continue;
+                } else {
+                    if (pass == 1) break;
+                }
 
-            if (caps.has_44205) {
-                const sh = if (l.shader.len > 0) hashBytes(l.shader.slice()) else 0;
-                if (sh != slot.shader_hash) {
-                    if (l.shader.len > 0) {
-                        try appendFmt(&self.pending, allocator, "\x1b]44205;set;layer={s};path={s}\x1b\\", .{ outer_name, l.shader.slice() });
+                var out_x: i32 = 0;
+                var out_y: i32 = 0;
+                var out_w: u16 = 0;
+                var out_h: u16 = 0;
+                var clip_dx: i32 = 0;
+                var clip_dy: i32 = 0;
+                var pad_x: ?u8 = l.pad_x;
+                var pad_y: ?u8 = l.pad_y;
+                var parent_buf: [32]u8 = undefined;
+                var eff_parent: []const u8 = "";
+
+                if (caps.has_stack_ctx and is_child) {
+                    if (!l.active or !l.vis or vp.w == 0 or vp.h == 0) continue;
+                    // Hide child if its inner parent layer is absent or hidden.
+                    const pidx = tbl.findLayerIdx(l.parent.slice()) orelse continue;
+                    if (!tbl.layers[pidx].active or !tbl.layers[pidx].vis) continue;
+                    eff_parent = formatOuterName(&parent_buf, vp.uuid, l.parent.slice());
+                    out_x = l.rx;
+                    out_y = l.ry;
+                    out_w = @intCast(@max(@as(i32, 1), if (l.rw > 0) l.rw else @as(i32, vp.w)));
+                    out_h = @intCast(@max(@as(i32, 1), l.rh));
+                } else {
+                    const place = computeOuterPlacement(l, vp, occluders) orelse continue;
+                    out_w = place.w;
+                    out_h = place.h;
+                    clip_dx = place.clip_dx;
+                    clip_dy = place.clip_dy;
+                    pad_x = place.pad_x;
+                    pad_y = place.pad_y;
+                    if (caps.has_stack_ctx and vp.parent_layer.len > 0) {
+                        eff_parent = vp.parent_layer.slice();
+                        out_x = @as(i32, place.x) - @as(i32, vp.x);
+                        out_y = @as(i32, place.y) - @as(i32, vp.y);
+                    } else if (caps.has_stack_ctx and l.z >= 0 and split_ctr_name.len > 0) {
+                        eff_parent = split_ctr_name;
+                        out_x = @as(i32, place.x) - @as(i32, vp.x);
+                        out_y = @as(i32, place.y) - @as(i32, vp.y);
                     } else {
-                        try appendFmt(&self.pending, allocator, "\x1b]44205;clear;layer={s}\x1b\\", .{outer_name});
+                        out_x = @as(i32, place.x);
+                        out_y = @as(i32, place.y);
                     }
-                    slot.shader_hash = sh;
                 }
-            }
 
-            if (caps.has_44300) {
-                var pbuf: [2048]u8 = undefined;
-                var pw = std.Io.Writer.fixed(&pbuf);
-                var count: u8 = 0;
-                for (&tbl.pills) |*pill| {
-                    if (!pill.active) continue;
-                    if (!std.mem.eql(u8, pill.layer.slice(), l.name.slice())) continue;
-                    const px0 = pill.x - place.clip_dx;
-                    const py0 = pill.y - place.clip_dy;
-                    if (px0 < 0 or py0 < 0 or px0 >= place.w or py0 >= place.h) continue;
-                    const pw_clip = @min(pill.w, @as(i32, place.w) - px0);
-                    const ph_clip = @min(pill.h, @as(i32, place.h) - py0);
-                    if (pw_clip <= 0 or ph_clip <= 0) continue;
-                    try pw.print("\x1b]44300;rect;id={s}_{d};layer={s};z={d};pin=1;x={d};y={d};w={d};h={d}", .{
-                        outer_name, count, outer_name, pill.z, px0, py0, pw_clip, ph_clip,
-                    });
-                    if (pill.fill.len > 0) try pw.print(";fill={s}", .{pill.fill.slice()});
-                    if (pill.fill_a > 0) try pw.print(";fa={d}", .{pill.fill_a});
-                    if (pill.radius > 0) try pw.print(";r={d}", .{pill.radius});
-                    if (pill.border.len > 0) try pw.print(";stroke={s}", .{pill.border.slice()});
-                    if (pill.border_a > 0) try pw.print(";sa={d}", .{pill.border_a});
-                    if (pill.border_w > 0) try pw.print(";sw={d}", .{pill.border_w});
-                    try pw.writeAll("\x1b\\");
-                    count += 1;
+                var name_buf: [32]u8 = undefined;
+                const outer_name = formatOuterName(&name_buf, vp.uuid, l.name.slice());
+                const found = self.findOrAllocSlot(outer_name) orelse continue;
+                var slot = &self.slots[found.idx];
+                slot.seen = true;
+
+                const eff_z: i16 = if (caps.has_stack_ctx)
+                    l.z
+                else if (l.z < 0)
+                    (vp.z_underlay_override orelse clampPaneZ(l.z))
+                else if (vp.z_overlay_override) |base|
+                    base + overlayRank(tbl, l.z)
+                else
+                    clampPaneZ(l.z);
+
+                if (found.created) {
+                    try appendFmt(&self.pending, allocator, "\x1b]44200;alloc;name={s};z={d};pin=1;quiet=1\x1b\\", .{ outer_name, eff_z });
+                    slot.cfg_hash = 0;
+                    slot.content_hash = 0;
+                    slot.shader_hash = 0;
+                    slot.pills_hash = 0;
+                    slot.uikit_hash = 0;
+                    slot.has_uikit = false;
                 }
-                const pslice = pw.buffered();
-                const ph = if (pslice.len > 0) hashBytes(pslice) else 0;
-                if (ph != slot.pills_hash) {
-                    var i: u8 = 0;
-                    while (i < slot.pill_count) : (i += 1) {
-                        try appendFmt(&self.pending, allocator, "\x1b]44300;del;id={s}_{d}\x1b\\", .{ outer_name, i });
+
+                const ui_role = effectiveUikitRole(l);
+                const use_uikit = caps.has_44600 and ui_role.len > 0;
+                var cfg_buf: [512]u8 = undefined;
+                var cw = std.Io.Writer.fixed(&cfg_buf);
+                try cw.print("layer={s};z={d};pin=1;vis=1", .{ outer_name, eff_z });
+                if (eff_parent.len > 0) try cw.print(";parent={s}", .{eff_parent});
+                if (caps.has_stack_ctx and !l.isolate) try cw.writeAll(";isolate=0");
+                if (l.local_coords or l.content_len > 0) try cw.writeAll(";local=1;clip=1");
+                try writeCoordPx(&cw, "rx", out_x, l.rx_px);
+                try writeCoordPx(&cw, "ry", out_y, l.ry_px);
+                try cw.print(";rw={d}c;rh={d}c", .{ out_w, out_h });
+                if (l.ty_pct != 0) try cw.print(";ty={d}%", .{l.ty_pct});
+                if (l.fg_a) |fa| try cw.print(";fg_a={d}", .{fa});
+                if (l.bg_a) |ba| try cw.print(";bg_a={d}", .{ba});
+                if (use_uikit) {
+                    try cw.writeAll(";panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0");
+                } else {
+                    if (l.panel_bg.len > 0) try cw.print(";panel_bg={s}", .{l.panel_bg.slice()});
+                    if (l.panel_bg2.len > 0) try cw.print(";panel_bg2={s}", .{l.panel_bg2.slice()});
+                    if (l.panel_grad.len > 0) try cw.print(";panel_grad={s}", .{l.panel_grad.slice()});
+                    if (l.panel_a) |a| try cw.print(";panel_a={d}", .{a});
+                    if (l.backdrop_blur) |b| try cw.print(";backdrop_blur={d}", .{b});
+                    if (l.border.len > 0) try cw.print(";border={s}", .{l.border.slice()});
+                    if (l.border_a) |ba| try cw.print(";border_a={d}", .{ba});
+                    if (l.border_w) |bw| try cw.print(";border_w={d}", .{bw});
+                    if (l.radius) |r| try cw.print(";radius={d}", .{r});
+                    if (pad_x) |px| try cw.print(";pad_x={d}", .{px});
+                    if (pad_y) |py| try cw.print(";pad_y={d}", .{py});
+                    if (l.shadow_blur) |sb| {
+                        if (sb > 0) try cw.print(";shadow={d}", .{sb});
                     }
-                    try self.pending.appendSlice(allocator, pslice);
-                    slot.pills_hash = ph;
-                    slot.pill_count = count;
+                    if (l.shadow.len > 0) try cw.print(";shadow_rgb={s}", .{l.shadow.slice()});
+                    if (l.shadow_a) |sa| try cw.print(";shadow_a={d}", .{sa});
+                    if (l.shadow_x) |sx| try cw.print(";shadow_dx={d}", .{sx});
+                    if (l.shadow_y) |sy| try cw.print(";shadow_dy={d}", .{sy});
+                    if (l.dur.len > 0) try cw.print(";dur={s}", .{l.dur.slice()});
+                    if (l.ease.len > 0) try cw.print(";ease={s}", .{l.ease.slice()});
+                }
+                const cfg_slice = cw.buffered();
+                const cfg_h = hashBytes(cfg_slice);
+                if (cfg_h != slot.cfg_hash) {
+                    try appendFmt(&self.pending, allocator, "\x1b]44200;cfg;{s}\x1b\\", .{cfg_slice});
+                    slot.cfg_hash = cfg_h;
+                }
+                if (use_uikit) {
+                    var ubuf: [384]u8 = undefined;
+                    var uw = std.Io.Writer.fixed(&ubuf);
+                    const st_s = if (l.uikit_state.len > 0) l.uikit_state.slice() else "focused";
+                    uw.print(
+                        "set;id={s};role={s};layer={s}",
+                        .{ outer_name, ui_role, outer_name },
+                    ) catch {};
+                    if (l.uikit_parent.len > 0) {
+                        var pbuf: [32]u8 = undefined;
+                        const oparent = formatOuterName(&pbuf, vp.uuid, l.uikit_parent.slice());
+                        uw.print(";parent={s}", .{oparent}) catch {};
+                    }
+                    uw.print(";z={d};state={s};anim=0{s}", .{ eff_z, st_s, l.uikit_extra.slice() }) catch {};
+                    const uikit_slice = uw.buffered();
+                    const uh = hashBytes(uikit_slice);
+                    if (uikit_slice.len > 0 and uh != slot.uikit_hash) {
+                        try appendFmt(&self.pending, allocator, "\x1b]44600;{s}\x1b\\", .{uikit_slice});
+                        slot.uikit_hash = uh;
+                        slot.has_uikit = true;
+                    }
+                } else if (slot.has_uikit) {
+                    try appendFmt(&self.pending, allocator, "\x1b]44600;del;id={s};anim=0\x1b\\", .{outer_name});
+                    slot.uikit_hash = 0;
+                    slot.has_uikit = false;
+                }
+
+                if (l.content_len > 0 and l.content_hash != slot.content_hash) {
+                    try appendFmt(&self.pending, allocator, "\x1b]44200;clear;layer={s}\x1b\\\x1b]44201;use;layer={s};own_cursor=1;ba=auto\x1b\\", .{ outer_name, outer_name });
+                    try self.pending.appendSlice(allocator, l.contentSlice());
+                    try self.pending.appendSlice(allocator, "\x1b]44201;end\x1b\\");
+                    slot.content_hash = l.content_hash;
+                    slot.pills_hash = 0;
+                } else if (l.content_len == 0 and slot.content_hash != 0) {
+                    try appendFmt(&self.pending, allocator, "\x1b]44200;clear;layer={s}\x1b\\", .{outer_name});
+                    slot.content_hash = 0;
+                }
+
+                if (caps.has_44205) {
+                    const sh = if (l.shader.len > 0) hashBytes(l.shader.slice()) else 0;
+                    if (sh != slot.shader_hash) {
+                        if (l.shader.len > 0) {
+                            try appendFmt(&self.pending, allocator, "\x1b]44205;set;layer={s};path={s}\x1b\\", .{ outer_name, l.shader.slice() });
+                        } else {
+                            try appendFmt(&self.pending, allocator, "\x1b]44205;clear;layer={s}\x1b\\", .{outer_name});
+                        }
+                        slot.shader_hash = sh;
+                    }
+                }
+
+                if (caps.has_44300) {
+                    var pbuf: [2048]u8 = undefined;
+                    var pw = std.Io.Writer.fixed(&pbuf);
+                    var count: u8 = 0;
+                    for (&tbl.pills) |*pill| {
+                        if (!pill.active) continue;
+                        if (!std.mem.eql(u8, pill.layer.slice(), l.name.slice())) continue;
+                        const px0 = pill.x - clip_dx;
+                        const py0 = pill.y - clip_dy;
+                        if (px0 < 0 or py0 < 0 or px0 >= out_w or py0 >= out_h) continue;
+                        const pw_clip = @min(pill.w, @as(i32, out_w) - px0);
+                        const ph_clip = @min(pill.h, @as(i32, out_h) - py0);
+                        if (pw_clip <= 0 or ph_clip <= 0) continue;
+                        try pw.print("\x1b]44300;rect;id={s}_{d};layer={s};z={d};pin=1;x={d};y={d};w={d};h={d}", .{
+                            outer_name, count, outer_name, pill.z, px0, py0, pw_clip, ph_clip,
+                        });
+                        if (pill.fill.len > 0) try pw.print(";fill={s}", .{pill.fill.slice()});
+                        if (pill.fill_a > 0) try pw.print(";fa={d}", .{pill.fill_a});
+                        if (pill.radius > 0) try pw.print(";r={d}", .{pill.radius});
+                        if (pill.border.len > 0) try pw.print(";stroke={s}", .{pill.border.slice()});
+                        if (pill.border_a > 0) try pw.print(";sa={d}", .{pill.border_a});
+                        if (pill.border_w > 0) try pw.print(";sw={d}", .{pill.border_w});
+                        try pw.writeAll("\x1b\\");
+                        count += 1;
+                    }
+                    const pslice = pw.buffered();
+                    const ph = if (pslice.len > 0) hashBytes(pslice) else 0;
+                    if (ph != slot.pills_hash) {
+                        var i: u8 = 0;
+                        while (i < slot.pill_count) : (i += 1) {
+                            try appendFmt(&self.pending, allocator, "\x1b]44300;del;id={s}_{d}\x1b\\", .{ outer_name, i });
+                        }
+                        try self.pending.appendSlice(allocator, pslice);
+                        slot.pills_hash = ph;
+                        slot.pill_count = count;
+                    }
                 }
             }
         }
@@ -1284,7 +1535,7 @@ test "PaneLayerStore translates cur anchor, clamps z, isolates alt-screen, and h
     const alloc_res = store.applyOsc44200("alloc;name=oslo.prompt;z=-99;pin=0", false, 0, 5, 10, 40, 20);
     try std.testing.expect(alloc_res == .allocated);
     try std.testing.expectEqual(@as(u8, 1), alloc_res.allocated.id);
-    try std.testing.expectEqual(@as(i16, UNDERLAY_Z_MIN), store.main.layers[0].z);
+    try std.testing.expectEqual(@as(i16, -99), store.main.layers[0].z);
 
     _ = store.applyOsc44200(
         "cfg;layer=oslo.prompt;rx=0c;ry=cur-1c;rw=40c;rh=2c;panel_bg=#1e1e2e;backdrop_blur=16;pad_x=8;pad_y=3",
@@ -1423,4 +1674,40 @@ test "PaneLayerProxy preserves relative overlay z order inside glass float" {
     try std.testing.expect(std.mem.indexOf(u8, s, "alloc;name=p.123456.trek.sidebar;z=31;") != null);
     try std.testing.expect(std.mem.indexOf(u8, s, "alloc;name=p.123456.trek.sb.hover;z=32;") != null);
     try std.testing.expect(std.mem.indexOf(u8, s, "alloc;name=p.123456.trek.sb.active;z=33;") != null);
+}
+
+test "PaneLayerProxy preserves nested magi float hierarchy, parent links, and pixel offsets under stack-ctx" {
+    const allocator = std.testing.allocator;
+    var store = PaneLayerStore{};
+    _ = store.applyOsc44200("alloc;name=magi.float;plane=float;pin=1;quiet=1", true, 0, 0, 0, 60, 24);
+    _ = store.applyOsc44200("cfg;layer=magi.float;plane=float;rx=5c;ry=4c;rw=40c;rh=12c;vis=1", true, 0, 0, 0, 60, 24);
+    _ = store.applyOsc44200("alloc;name=magi.fcells;parent=magi.float;z=1;pin=1;quiet=1", true, 0, 0, 0, 60, 24);
+    _ = store.applyOsc44200("cfg;layer=magi.fcells;parent=magi.float;z=1;rx=0c;ry=0c;rw=40c;rh=12c;local=1;clip=1;vis=1", true, 0, 0, 0, 60, 24);
+    _ = store.applyOsc44200("alloc;name=magi.ftitle;parent=magi.float;z=2;pin=1;quiet=1", true, 0, 0, 0, 60, 24);
+    _ = store.applyOsc44200("cfg;layer=magi.ftitle;parent=magi.float;z=2;rx=2c;ry=0c-18px;rw=12c;rh=1c;ty=-50%;local=1;clip=1;vis=1", true, 0, 0, 0, 60, 24);
+
+    const uuid = "aabbcc0123456789aabbcc0123456789".*;
+    var vp = PaneViewport{
+        .uuid = uuid,
+        .x = 12,
+        .y = 6,
+        .w = 60,
+        .h = 24,
+        .in_alt = true,
+    };
+    vp.parent_layer.set("hexe.fcells.aabbcc");
+
+    var proxy = PaneLayerProxy{};
+    defer proxy.deinit(allocator);
+    const caps = outer_caps_mod.OuterExtOscCaps{ .has_44200 = true, .has_44600 = true, .has_stack_ctx = true };
+
+    proxy.beginFrame();
+    try proxy.syncPane(allocator, &store, vp, &.{}, caps);
+    var out: [4096]u8 = undefined;
+    var w = std.Io.Writer.fixed(&out);
+    try proxy.endFrameAndFlush(&w);
+    const s = w.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, s, "layer=p.aabbcc.magi.float;z=20;pin=1;vis=1;parent=hexe.fcells.aabbcc;rx=5c;ry=4c;rw=40c;rh=12c") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s, "layer=p.aabbcc.magi.fcells;z=1;pin=1;vis=1;parent=p.aabbcc.magi.float;local=1;clip=1;rx=0c;ry=0c;rw=40c;rh=12c") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s, "layer=p.aabbcc.magi.ftitle;z=2;pin=1;vis=1;parent=p.aabbcc.magi.float;local=1;clip=1;rx=2c;ry=0c-18px;rw=12c;rh=1c;ty=-50%") != null);
 }
