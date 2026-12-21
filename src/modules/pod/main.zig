@@ -543,6 +543,7 @@ const Pod = struct {
     osc_buf: [2048]u8 = undefined,
     osc_len: usize = 0,
     vt_client_ever_attached: bool = false,
+    force_winch_on_resize: bool = false,
 
     const PodOscState = enum { idle, saw_esc, in_osc, in_osc_esc };
 
@@ -2220,7 +2221,9 @@ const Pod = struct {
         const cols = std.mem.readInt(u16, payload[0..2], .big);
         const rows = std.mem.readInt(u16, payload[2..4], .big);
         const cell = buffering.cellSizeFromResize(payload);
-        self.pty.setSize(cols, rows, cell.w, cell.h) catch |err| {
+        const force_winch = self.force_winch_on_resize;
+        self.force_winch_on_resize = false;
+        self.pty.setSizeNotify(cols, rows, cell.w, cell.h, force_winch) catch |err| {
             debugLog("applyResize: pty resize to {d}x{d} failed: {s}", .{ cols, rows, @errorName(err) });
         };
         if (cols > 0 and rows > 0) {
@@ -2293,7 +2296,11 @@ const Pod = struct {
             self.dropClient();
             return;
         };
+        const is_reattach = self.vt_client_ever_attached;
         self.vt_client_ever_attached = true;
+        if (is_reattach or self.has_vt_output) {
+            self.force_winch_on_resize = true;
+        }
         self.reader.reset();
 
         if (!self.password_mode and self.has_vt_output) {

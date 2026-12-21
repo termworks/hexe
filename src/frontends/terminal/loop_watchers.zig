@@ -663,6 +663,7 @@ fn dispatchSesVtFrame(ctx: SesVtDispatchContext, vt_event: frontend_core.VtFrame
                 terminal_main.debugLogUuid(&pane.uuid, "vt recv: pane_id={d} backlog_end", .{vt_event.pane_id});
                 _ = pane.applyPendingSnapshot();
                 pane.backlog_replaying = false;
+                pane.syncBackendSize();
                 if (pane.vt.terminal.modes.get(.focus_event)) {
                     const focused = if (state.getCurrentFocusedUuid()) |fu|
                         std.mem.eql(u8, &fu, &pane.uuid)
