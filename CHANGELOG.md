@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.16] - 2026-12-21
+
+### <!-- 0 -->⛰️  Features
+
+- Add command blocks and float padding
+
 ## [0.9.15] - 2026-12-20
 
 ### <!-- 1 -->🐛 Bug Fixes
