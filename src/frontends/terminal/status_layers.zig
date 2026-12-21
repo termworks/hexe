@@ -149,6 +149,7 @@ pub const StatusLayerState = struct {
         scroll_dy: i16 = 0,
         has_cells: bool = true,
         has_divider: bool = false,
+        has_divider_row: bool = false,
         overflow_top: bool = false,
         overflow_bottom: bool = false,
         ba_auto: bool = false,
@@ -171,6 +172,7 @@ pub const StatusLayerState = struct {
         y: u16 = 0,
         y_px_off: i16 = 0,
         h_px_off: i16 = 0,
+        y_off_is_pct: bool = false,
         ty_pct: i16 = 0,
         width: u16 = 0,
         height: u16 = 1,
@@ -259,8 +261,10 @@ pub const StatusLayerState = struct {
                 slot.parent_local_y = 0;
                 slot.y_px_off = 0;
                 slot.h_px_off = 0;
+                slot.y_off_is_pct = false;
                 slot.ty_pct = 0;
                 slot.has_divider = false;
+                slot.has_divider_row = false;
                 slot.overflow_top = false;
                 slot.overflow_bottom = false;
                 slot.last_hash = 0;
@@ -293,6 +297,9 @@ pub const StatusLayerState = struct {
         slot.isolate = false;
         slot.x = x;
         slot.y = y;
+        slot.y_px_off = 0;
+        slot.h_px_off = 0;
+        slot.y_off_is_pct = false;
         slot.width = width;
         slot.height = 1;
         slot.has_cells = false;
@@ -359,6 +366,9 @@ pub const StatusLayerState = struct {
         slot.isolate = false;
         slot.x = x;
         slot.y = y;
+        slot.y_px_off = 0;
+        slot.h_px_off = 0;
+        slot.y_off_is_pct = false;
         slot.width = width;
         slot.height = 1;
         slot.has_cells = true;
@@ -480,6 +490,9 @@ pub const StatusLayerState = struct {
         slot.parent_local_y = 0;
         slot.x = x;
         slot.y = y;
+        slot.y_px_off = 0;
+        slot.h_px_off = 0;
+        slot.y_off_is_pct = false;
         slot.width = width;
         slot.height = height;
         slot.has_cells = false;
@@ -600,6 +613,9 @@ pub const StatusLayerState = struct {
         slot.isolate = self.stack_ctx;
         slot.x = x;
         slot.y = y;
+        slot.y_px_off = 0;
+        slot.h_px_off = 0;
+        slot.y_off_is_pct = false;
         slot.width = width;
         slot.height = height;
         slot.has_cells = true;
@@ -689,6 +705,9 @@ pub const StatusLayerState = struct {
         slot.parent_local_y = 0;
         slot.x = x;
         slot.y = y;
+        slot.y_px_off = 0;
+        slot.h_px_off = 0;
+        slot.y_off_is_pct = false;
         slot.width = width;
         slot.height = height;
         slot.has_cells = true;
@@ -1113,6 +1132,7 @@ pub const StatusLayerState = struct {
         bg_tok: []const u8,
         panel_a: u8,
         has_divider: bool,
+        has_divider_row: bool,
     ) void {
         if (width == 0 or height == 0) return;
         const slot = self.findOrAllocSlot(name_slice) orelse return;
@@ -1162,11 +1182,13 @@ pub const StatusLayerState = struct {
         slot.y = y;
         slot.y_px_off = y_px_off;
         slot.h_px_off = h_px_off;
+        slot.y_off_is_pct = true;
         slot.ty_pct = 0;
         slot.width = width;
         slot.height = height;
         slot.has_cells = false;
         slot.has_divider = has_divider;
+        slot.has_divider_row = has_divider_row;
         slot.ba_auto = false;
         slot.cursor_vis = false;
         slot.dimmed = false;
@@ -1185,9 +1207,11 @@ pub const StatusLayerState = struct {
         h.update(std.mem.asBytes(&slot.y));
         h.update(std.mem.asBytes(&slot.y_px_off));
         h.update(std.mem.asBytes(&slot.h_px_off));
+        h.update(&[_]u8{if (slot.y_off_is_pct) 1 else 0});
         h.update(std.mem.asBytes(&slot.width));
         h.update(std.mem.asBytes(&slot.height));
         h.update(std.mem.asBytes(&slot.has_divider));
+        h.update(&[_]u8{if (slot.has_divider_row) 1 else 0});
         hashLayerChrome(&h, &slot.chrome);
         const digest = h.final();
 
@@ -1253,6 +1277,9 @@ pub const StatusLayerState = struct {
         slot.parent_local_y = local_y;
         slot.x = x;
         slot.y = y;
+        slot.y_px_off = 0;
+        slot.h_px_off = 0;
+        slot.y_off_is_pct = false;
         slot.width = width;
         slot.height = height;
         slot.has_cells = false;
@@ -1276,6 +1303,7 @@ pub const StatusLayerState = struct {
         h.update(std.mem.asBytes(&slot.width));
         h.update(std.mem.asBytes(&slot.height));
         h.update(std.mem.asBytes(&slot.has_divider));
+        h.update(&[_]u8{if (slot.has_divider_row) 1 else 0});
         hashLayerChrome(&h, &slot.chrome);
         const digest = h.final();
 
@@ -1392,9 +1420,13 @@ pub const StatusLayerState = struct {
                 if ((slot.has_divider or slot.overflow_top or slot.overflow_bottom) and (caps.has_44103 or caps.has_44600)) {
                     try writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{slot.name.slice()});
                 }
+                if (slot.has_divider and slot.has_divider_row and caps.has_44104) {
+                    try writer.print("\x1b]44104;clear;layer={s}\x1b\\", .{slot.name.slice()});
+                }
                 try writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()});
                 slot.active = false;
                 slot.has_divider = false;
+                slot.has_divider_row = false;
                 slot.overflow_top = false;
                 slot.overflow_bottom = false;
                 slot.dirty = false;
@@ -1526,19 +1558,20 @@ pub const StatusLayerState = struct {
             if (slot.isolate) {
                 try writer.writeAll(";isolate=1");
             }
+            const y_unit: []const u8 = if (slot.y_off_is_pct) "%" else "px";
             try writer.print(";rx={d}c", .{gx});
             if (slot.y_px_off > 0) {
-                try writer.print(";ry={d}c+{d}px", .{ gy, slot.y_px_off });
+                try writer.print(";ry={d}c+{d}{s}", .{ gy, slot.y_px_off, y_unit });
             } else if (slot.y_px_off < 0) {
-                try writer.print(";ry={d}c-{d}px", .{ gy, -slot.y_px_off });
+                try writer.print(";ry={d}c-{d}{s}", .{ gy, -slot.y_px_off, y_unit });
             } else {
                 try writer.print(";ry={d}c", .{gy});
             }
             try writer.print(";rw={d}c", .{slot.width});
             if (slot.h_px_off > 0) {
-                try writer.print(";rh={d}c+{d}px", .{ slot.height, slot.h_px_off });
+                try writer.print(";rh={d}c+{d}{s}", .{ slot.height, slot.h_px_off, y_unit });
             } else if (slot.h_px_off < 0) {
-                try writer.print(";rh={d}c-{d}px", .{ slot.height, -slot.h_px_off });
+                try writer.print(";rh={d}c-{d}{s}", .{ slot.height, -slot.h_px_off, y_unit });
             } else {
                 try writer.print(";rh={d}c", .{slot.height});
             }
@@ -1560,13 +1593,25 @@ pub const StatusLayerState = struct {
                     try writeUikitOverrides(writer, &slot.uikit_chrome.uikit);
                     try writer.writeAll("\x1b\\");
                 }
-                if ((caps.has_44103 or caps.has_44600) and std.mem.startsWith(u8, name, "hexe.blk.")) {
-                    try writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{name});
+                if ((caps.has_44103 or caps.has_44104 or caps.has_44600) and std.mem.startsWith(u8, name, "hexe.blk.")) {
+                    if (caps.has_44103 or caps.has_44600) {
+                        try writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{name});
+                    }
+                    if (caps.has_44104) {
+                        try writer.print("\x1b]44104;clear;layer={s}\x1b\\", .{name});
+                    }
                     if (slot.has_divider) {
-                        try writer.print(
-                            "\x1b]44103;hline;layer={s};x={d};y={d};len={d};edge=b;color=bg;alpha=100;px=2\x1b\\",
-                            .{ name, slot.x, slot.y, slot.width },
-                        );
+                        if (caps.has_44104 and slot.has_divider_row) {
+                            try writer.print(
+                                "\x1b]44104;span;layer={s};x={d};y={d};len={d};pos=mid;h=12;bg=bg;a=100\x1b\\",
+                                .{ name, slot.x, slot.y + 1, slot.width },
+                            );
+                        } else if (caps.has_44103 or caps.has_44600) {
+                            try writer.print(
+                                "\x1b]44103;hline;layer={s};x={d};y={d};len={d};edge=b;color=bg;alpha=100;px=2\x1b\\",
+                                .{ name, slot.x, slot.y, slot.width },
+                            );
+                        }
                     }
                 }
             } else {

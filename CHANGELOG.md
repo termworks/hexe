@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.25] - 2026-12-21
+
+### <!-- 0 -->⛰️  Features
+
+- Use OSC 44104 dividers and padding
+
 ## [0.9.24] - 2026-12-21
 
 ### <!-- 0 -->⛰️  Features

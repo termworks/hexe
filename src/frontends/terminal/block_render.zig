@@ -75,9 +75,7 @@ pub fn bgForRow(
 ) ?vaxis.Color {
     if (glass_blocks) return null;
     if (info.is_top_border or info.is_bottom_border) return null;
-    const base = cardBgForInfo(info, blocks, blocks_cfg) orelse return null;
-    if (info.is_start and info.has_output and !info.has_divider_row) return liftRgb(base, 7);
-    return base;
+    return cardBgForInfo(info, blocks, blocks_cfg);
 }
 
 fn borderColor(kind: RowKind) ?vaxis.Color {
@@ -426,8 +424,7 @@ pub fn drawBlockRowVaxis(
             if (info.kind == .active_prompt) {
                 fillRuleVaxis(win, 0, cols, y, bfg);
             } else if (cardBgForInfo(info, blocks, blocks_cfg)) |cbg| {
-                const cap_fg = if (info.is_top_border and info.has_output and !info.has_divider_row) liftRgb(cbg, 7) else cbg;
-                fillHalfCapVaxis(win, cols, y, if (info.is_top_border) "▄" else "▀", cap_fg);
+                fillHalfCapVaxis(win, cols, y, if (info.is_top_border) "▄" else "▀", cbg);
             }
         }
         return;
@@ -447,10 +444,8 @@ pub fn drawBlockRowVaxis(
     if (info.is_start) {
         const row_bg: vaxis.Color = if (glass_blocks)
             .default
-        else blk: {
-            const base = cardBgForInfo(info, blocks, blocks_cfg) orelse break :blk .default;
-            break :blk if (info.has_output and !info.has_divider_row) liftRgb(base, 7) else base;
-        };
+        else
+            cardBgForInfo(info, blocks, blocks_cfg) orelse .default;
         const badge_fg = headerBadgeColor(blocks.findBySeq(info.block_seq), info.kind, blocks_cfg);
 
         if (computeHeaderLayout(raw_cells, cols, y, is_scrolled, info)) |lay| {
@@ -549,8 +544,7 @@ pub fn drawBlockFrameVaxis(
         if (info.kind == .ok or info.kind == .failed or info.kind == .running) {
             if (info.is_top_border or info.is_bottom_border) {
                 if (cardBgForInfo(info, blocks, blocks_cfg)) |cbg| {
-                    const cap_fg = if (info.is_top_border and info.has_output and !info.has_divider_row) liftRgb(cbg, 7) else cbg;
-                    fillMarginCells(root, pane_x, pane_w, sy, left_margin, right_margin, if (info.is_top_border) "▄" else "▀", .{ .fg = cap_fg, .bg = .default }, occluders);
+                    fillMarginCells(root, pane_x, pane_w, sy, left_margin, right_margin, if (info.is_top_border) "▄" else "▀", .{ .fg = cbg, .bg = .default }, occluders);
                 }
             } else if (info.is_header_divider) {
                 if (cardBgForInfo(info, blocks, blocks_cfg)) |cbg| {
@@ -1075,6 +1069,10 @@ pub fn resolveBlockCardTint(
     return .{ .bg = cfg.normal.bg.slice(), .panel_a = cfg.normal.alpha };
 }
 
+fn isFreeCapRow(info: RowBlockInfo) bool {
+    return info.kind == .none or info.is_top_border or info.is_bottom_border;
+}
+
 /// Stage OSC 44200/44600 glass cards (`role=card`) and sticky glass header (`role=header`) for a pane's visible blocks.
 pub fn stagePaneBlockLayers(
     status_layers: *@import("status_layers.zig").StatusLayerState,
@@ -1121,17 +1119,35 @@ pub fn stagePaneBlockLayers(
         const rec = pane.vt.blocks.findBySeq(bseq);
         const tint = resolveBlockCardTint(rec, bkind, blocks_cfg);
         const has_divider = bend > bstart and vblocks.rows[bstart].is_start and vblocks.rows[bstart].has_output;
-        const above_is_free = (bstart == 0) or
-            vblocks.rows[bstart - 1].kind == .none or
-            vblocks.rows[bstart - 1].is_top_border or
-            vblocks.rows[bstart - 1].is_bottom_border;
-        const below_is_free = (bend + 1 >= vblocks.row_count) or
-            vblocks.rows[bend + 1].kind == .none or
-            vblocks.rows[bend + 1].is_top_border or
-            vblocks.rows[bend + 1].is_bottom_border;
-        const top_px: i16 = if (above_is_free) -3 else 3;
-        const bot_px: i16 = if (below_is_free) 3 else -3;
-        const h_px_off: i16 = bot_px - top_px;
+        const has_divider_row = has_divider and vblocks.rows[bstart].has_divider_row;
+        const in_float = parent_slice.len > 0;
+        var above_free: u8 = 0;
+        if (bstart > 0 and isFreeCapRow(vblocks.rows[bstart - 1])) {
+            above_free = 1;
+            if (bstart > 1 and isFreeCapRow(vblocks.rows[bstart - 2])) above_free = 2;
+        }
+        var below_free: u8 = 0;
+        if (bend + 1 < vblocks.row_count and isFreeCapRow(vblocks.rows[bend + 1])) {
+            below_free = 1;
+            if (bend + 2 < vblocks.row_count and isFreeCapRow(vblocks.rows[bend + 2])) below_free = 2;
+        }
+        const top_pct: i16 = if (bstart == 0)
+            (if (!vblocks.rows[0].is_start) 0 else if (in_float) -25 else -50)
+        else if (above_free >= 2)
+            -50
+        else if (above_free == 1)
+            -35
+        else
+            0;
+        const bot_pct: i16 = if (bend + 1 >= vblocks.row_count)
+            (if (!vblocks.rows[bend].is_end) 0 else if (in_float) 25 else 50)
+        else if (below_free >= 2)
+            50
+        else if (below_free == 1)
+            35
+        else
+            0;
+        const h_pct_off: i16 = bot_pct - top_pct;
         var nbuf: [32]u8 = undefined;
         const lname = std.fmt.bufPrint(&nbuf, "hexe.blk.{s}.{d}", .{ pane.uuid[0..6], bseq }) catch "hexe.blk";
         status_layers.stageBlockCard(
@@ -1141,14 +1157,15 @@ pub fn stagePaneBlockLayers(
             pane.x,
             pane.y +| @as(u16, @intCast(bstart)),
             @intCast(bstart),
-            top_px,
-            h_px_off,
+            top_pct,
+            h_pct_off,
             pane.width,
             @intCast(bend - bstart + 1),
             card_pad_x,
             tint.bg,
             tint.panel_a,
             has_divider,
+            has_divider_row,
         );
         card_idx += 1;
         r = bend + 1;
