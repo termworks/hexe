@@ -543,6 +543,42 @@ pub const Pty = struct {
         }
     }
 
+    /// Resize the pty and optionally deliver `SIGWINCH` when dimensions are unchanged.
+    pub fn setSizeNotify(self: Pty, cols: u16, rows: u16, cell_w: u16, cell_h: u16, force_winch: bool) !void {
+        const ws: Winsize = .{
+            .ws_col = cols,
+            .ws_row = rows,
+            .ws_xpixel = if (cell_w == 0) 0 else cols *| cell_w,
+            .ws_ypixel = if (cell_h == 0) 0 else rows *| cell_h,
+        };
+        var prev: Winsize = undefined;
+        const had_prev = ioctl(self.master_fd, linux.T.IOCGWINSZ, &prev) == 0;
+        if (ioctl(self.master_fd, linux.T.IOCSWINSZ, &ws) != 0) {
+            return error.SetSizeFailed;
+        }
+        const unchanged = had_prev and
+            prev.ws_col == ws.ws_col and
+            prev.ws_row == ws.ws_row and
+            prev.ws_xpixel == ws.ws_xpixel and
+            prev.ws_ypixel == ws.ws_ypixel;
+        if (force_winch and unchanged) {
+            self.sendWinch();
+        }
+    }
+
+    /// Deliver `SIGWINCH` to the PTY foreground process group without changing size.
+    pub fn sendWinch(self: Pty) void {
+        var pgrp: posix.pid_t = 0;
+        if (ioctl(self.master_fd, linux.T.IOCGPGRP, &pgrp) == 0 and pgrp > 0) {
+            _ = std.c.kill(-pgrp, std.c.SIG.WINCH);
+            return;
+        }
+        if (self.child_pid > 0) {
+            _ = std.c.kill(-self.child_pid, std.c.SIG.WINCH);
+            _ = std.c.kill(self.child_pid, std.c.SIG.WINCH);
+        }
+    }
+
     pub fn getSize(self: Pty) !struct { cols: u16, rows: u16 } {
         var ws: Winsize = undefined;
         if (ioctl(self.master_fd, linux.T.IOCGWINSZ, &ws) != 0) {
