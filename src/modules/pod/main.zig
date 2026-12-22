@@ -571,8 +571,9 @@ const Pod = struct {
         };
 
         var ext_osc_buf: [256]u8 = undefined;
-        const ext_osc_spec = core.outer_caps.OuterExtOscCaps.fromEnv().childExtOscSpec(&ext_osc_buf);
-        const extra_env = [_][2][]const u8{
+        const no_osc = core.outer_caps.OuterExtOscCaps.isDisabled();
+        const ext_osc_spec = if (no_osc) "" else core.outer_caps.OuterExtOscCaps.fromEnv().childExtOscSpec(&ext_osc_buf);
+        const extra_env_full = [_][2][]const u8{
             .{ "HEXE_PANE_UUID", uuid_str },
             .{ "HEXE_POD_NAME", pod_name orelse "" },
             .{ "HEXE_POD_SOCKET", socket_path },
@@ -581,7 +582,8 @@ const Pod = struct {
             .{ "HEXE_STRETCH", "44102" },
             .{ "HEXE_EVENTS", "44401" },
         };
-        var pty = try core.Pty.spawnWithEnv(shell, cwd, &extra_env);
+        const extra_env: []const [2][]const u8 = if (no_osc) extra_env_full[0..5] else &extra_env_full;
+        var pty = try core.Pty.spawnWithEnv(shell, cwd, extra_env);
         errdefer pty.close();
 
         var server = try core.ipc.Server.init(allocator, socket_path);

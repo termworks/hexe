@@ -23,7 +23,25 @@ pub const OuterExtOscCaps = struct {
         return self.uikit_have_buf[0..self.uikit_have_len];
     }
 
+    pub fn isDisabledValue(val: ?[]const u8) bool {
+        const raw = val orelse return false;
+        const s = std.mem.trim(u8, raw, " \t\r\n");
+        if (s.len == 0) return false;
+        if (std.ascii.eqlIgnoreCase(s, "0") or std.ascii.eqlIgnoreCase(s, "false") or
+            std.ascii.eqlIgnoreCase(s, "no") or std.ascii.eqlIgnoreCase(s, "off"))
+        {
+            return false;
+        }
+        return true;
+    }
+
+    pub fn isDisabled() bool {
+        const raw = std.c.getenv("NO_OSC44XXX") orelse return false;
+        return isDisabledValue(std.mem.span(raw));
+    }
+
     pub fn fromEnv() OuterExtOscCaps {
+        if (isDisabled()) return .{};
         const spec = std.c.getenv("TERM_EXT_OSC") orelse return .{};
         return parseTermExtOsc(std.mem.span(spec));
     }
@@ -63,6 +81,7 @@ pub const OuterExtOscCaps = struct {
     /// Parse an outer terminal OSC reply body such as `44000;have;44000:1,...`
     /// or `44200;have;1;max=63,...,cur,panel-grad`.
     pub fn applyOscReply(self: *OuterExtOscCaps, body: []const u8) bool {
+        if (isDisabled()) return false;
         if (std.mem.startsWith(u8, body, "44000;have;")) {
             const parsed = parseTermExtOsc(body["44000;have;".len..]);
             self.has_44103 = self.has_44103 or parsed.has_44103;
@@ -202,4 +221,12 @@ test "OuterExtOscCaps parses TERM_EXT_OSC and OSC replies" {
     const no_44401_outer = caps.outerExtOscSpec(&obuf);
     try std.testing.expect(std.mem.indexOf(u8, no_44401_outer, "44401:1") == null);
     try std.testing.expect(std.mem.indexOf(u8, no_44401_outer, "44200:1") != null);
+
+    try std.testing.expect(OuterExtOscCaps.isDisabledValue("1"));
+    try std.testing.expect(OuterExtOscCaps.isDisabledValue("true"));
+    try std.testing.expect(!OuterExtOscCaps.isDisabledValue(null));
+    try std.testing.expect(!OuterExtOscCaps.isDisabledValue(""));
+    try std.testing.expect(!OuterExtOscCaps.isDisabledValue("0"));
+    try std.testing.expect(!OuterExtOscCaps.isDisabledValue("false"));
+    try std.testing.expect(!OuterExtOscCaps.isDisabledValue("off"));
 }
