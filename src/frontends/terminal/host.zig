@@ -438,8 +438,10 @@ pub const TerminalHost = struct {
         try self.state.renderer.vx.setMouseMode(&tty_init.interface, true);
 
         // Probe outer terminal OSC 44000/44200/44600/44700 capabilities in-band (works over SSH).
-        tty_init.interface.writeAll("\x1b]44000;ask\x1b\\\x1b]44200;ask\x1b\\\x1b]44600;ask\x1b\\\x1b]44700;ask\x1b\\") catch {};
-        self.state.gesture_sync.markDirty();
+        if (!core.outer_caps.OuterExtOscCaps.isDisabled()) {
+            tty_init.interface.writeAll("\x1b]44000;ask\x1b\\\x1b]44200;ask\x1b\\\x1b]44600;ask\x1b\\\x1b]44700;ask\x1b\\") catch {};
+            self.state.gesture_sync.markDirty();
+        }
 
         // Keep kitty keyboard available as baseline while capability probing runs.
         self.state.renderer.vx.caps.kitty_keyboard = true;

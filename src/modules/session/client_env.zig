@@ -20,6 +20,7 @@ pub const synced_keys = [_][]const u8{
     "KITTY_WINDOW_ID",
     "TERM_PROGRAM",
     "TERM_EXT_OSC",
+    "NO_OSC44XXX",
     "COLORTERM",
 };
 
@@ -41,7 +42,17 @@ pub fn formatSnapshot(allocator: std.mem.Allocator, session_env_blob: ?[]const u
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
 
+    const no_osc = core.outer_caps.OuterExtOscCaps.isDisabledValue(
+        pane_spawn.lookupSessionEnv(entries, "NO_OSC44XXX"),
+    );
+
     for (synced_keys) |key| {
+        if (no_osc and std.mem.eql(u8, key, "TERM_EXT_OSC")) {
+            try out.append(allocator, '!');
+            try out.appendSlice(allocator, key);
+            try out.append(allocator, '\n');
+            continue;
+        }
         if (pane_spawn.lookupSessionEnv(entries, key)) |val| {
             if (val.len > 0 and !hasUnsafeChars(val)) {
                 try out.appendSlice(allocator, key);

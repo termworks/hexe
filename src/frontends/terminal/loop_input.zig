@@ -1854,7 +1854,9 @@ fn consumeOuterExtOscReplies(state: *State, raw_inp: []const u8) OscConsumeResul
             }
             if (term_len > 0) {
                 const body = rest[2..j];
-                if (is_44700_ev) {
+                if (core.outer_caps.OuterExtOscCaps.isDisabled()) {
+                    // Ignore outer OSC 44xxx replies/events when NO_OSC44XXX is active.
+                } else if (is_44700_ev) {
                     state.gesture_sync.handleEvent(state, body);
                 } else {
                     const prev = state.outer_ext_caps;

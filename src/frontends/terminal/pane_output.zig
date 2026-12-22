@@ -425,6 +425,7 @@ const HEXE_EXT_OSC_SPEC = "44000:1,44100:1,44101:1,44102:1,44400:1,44401:1";
 
 /// OSC 44000 — capability discovery aligned with term's TERM_EXT_OSC table.
 fn consumeCapsOsc(self: *Pane, seq: []const u8) void {
+    if (core.outer_caps.OuterExtOscCaps.isDisabled()) return;
     const params = oscParams(seq) orelse return;
     const trimmed = std.mem.trim(u8, params, " \t");
     if (trimmed.len == 0 or std.ascii.eqlIgnoreCase(trimmed, "ask") or std.ascii.eqlIgnoreCase(trimmed, "have") or std.mem.eql(u8, trimmed, "?")) {

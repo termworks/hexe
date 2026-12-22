@@ -176,8 +176,21 @@ pub fn handleBinaryRegister(self: *Server, fd: posix.fd_t, payload_len: u32, buf
     self.replyOrCloseWithTrail(fd, .registered, std.mem.asBytes(&resp), final_name);
 }
 
+/// Check if a NUL-delimited environment blob contains a truthy `NO_OSC44XXX`.
+fn blobHasNoOsc44xxx(raw_blob: []const u8) bool {
+    var val: ?[]const u8 = null;
+    var it = std.mem.splitScalar(u8, raw_blob, 0);
+    while (it.next()) |entry| {
+        if (std.mem.startsWith(u8, entry, "NO_OSC44XXX=")) {
+            val = entry["NO_OSC44XXX=".len..];
+        }
+    }
+    return core.outer_caps.OuterExtOscCaps.isDisabledValue(val);
+}
+
 /// Append outer OSC 44xxx capability bits to the frontend's env blob.
 fn appendCapabilityExtOscEnv(allocator: std.mem.Allocator, raw_blob: []u8, cap_flags: u32) []u8 {
+    if (core.outer_caps.OuterExtOscCaps.isDisabled() or blobHasNoOsc44xxx(raw_blob)) return raw_blob;
     const has_44200 = (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44200) != 0;
     const caps: core.outer_caps.OuterExtOscCaps = .{
         .has_44104 = (cap_flags & wire.FrontendCapabilityFlag.ext_osc_44104) != 0,
