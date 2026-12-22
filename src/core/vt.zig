@@ -341,10 +341,18 @@ pub const VT = struct {
         self.dnd_drop_payload.clearRetainingCapacity();
         for (paths) |p| {
             if (p.len == 0) continue;
-            if (!std.mem.startsWith(u8, p, "file://")) {
-                try self.dnd_drop_payload.appendSlice(self.allocator, "file://");
+            const raw_p = if (std.mem.startsWith(u8, p, "file://")) p["file://".len..] else p;
+            try self.dnd_drop_payload.appendSlice(self.allocator, "file://");
+            for (raw_p) |c| {
+                const safe = (c >= '0' and c <= '9') or (c >= 'A' and c <= 'Z') or
+                    (c >= 'a' and c <= 'z') or c == '/' or c == '-' or c == '.' or c == '_' or c == '~';
+                if (safe) {
+                    try self.dnd_drop_payload.append(self.allocator, c);
+                } else if (c >= 0x20 and c != 0x7f) {
+                    const hex = "0123456789ABCDEF";
+                    try self.dnd_drop_payload.appendSlice(self.allocator, &.{ '%', hex[(c >> 4) & 0x0f], hex[c & 0x0f] });
+                }
             }
-            try self.dnd_drop_payload.appendSlice(self.allocator, p);
             try self.dnd_drop_payload.appendSlice(self.allocator, "\r\n");
         }
         if (self.dnd_drop_payload.items.len == 0) return false;
@@ -397,6 +405,8 @@ pub const VT = struct {
     fn onReset(handler: *ReadonlyStream.Handler) void {
         const self = vtFromHandler(handler);
         self.command_running = false;
+        self.dnd_accepting = false;
+        self.dnd_drop_payload.clearRetainingCapacity();
         self.blend_state = .{};
         self.stretch = .{};
         self.sized_text = .{};

@@ -129,6 +129,7 @@ pub const Pane = struct {
     osc_consumer: pane_osc.Consumer = .{},
     osc_notifications: std.ArrayList(pane_osc.Notification) = .empty,
     osc_events: std.ArrayList(PaneEvent) = .empty,
+    knot_sessions: core.knot_session.KnotSessionStack = .{},
     osc_progress: pane_osc.Progress = .{},
     osc_progress_changed: bool = false,
     /// Per-pane agent/lifecycle status (`idle`, `working`, `blocked`, `done`)
@@ -360,6 +361,7 @@ pub const Pane = struct {
         self.osc_notifications.deinit(self.allocator);
         for (self.osc_events.items) |*ev| ev.deinit(self.allocator);
         self.osc_events.deinit(self.allocator);
+        self.knot_sessions.deinit(self.allocator);
         if (self.notifications_initialized) {
             self.notifications.deinit();
         }

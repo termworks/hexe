@@ -207,6 +207,17 @@ pub fn pushPaneTable(lua: *Lua, state: *State, pane: *Pane, pane_index: usize) v
     // there is no way for Lua to know, and a sudo prompt looks like any other.
     setBool(lua, "password_input", pane.vt.terminal.flags.password_input);
     setBool(lua, "dnd_accepting", pane.vt.dnd_accepting);
+    if (pane.knot_sessions.active()) |ks| {
+        setStr(lua, "remote_scheme", ks.scheme);
+        setStr(lua, "remote_host", ks.did);
+        setStr(lua, "remote_label", ks.peer);
+        setStr(lua, "remote_home", ks.home);
+        if (std.mem.eql(u8, ks.scheme, "knot")) {
+            setStr(lua, "knot_peer", ks.peer);
+            setStr(lua, "knot_did", ks.did);
+            setStr(lua, "knot_home", ks.home);
+        }
+    }
     setBool(lua, "command_running", pane.vt.command_running);
     if (pane.vt.last_exit_code) |code| {
         setInt(lua, "last_exit_code", code);
@@ -1227,8 +1238,156 @@ fn hexe_drop_files(lstate: ?*LuaState) callconv(.c) c_int {
         return 1;
     }
 
+    // Translate knot:// URIs against the target pane's knot session when needed.
+    var resolved: std.ArrayList([]const u8) = .empty;
+    defer resolved.deinit(state.allocator);
+    var owned_resolved: std.ArrayList([]u8) = .empty;
+    defer {
+        for (owned_resolved.items) |s| state.allocator.free(s);
+        owned_resolved.deinit(state.allocator);
+    }
+    const dst_ks = pane.knot_sessions.active();
+    const dst_did: ?[]const u8 = if (dst_ks) |k| k.did else null;
+    const dst_scheme: []const u8 = if (dst_ks) |k| k.scheme else "knot";
+
+    for (paths.items, 0..) |raw_p, idx| {
+        var src_knot = core.knot_session.parseKnotUri(state.allocator, raw_p) catch null;
+        defer if (src_knot) |*sk| sk.deinit(state.allocator);
+        const src_did: ?[]const u8 = if (src_knot) |sk| sk.did else null;
+        const src_scheme: []const u8 = if (src_knot) |sk| sk.scheme else dst_scheme;
+        const src_path: []const u8 = if (src_knot) |sk| sk.path else raw_p;
+        const route = core.knot_session.classifyRoute(src_did, dst_did);
+        switch (route) {
+            .local => resolved.append(state.allocator, raw_p) catch {},
+            .same_remote => {
+                const dup = state.allocator.dupe(u8, src_path) catch continue;
+                owned_resolved.append(state.allocator, dup) catch {
+                    state.allocator.free(dup);
+                    continue;
+                };
+                resolved.append(state.allocator, dup) catch {};
+            },
+            .remote_to_local, .local_to_remote, .remote_to_remote => {
+                const bname = core.knot_session.sanitizeStagingName(src_path);
+                const ts = core.compat.milliTimestamp();
+                const src_spec = if (src_did) |sd|
+                    std.fmt.allocPrint(state.allocator, "{s}:{s}", .{ sd, src_path }) catch continue
+                else
+                    state.allocator.dupe(u8, src_path) catch continue;
+                defer state.allocator.free(src_spec);
+
+                const dst_local = if (route == .remote_to_local) blk_l: {
+                    const rt_base: []const u8 = if (std.c.getenv("XDG_RUNTIME_DIR")) |p|
+                        std.mem.span(p)
+                    else
+                        "";
+                    if (rt_base.len > 0) {
+                        break :blk_l std.fmt.allocPrint(state.allocator, "{s}/remote-dnd/{d}_{d}/{s}", .{ rt_base, ts, idx, bname }) catch continue;
+                    }
+                    break :blk_l std.fmt.allocPrint(state.allocator, "/tmp/remote-dnd-{d}/{d}_{d}/{s}", .{ std.os.linux.getuid(), ts, idx, bname }) catch continue;
+                } else blk_r: {
+                    if (!pane.vt.dnd_accepting) {
+                        if (pane.vt.getPwd()) |pwd| {
+                            if (pwd.len > 0 and pwd[0] == '/') {
+                                const sep: []const u8 = if (pwd[pwd.len - 1] == '/') "" else "/";
+                                break :blk_r std.fmt.allocPrint(state.allocator, "{s}{s}{s}", .{ pwd, sep, bname }) catch continue;
+                            }
+                        }
+                    }
+                    break :blk_r std.fmt.allocPrint(state.allocator, "/tmp/remote-dnd/{d}_{d}/{s}", .{ ts, idx, bname }) catch continue;
+                };
+                const dst_spec = if (dst_did) |dd|
+                    std.fmt.allocPrint(state.allocator, "{s}:{s}", .{ dd, dst_local }) catch {
+                        state.allocator.free(dst_local);
+                        continue;
+                    }
+                else
+                    state.allocator.dupe(u8, dst_local) catch {
+                        state.allocator.free(dst_local);
+                        continue;
+                    };
+                defer state.allocator.free(dst_spec);
+
+                if (route == .remote_to_local) {
+                    if (std.fs.path.dirname(dst_local)) |pdir| {
+                        var mk = std.process.spawn(core.compat.io(), .{
+                            .argv = &.{ "mkdir", "-p", "-m", "0700", "--", pdir },
+                            .stdin = .ignore,
+                            .stdout = .ignore,
+                            .stderr = .ignore,
+                        }) catch null;
+                        if (mk) |*c| _ = c.wait(core.compat.io()) catch {};
+                    }
+                }
+                const cp_scheme = if (src_did != null) src_scheme else dst_scheme;
+                const custom_cp: ?[]const u8 = if (std.c.getenv("HEXE_REMOTE_CP")) |p|
+                    (if (std.mem.span(p).len > 0) std.mem.span(p) else null)
+                else
+                    null;
+                const knot_bin: []const u8 = if (std.c.getenv("KNOT_BIN")) |p|
+                    (if (std.mem.span(p).len > 0) std.mem.span(p) else "knot")
+                else
+                    "knot";
+                var argv_buf: [8][]const u8 = undefined;
+                const argv: []const []const u8 = if (custom_cp) |cbin| blk_a: {
+                    argv_buf[0] = cbin;
+                    argv_buf[1] = cp_scheme;
+                    argv_buf[2] = src_spec;
+                    argv_buf[3] = dst_spec;
+                    break :blk_a argv_buf[0..4];
+                } else if (std.mem.eql(u8, cp_scheme, "ssh") or std.mem.eql(u8, cp_scheme, "sftp")) blk_s: {
+                    argv_buf[0] = "scp";
+                    argv_buf[1] = "-r";
+                    argv_buf[2] = "--";
+                    argv_buf[3] = src_spec;
+                    argv_buf[4] = dst_spec;
+                    break :blk_s argv_buf[0..5];
+                } else blk_k: {
+                    argv_buf[0] = knot_bin;
+                    argv_buf[1] = "p";
+                    argv_buf[2] = "cp";
+                    argv_buf[3] = "-r";
+                    argv_buf[4] = "--json";
+                    argv_buf[5] = "--";
+                    argv_buf[6] = src_spec;
+                    argv_buf[7] = dst_spec;
+                    break :blk_k argv_buf[0..8];
+                };
+                var cp_proc = std.process.spawn(core.compat.io(), .{
+                    .argv = argv,
+                    .stdin = .ignore,
+                    .stdout = .ignore,
+                    .stderr = .ignore,
+                }) catch {
+                    state.allocator.free(dst_local);
+                    continue;
+                };
+                const term_res = cp_proc.wait(core.compat.io()) catch {
+                    state.allocator.free(dst_local);
+                    continue;
+                };
+                switch (term_res) {
+                    .exited => |code| if (code == 0) {
+                        owned_resolved.append(state.allocator, dst_local) catch {
+                            state.allocator.free(dst_local);
+                            continue;
+                        };
+                        resolved.append(state.allocator, dst_local) catch {};
+                    } else {
+                        state.allocator.free(dst_local);
+                    },
+                    else => state.allocator.free(dst_local),
+                }
+            },
+        }
+    }
+    if (resolved.items.len == 0) {
+        lua.pushBoolean(false);
+        return 1;
+    }
+
     const cur = pane.vt.getCursor();
-    if (pane.vt.dropPaths(paths.items, cur.x, cur.y) catch false) {
+    if (pane.vt.dropPaths(resolved.items, cur.x, cur.y) catch false) {
         const replies = pane.vt.takePtyResponses();
         if (replies.len > 0) {
             defer pane.vt.allocator.free(replies);
@@ -1238,14 +1397,46 @@ fn hexe_drop_files(lstate: ?*LuaState) callconv(.c) c_int {
         return 1;
     }
 
-    // Fallback for panes that haven't registered for OSC 72: send paths as text.
+    // Fallback for panes without OSC 72: POSIX-quote sanitized paths with bracketed paste when active.
     var fallback: std.ArrayList(u8) = .empty;
     defer fallback.deinit(state.allocator);
-    for (paths.items, 0..) |p, i| {
-        if (i > 0) fallback.append(state.allocator, ' ') catch break;
-        fallback.appendSlice(state.allocator, p) catch break;
+    const bp = pane.vt.terminal.modes.get(.bracketed_paste);
+    if (bp) fallback.appendSlice(state.allocator, "\x1b[200~") catch {};
+    var emitted_any = false;
+    for (resolved.items) |p| {
+        var has_ctrl = false;
+        for (p) |ch| {
+            if (ch < 0x20 or ch == 0x7f) {
+                has_ctrl = true;
+                break;
+            }
+        }
+        if (has_ctrl) continue;
+        if (emitted_any) fallback.append(state.allocator, ' ') catch break;
+        emitted_any = true;
+        var needs_quote = p.len == 0;
+        for (p) |ch| {
+            if (ch <= ' ' or ch == '\'' or ch == '"' or ch == '\\' or ch == '$' or ch == '`' or ch == ';' or ch == '&' or ch == '|' or ch == '(' or ch == ')' or ch == '<' or ch == '>' or ch == '*' or ch == '?') {
+                needs_quote = true;
+                break;
+            }
+        }
+        if (!needs_quote) {
+            fallback.appendSlice(state.allocator, p) catch break;
+        } else {
+            fallback.append(state.allocator, '\'') catch break;
+            for (p) |ch| {
+                if (ch == '\'') {
+                    fallback.appendSlice(state.allocator, "'\\''") catch break;
+                } else {
+                    fallback.append(state.allocator, ch) catch break;
+                }
+            }
+            fallback.append(state.allocator, '\'') catch break;
+        }
     }
-    if (fallback.items.len > 0) {
+    if (emitted_any) {
+        if (bp) fallback.appendSlice(state.allocator, "\x1b[201~") catch {};
         state.writePaneInput(pane, fallback.items);
         lua.pushBoolean(true);
         return 1;

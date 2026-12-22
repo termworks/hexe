@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.31] - 2026-12-22
+
+### <!-- 0 -->⛰️  Features
+
+- Remote session routing and OSC 72 drop
+
 ## [0.9.30] - 2026-12-22
 
 ### <!-- 1 -->🐛 Bug Fixes
