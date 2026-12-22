@@ -101,15 +101,14 @@ pub fn probeOuterExtOscIfNeeded() void {
         if (containsPrimaryDa(buf[0..len])) break;
     }
 
-    if (len == 0) return;
-
     var caps = env_caps;
-    if (!parseOuterExtOscProbeReplies(&caps, buf[0..len])) return;
-    if (!caps.has_44200) return;
-
-    var spec_buf: [256]u8 = undefined;
-    const spec = caps.childExtOscSpec(&spec_buf);
-    core.compat.setEnvVar("TERM_EXT_OSC", spec);
+    if (len > 0 and parseOuterExtOscProbeReplies(&caps, buf[0..len])) {
+        var spec_buf: [256]u8 = undefined;
+        const spec = caps.outerExtOscSpec(&spec_buf);
+        if (spec.len > 0) {
+            core.compat.setEnvVar("TERM_EXT_OSC", spec);
+        }
+    }
 }
 
 fn containsPrimaryDa(data: []const u8) bool {

@@ -28,6 +28,7 @@ pub const stretch = @import("stretch.zig");
 pub const sized_text = @import("sized_text.zig");
 pub const pane_status = @import("pane_status.zig");
 pub const pane_events = @import("pane_events.zig");
+pub const knot_session = @import("knot_session.zig");
 pub const outer_caps = @import("outer_caps.zig");
 pub const pane_layers = @import("pane_layers.zig");
 pub const prompt_marks = @import("prompt_marks.zig");

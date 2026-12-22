@@ -215,6 +215,15 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
                     }
                 },
                 .reset => {
+                    if (pane.knot_sessions.active() != null) {
+                        pane.knot_sessions.clear(pane.allocator);
+                        if (focused and state.outer_ext_caps.has_44401) {
+                            if (pane.knot_sessions.formatOscReplace(pane.allocator)) |kosc| {
+                                defer pane.allocator.free(kosc);
+                                core.compat.stdoutWriteAll(kosc) catch {};
+                            } else |_| {}
+                        }
+                    }
                     state.overlay_engine.pushPaneEvent(pane, "pane", focused, "{\"action\":\"reset\"}", now_vt_ms);
                     if (pane.status_state.clear(now_vt_ms)) {
                         attention.emitStatusChanged(state, pane);

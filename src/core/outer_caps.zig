@@ -7,6 +7,7 @@ pub const OuterExtOscCaps = struct {
     has_44200: bool = false,
     has_44205: bool = false,
     has_44300: bool = false,
+    has_44401: bool = false,
     has_44500: bool = false,
     has_44600: bool = false,
     has_44700: bool = false,
@@ -46,6 +47,8 @@ pub const OuterExtOscCaps = struct {
                 caps.has_44205 = true;
             } else if (std.mem.eql(u8, code, "44300")) {
                 caps.has_44300 = true;
+            } else if (std.mem.eql(u8, code, "44401")) {
+                caps.has_44401 = true;
             } else if (std.mem.eql(u8, code, "44500") or std.mem.eql(u8, code, "44501") or std.mem.eql(u8, code, "44502") or std.mem.eql(u8, code, "44503")) {
                 caps.has_44500 = true;
             } else if (std.mem.eql(u8, code, "44600")) {
@@ -67,6 +70,7 @@ pub const OuterExtOscCaps = struct {
             self.has_44200 = self.has_44200 or parsed.has_44200;
             self.has_44205 = self.has_44205 or parsed.has_44205;
             self.has_44300 = self.has_44300 or parsed.has_44300;
+            self.has_44401 = self.has_44401 or parsed.has_44401;
             self.has_44500 = self.has_44500 or parsed.has_44500;
             self.has_44600 = self.has_44600 or parsed.has_44600;
             self.has_44700 = self.has_44700 or parsed.has_44700;
@@ -110,6 +114,29 @@ pub const OuterExtOscCaps = struct {
             return true;
         }
         return false;
+    }
+
+    /// Build the `TERM_EXT_OSC` capability list representing only outer terminal support.
+    pub fn outerExtOscSpec(self: OuterExtOscCaps, buf: []u8) []const u8 {
+        var w = std.Io.Writer.fixed(buf);
+        var first = true;
+        const append = struct {
+            fn f(wr: *std.Io.Writer, is_first: *bool, tok: []const u8) void {
+                if (!is_first.*) wr.writeByte(',') catch return;
+                wr.writeAll(tok) catch return;
+                is_first.* = false;
+            }
+        }.f;
+        if (self.has_44103) append(&w, &first, "44103:1");
+        if (self.has_44104) append(&w, &first, "44104:1");
+        if (self.has_44200) append(&w, &first, "44200:1,44201:1,44202:1,44203:1");
+        if (self.has_44205) append(&w, &first, "44205:1");
+        if (self.has_44300) append(&w, &first, "44300:1");
+        if (self.has_44401) append(&w, &first, "44401:1");
+        if (self.has_44500) append(&w, &first, "44500:1,44501:1,44502:1,44503:1");
+        if (self.has_44600) append(&w, &first, "44600:1");
+        if (self.has_44700) append(&w, &first, "44700:1");
+        return w.buffered();
     }
 
     /// Build the `TERM_EXT_OSC` capability list advertised to inner hexe panes.
@@ -168,4 +195,11 @@ test "OuterExtOscCaps parses TERM_EXT_OSC and OSC replies" {
     try std.testing.expect(std.mem.indexOf(u8, child, "44205:1") != null);
     try std.testing.expect(std.mem.indexOf(u8, child, "44300:1") != null);
     try std.testing.expect(std.mem.indexOf(u8, child, "44700:1") == null);
+
+    var obuf: [256]u8 = undefined;
+    const empty_outer = (OuterExtOscCaps{}).outerExtOscSpec(&obuf);
+    try std.testing.expectEqual(@as(usize, 0), empty_outer.len);
+    const no_44401_outer = caps.outerExtOscSpec(&obuf);
+    try std.testing.expect(std.mem.indexOf(u8, no_44401_outer, "44401:1") == null);
+    try std.testing.expect(std.mem.indexOf(u8, no_44401_outer, "44200:1") != null);
 }

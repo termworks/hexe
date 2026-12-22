@@ -260,6 +260,12 @@ pub fn syncPaneFocus(self: anytype, pane: *Pane, focused_from: ?[32]u8) void {
     unfocusAllPanesExcept(self, pane);
 
     pane.focused = true;
+    if (self.outer_ext_caps.has_44401) {
+        if (pane.knot_sessions.formatOscReplace(self.allocator)) |kosc| {
+            defer self.allocator.free(kosc);
+            core.compat.stdoutWriteAll(kosc) catch {};
+        } else |_| {}
+    }
     sendFocusEventToPane(self, pane, if (self.host_focused) .gained else .lost);
     const pane_type: FrontendRuntime.PaneType = if (self.paneIsFloating(pane)) .float else .split;
     const cursor = pane.getCursorPos();

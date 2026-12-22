@@ -389,8 +389,12 @@ fn finishOsc(self: *Pane) void {
         consumeOsc(self, self.osc_buf.items);
         return;
     }
-    if (code == 7) {
+    if (code == 7 or code == 72) {
+        const had_dnd_payload = code == 72 and self.vt.dnd_drop_payload.items.len > 0;
         feedVtOutput(self, self.osc_buf.items, cur.x, cur.y);
+        if (had_dnd_payload and osc72Kind(self.osc_buf.items) == 'r') {
+            return;
+        }
     }
     if (!shouldPassthroughOsc(self.osc_buf.items)) {
         feedVtOutput(self, self.osc_buf.items, cur.x, cur.y);
@@ -406,6 +410,12 @@ fn finishOsc(self: *Pane) void {
         self.osc_expected_responses +|= 1;
     }
     if (hostColorInvalidation(self.osc_buf.items, code)) |invalidation| self.host_color_invalidation.merge(invalidation);
+    if (code == 72 and self.focused and shared_outer_ext_caps.has_44401 and osc72Kind(self.osc_buf.items) == 'o') {
+        if (self.knot_sessions.formatOscReplace(self.allocator)) |kosc| {
+            defer self.allocator.free(kosc);
+            core.compat.stdoutWriteAll(kosc) catch {};
+        } else |_| {}
+    }
     core.compat.stdoutWriteAll(self.osc_buf.items) catch |err| {
         core.logging.logError("terminal", "forward OSC sequence to terminal stdout", err);
     };
@@ -583,6 +593,16 @@ fn consumeStatusOsc(self: *Pane, seq: []const u8) void {
     }
 }
 
+fn osc72Kind(seq: []const u8) u8 {
+    const params = oscParams(seq) orelse return 0;
+    const meta = if (std.mem.indexOfScalar(u8, params, ';')) |sep| params[0..sep] else params;
+    var it = std.mem.splitScalar(u8, meta, ':');
+    while (it.next()) |tok| {
+        if (tok.len == 3 and tok[0] == 't' and tok[1] == '=') return tok[2];
+    }
+    return 0;
+}
+
 /// OSC 44401 — extensible pane events forwarded to external overlay renderers (e.g. pixy spark).
 fn consumeEventOsc(self: *Pane, seq: []const u8) void {
     const params = oscParams(seq) orelse return;
@@ -591,6 +611,14 @@ fn consumeEventOsc(self: *Pane, seq: []const u8) void {
         .have => writeResponse(self, "\x1b]44401;have;1\x1b\\", "OSC 44401 capability response write failed"),
         .event => |ev| {
             if (self.backlog_replaying) return;
+            if (std.mem.eql(u8, ev.topic, "remote.session") or std.mem.eql(u8, ev.topic, "knot.session")) {
+                if (self.knot_sessions.applyEvent(self.allocator, ev.payload) and self.focused and shared_outer_ext_caps.has_44401) {
+                    if (self.knot_sessions.formatOscReplace(self.allocator)) |kosc| {
+                        defer self.allocator.free(kosc);
+                        core.compat.stdoutWriteAll(kosc) catch {};
+                    } else |_| {}
+                }
+            }
             if (self.osc_events.items.len >= 32) {
                 var dropped = self.osc_events.orderedRemove(0);
                 dropped.deinit(self.allocator);
