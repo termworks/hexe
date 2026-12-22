@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.30] - 2026-12-22
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Keep wider gap on 1-row spacing
+
 ## [0.9.29] - 2026-12-22
 
 ### <!-- 1 -->🐛 Bug Fixes
