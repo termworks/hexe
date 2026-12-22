@@ -249,7 +249,7 @@ fn drawPaneRenderState(
         if (!glass_blocks and (left_margin > 0 or right_margin > 0)) {
             @import("block_render.zig").drawBlockFrameVaxis(root, x, y, width, left_margin, right_margin, vblocks, &pane.vt.blocks, blocks_cfg, occluders);
         }
-        if (vblocks.enabled) {
+        if (!glass_blocks and vblocks.enabled) {
             @import("block_render.zig").drawContinuationRulesVaxis(root, x, y, width, height, vblocks.has_above, pane.isScrolled(), occluders);
         }
     }
@@ -494,6 +494,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         if (z0_unchanged) {
             if (use_glass_floats) {
                 state.status_layers.keepPaneBlockSlotsAlive(pane.*.uuid);
+                state.status_layers.keepSplitOverflowAlive();
             }
             syncPaneLayers(state, pane.*, split_occluders, true, "", null, null);
             continue;
@@ -511,6 +512,14 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         if (use_glass_floats) {
             const card_pad_x: u8 = if (pane.*.width == state.layout_width) 16 else 4;
             @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, &state.config.blocks, "", -12, 16, card_pad_x);
+            if (!pane.*.vt.inAltScreen() and pane.*.width > 0 and pane.*.height > 0) {
+                const r_slice = render_state.row_data.slice();
+                const av_rows = @min(@as(usize, pane.*.height), r_slice.len);
+                const vb_ov = pane.*.vt.getViewportBlocks(r_slice.items(.pin), av_rows, core.compat.milliTimestamp());
+                const want_top = if (vb_ov.enabled) vb_ov.has_above else paneHasScrollbackAbove(pane.*);
+                const want_bot = pane.*.isScrolled();
+                state.status_layers.stageSplitOverflow(pane.*.x, pane.*.y, pane.*.width, pane.*.height, want_top, want_bot);
+            }
         }
 
         if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane.*)) |range| {
@@ -1086,8 +1095,8 @@ fn stageGlassFloatOverlay(
             const r_slice = render_state.row_data.slice();
             const av_rows = @min(@as(usize, pane.height), r_slice.len);
             const vb_ov = pane.vt.getViewportBlocks(r_slice.items(.pin), av_rows, core.compat.milliTimestamp());
-            const want_top = vb_ov.enabled and vb_ov.has_above;
-            const want_bot = vb_ov.enabled and is_scrolled;
+            const want_top = !pane.vt.inAltScreen() and (if (vb_ov.enabled) vb_ov.has_above else paneHasScrollbackAbove(pane));
+            const want_bot = !pane.vt.inAltScreen() and is_scrolled;
             if (prep.slot.overflow_top != want_top or prep.slot.overflow_bottom != want_bot) {
                 prep.slot.overflow_top = want_top;
                 prep.slot.overflow_bottom = want_bot;
@@ -1359,6 +1368,19 @@ fn stageGlassFloatChrome(
         pills[0..pill_count],
         title_chrome,
     );
+}
+
+fn paneHasScrollbackAbove(pane: *const Pane) bool {
+    const screen = pane.vt.terminal.screens.active;
+    const total: i64 = @intCast(screen.pages.total_rows);
+    const active: i64 = @intCast(screen.pages.rows);
+    const sb_rows: i64 = @max(@as(i64, 0), total - active);
+    if (sb_rows == 0) return false;
+    const vp_top: i64 = if (screen.pages.pointFromPin(.screen, screen.pages.getTopLeft(.viewport))) |pt|
+        @intCast(pt.screen.y)
+    else
+        sb_rows;
+    return vp_top > 0;
 }
 
 fn syncPaneLayers(

@@ -619,16 +619,11 @@ pub fn drawContinuationRulesVaxis(
         }
     }.run;
 
-    if (has_above and pane_y > 0) {
-        drawEdge(root, pane_x, pane_y - 1, pane_w, occluders);
+    if (has_above and pane_h > 0) {
+        drawEdge(root, pane_x, pane_y, pane_w, occluders);
     }
-    if (has_below) {
-        const below_y = pane_y +| pane_h;
-        if (below_y < root.height -| 1) {
-            drawEdge(root, pane_x, below_y, pane_w, occluders);
-        } else if (pane_h > 0) {
-            drawEdge(root, pane_x, pane_y +| (pane_h - 1), pane_w, occluders);
-        }
+    if (has_below and pane_h > 0) {
+        drawEdge(root, pane_x, pane_y +| (pane_h - 1), pane_w, occluders);
     }
 }
 
@@ -1120,25 +1115,22 @@ pub fn stagePaneBlockLayers(
         const tint = resolveBlockCardTint(rec, bkind, blocks_cfg);
         const has_divider = bend > bstart and vblocks.rows[bstart].is_start and vblocks.rows[bstart].has_output;
         const has_divider_row = has_divider and vblocks.rows[bstart].has_divider_row;
-        const in_float = parent_slice.len > 0;
         var above_free: u8 = 0;
         if (bstart > 0 and isFreeCapRow(vblocks.rows[bstart - 1])) {
-            above_free = 1;
-            if (bstart > 1 and isFreeCapRow(vblocks.rows[bstart - 2])) above_free = 2;
+            above_free = if (bstart == 1 or isFreeCapRow(vblocks.rows[bstart - 2])) 2 else 1;
         }
         var below_free: u8 = 0;
         if (bend + 1 < vblocks.row_count and isFreeCapRow(vblocks.rows[bend + 1])) {
-            below_free = 1;
-            if (bend + 2 < vblocks.row_count and isFreeCapRow(vblocks.rows[bend + 2])) below_free = 2;
+            below_free = if (bend + 2 >= vblocks.row_count or isFreeCapRow(vblocks.rows[bend + 2])) 2 else 1;
         }
         const top_pct: i16 = if (bstart == 0)
-            (if (!vblocks.rows[0].is_start) 0 else if (in_float) -25 else -50)
+            (if (!vblocks.rows[0].is_start) 0 else -50)
         else if (above_free >= 2)
             -50
         else
             0;
         const bot_pct: i16 = if (bend + 1 >= vblocks.row_count)
-            (if (!vblocks.rows[bend].is_end) 0 else if (in_float) 25 else 50)
+            (if (!vblocks.rows[bend].is_end) 0 else 50)
         else if (below_free >= 2)
             50
         else
