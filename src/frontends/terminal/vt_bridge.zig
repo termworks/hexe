@@ -741,6 +741,7 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     host_colors: ?*HostColors,
     selection: ?LayerSelection,
     scrolled: bool,
+    has_above_fallback: bool,
     blocks_cfg: *const core.config.Config.BlocksConfig,
 ) FloatDiffResult {
     out.clearRetainingCapacity();
@@ -762,6 +763,8 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     const reverse_screen = vt.terminal.modes.get(.reverse_colors);
     const now_ms = core.compat.milliTimestamp();
     const vblocks = vt.getViewportBlocks(row_pins, available_rows, now_ms);
+    const want_top = !vt.inAltScreen() and (if (vblocks.enabled) vblocks.has_above else has_above_fallback);
+    const want_bot = !vt.inAltScreen() and scrolled;
     const hc_gen: u64 = if (host_colors) |hc| hc.generation else 0;
     const total_rows: usize = @intCast(height);
     const can_fast_hash = !may_stretch and !vblocks.enabled and selection == null and total_rows <= prev_row_hashes.len and total_rows <= 256;
@@ -770,9 +773,14 @@ pub fn encodeRenderStateDiffToLayerAnsi(
         var new_hashes: [256]u64 = undefined;
         for (0..total_rows) |yi| {
             var rh = std.hash.Wyhash.init(0x70c510 ^ hc_gen);
-            const flags_b: u8 = (@as(u8, if (reverse_screen) 1 else 0)) | (@as(u8, if (yi == 0 and scrolled) 2 else 0));
+            const is_top_rule = yi == 0 and want_top;
+            const is_bot_rule = total_rows > 0 and yi == total_rows - 1 and want_bot;
+            const flags_b: u8 = (@as(u8, if (reverse_screen) 1 else 0)) |
+                (@as(u8, if (yi == 0 and scrolled) 2 else 0)) |
+                (@as(u8, if (is_top_rule) 4 else 0)) |
+                (@as(u8, if (is_bot_rule) 8 else 0));
             rh.update(&[_]u8{flags_b});
-            if (yi < available_rows) {
+            if (!is_top_rule and !is_bot_rule and yi < available_rows) {
                 const cs = row_cells[yi].slice();
                 const raw_items = cs.items(.raw);
                 const sty_items = cs.items(.style);
@@ -894,7 +902,11 @@ pub fn encodeRenderStateDiffToLayerAnsi(
             if (!dirty_rows[yi]) continue;
 
             row_scratch.clearRetainingCapacity();
-            if (yi < available_rows) {
+            if (yi == 0 and want_top) {
+                block_render.appendContinuationRuleAnsi(row_scratch, alloc, yi, cols);
+            } else if (total_rows > 0 and yi == total_rows - 1 and want_bot) {
+                block_render.appendContinuationRuleAnsi(row_scratch, alloc, yi, cols);
+            } else if (yi < available_rows) {
                 const cells_slice = row_cells[yi].slice();
                 encodeRowToLayerAnsi(
                     row_scratch,
@@ -938,7 +950,11 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     var any_changed = full_repaint;
     for (0..total_rows) |yi| {
         row_scratch.clearRetainingCapacity();
-        if (yi == 0 and vblocks.sticky != null) {
+        if (yi == 0 and want_top) {
+            block_render.appendContinuationRuleAnsi(row_scratch, alloc, yi, cols);
+        } else if (total_rows > 0 and yi == total_rows - 1 and want_bot) {
+            block_render.appendContinuationRuleAnsi(row_scratch, alloc, yi, cols);
+        } else if (yi == 0 and vblocks.sticky != null) {
             // Frosted glass sticky header (`hexe.sticky.*`) owns row 0 in glass floats.
         } else if (yi < available_rows) {
             const binfo: core.blocks.RowBlockInfo = if (vblocks.enabled and yi < vblocks.row_count)
