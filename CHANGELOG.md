@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.28] - 2026-12-22
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Align scroll rules and top padding
+
 ## [0.9.27] - 2026-12-21
 
 ### <!-- 1 -->🐛 Bug Fixes
