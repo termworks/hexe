@@ -1153,7 +1153,7 @@ pub fn stagePaneBlockLayers(
         else if (above_free >= 2)
             -50
         else if (above_free == 1)
-            -35
+            -20
         else
             0;
         const bot_pct: i16 = if (bend + 1 >= vblocks.row_count)
@@ -1161,7 +1161,7 @@ pub fn stagePaneBlockLayers(
         else if (below_free >= 2)
             50
         else if (below_free == 1)
-            35
+            20
         else
             0;
         const h_pct_off: i16 = bot_pct - top_pct;
