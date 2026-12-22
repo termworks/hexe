@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.29] - 2026-12-22
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Pad glass cards and unify rules
+
 ## [0.9.28] - 2026-12-22
 
 ### <!-- 1 -->🐛 Bug Fixes

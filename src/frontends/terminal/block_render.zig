@@ -27,22 +27,9 @@ pub const HitButton = struct {
 };
 
 fn ansiCardBgForTint(tint: ResolvedCardTint) vaxis.Color {
-    if (std.mem.eql(u8, tint.bg, "p1")) return .{ .rgb = .{ 44, 27, 33 } };
-    if (std.mem.eql(u8, tint.bg, "p3")) return .{ .rgb = .{ 42, 36, 27 } };
-    if (std.mem.eql(u8, tint.bg, "p4")) return .{ .rgb = .{ 27, 33, 46 } };
-    if (std.mem.eql(u8, tint.bg, "p5")) return .{ .rgb = .{ 36, 29, 46 } };
-    if (std.mem.eql(u8, tint.bg, "p6")) return .{ .rgb = .{ 25, 37, 42 } };
-    if (tint.bg.len == 7 and tint.bg[0] == '#') {
-        const r = std.fmt.parseInt(u8, tint.bg[1..3], 16) catch 29;
-        const g = std.fmt.parseInt(u8, tint.bg[3..5], 16) catch 31;
-        const b = std.fmt.parseInt(u8, tint.bg[5..7], 16) catch 39;
-        return .{ .rgb = .{
-            @intCast((@as(u16, r) * 2 + 24 * 8) / 10),
-            @intCast((@as(u16, g) * 2 + 26 * 8) / 10),
-            @intCast((@as(u16, b) * 2 + 32 * 8) / 10),
-        } };
-    }
-    return .{ .rgb = .{ 29, 31, 39 } };
+    if (std.mem.eql(u8, tint.bg, "p1")) return .{ .index = 238 };
+    if (std.mem.eql(u8, tint.bg, "p3")) return .{ .index = 236 };
+    return .{ .index = 237 };
 }
 
 pub fn cardBgForInfo(
@@ -63,6 +50,7 @@ fn liftRgb(c: vaxis.Color, delta: u8) vaxis.Color {
             rgb[1] +| delta,
             rgb[2] +| delta,
         } },
+        .index => |idx| if (idx >= 232 and idx < 255) .{ .index = idx + 1 } else c,
         else => c,
     };
 }
@@ -81,8 +69,8 @@ pub fn bgForRow(
 fn borderColor(kind: RowKind) ?vaxis.Color {
     return switch (kind) {
         .ok => .{ .index = 238 },
-        .failed => .{ .rgb = .{ 148, 68, 86 } },
-        .running => .{ .rgb = .{ 160, 142, 98 } },
+        .failed => .{ .index = 1 },
+        .running => .{ .index = 3 },
         .none, .active_prompt => null,
     };
 }
@@ -516,17 +504,22 @@ pub fn drawBlockFrameVaxis(
     pane_x: u16,
     pane_y: u16,
     pane_w: u16,
+    pane_h: u16,
     left_margin: u16,
     right_margin: u16,
     vblocks: core.blocks.ViewportBlocks,
     blocks: *const core.blocks.BlockTracker,
     blocks_cfg: *const core.config.Config.BlocksConfig,
+    want_top_rule: bool,
+    want_bot_rule: bool,
     occluders: anytype,
 ) void {
     if (!vblocks.enabled) return;
     if (left_margin == 0 and right_margin == 0) return;
 
     for (0..vblocks.row_count) |yi| {
+        if (want_top_rule and yi == 0) continue;
+        if (want_bot_rule and pane_h > 0 and yi == pane_h - 1) continue;
         const sy = pane_y +| @as(u16, @intCast(yi));
         if (sy >= root.height) break;
 
@@ -799,6 +792,18 @@ fn appendNormalizedHeaderAnsi(
     }
 }
 
+/// Append a full-row `─ ─ ─ ─` continuation rule in ANSI for glass float overlays.
+pub fn appendContinuationRuleAnsi(out: *std.ArrayList(u8), alloc: std.mem.Allocator, yi: usize, cols: usize) void {
+    if (cols == 0) return;
+    var pos: [32]u8 = undefined;
+    const p = std.fmt.bufPrint(&pos, "\x1b[{d};1H\x1b[0;38;5;240m", .{yi + 1}) catch return;
+    out.appendSlice(alloc, p) catch return;
+    for (0..cols) |dx| {
+        out.appendSlice(alloc, if ((dx & 1) == 0) "─" else " ") catch return;
+    }
+    out.appendSlice(alloc, "\x1b[0m") catch {};
+}
+
 /// Append colored `[ cmd ]` header + aligned hover chips in ANSI (glass float overlays).
 pub fn appendBlockRowAnsi(
     out: *std.ArrayList(u8),
@@ -1068,6 +1073,11 @@ fn isFreeCapRow(info: RowBlockInfo) bool {
     return info.kind == .none or info.is_top_border or info.is_bottom_border;
 }
 
+fn isFreeCapRowAt(vblocks: *const core.blocks.ViewportBlocks, idx: usize, min_row: usize, max_row_excl: usize) bool {
+    if (idx < min_row or idx >= max_row_excl) return false;
+    return isFreeCapRow(vblocks.rows[idx]);
+}
+
 /// Stage OSC 44200/44600 glass cards (`role=card`) and sticky glass header (`role=header`) for a pane's visible blocks.
 pub fn stagePaneBlockLayers(
     status_layers: *@import("status_layers.zig").StatusLayerState,
@@ -1078,6 +1088,7 @@ pub fn stagePaneBlockLayers(
     card_z: i32,
     sticky_z: i32,
     card_pad_x: u8,
+    has_above_fallback: bool,
 ) void {
     if (pane.vt.inAltScreen() or pane.vt.blocks.count == 0 or pane.width == 0 or pane.height == 0) return;
     const rs = pane.getRenderState() catch return;
@@ -1089,6 +1100,11 @@ pub fn stagePaneBlockLayers(
     const vblocks = pane.vt.getViewportBlocks(row_slice.items(.pin), available_rows, now_ms);
     if (!vblocks.enabled) return;
 
+    const want_top = vblocks.has_above or has_above_fallback;
+    const want_bot = pane.isScrolled();
+    const min_row: usize = if (want_top) 1 else 0;
+    const max_row_excl: usize = if (want_bot and vblocks.row_count > 0) vblocks.row_count - 1 else vblocks.row_count;
+
     var card_idx: usize = 0;
     var r: usize = 0;
     while (r < vblocks.row_count and card_idx < 12) {
@@ -1097,42 +1113,55 @@ pub fn stagePaneBlockLayers(
             r += 1;
             continue;
         }
-        const bstart = r;
+        const orig_bstart = r;
         const bseq = info.block_seq;
         const bkind = info.kind;
-        var bend = r;
-        while (bend + 1 < vblocks.row_count) {
-            const nxt = vblocks.rows[bend + 1];
+        var orig_bend = r;
+        while (orig_bend + 1 < vblocks.row_count) {
+            const nxt = vblocks.rows[orig_bend + 1];
             if ((nxt.kind != .ok and nxt.kind != .failed and nxt.kind != .running) or
                 nxt.is_start or nxt.is_top_border or nxt.is_bottom_border or nxt.block_seq != bseq)
             {
                 break;
             }
-            bend += 1;
+            orig_bend += 1;
         }
 
+        if (max_row_excl == 0 or orig_bend < min_row or orig_bstart >= max_row_excl) {
+            r = orig_bend + 1;
+            continue;
+        }
+
+        const bstart = @max(orig_bstart, min_row);
+        const bend = @min(orig_bend, max_row_excl - 1);
         const rec = pane.vt.blocks.findBySeq(bseq);
         const tint = resolveBlockCardTint(rec, bkind, blocks_cfg);
-        const has_divider = bend > bstart and vblocks.rows[bstart].is_start and vblocks.rows[bstart].has_output;
+        const header_visible = (bstart == orig_bstart) and vblocks.rows[bstart].is_start;
+        const has_divider = header_visible and bend > bstart and vblocks.rows[bstart].has_output;
         const has_divider_row = has_divider and vblocks.rows[bstart].has_divider_row;
+
         var above_free: u8 = 0;
-        if (bstart > 0 and isFreeCapRow(vblocks.rows[bstart - 1])) {
-            above_free = if (bstart == 1 or isFreeCapRow(vblocks.rows[bstart - 2])) 2 else 1;
+        if (bstart > min_row and isFreeCapRowAt(vblocks, bstart - 1, min_row, max_row_excl)) {
+            above_free = if (bstart == min_row + 1 or isFreeCapRowAt(vblocks, bstart - 2, min_row, max_row_excl)) 2 else 1;
         }
         var below_free: u8 = 0;
-        if (bend + 1 < vblocks.row_count and isFreeCapRow(vblocks.rows[bend + 1])) {
-            below_free = if (bend + 2 >= vblocks.row_count or isFreeCapRow(vblocks.rows[bend + 2])) 2 else 1;
+        if (bend + 1 < max_row_excl and isFreeCapRowAt(vblocks, bend + 1, min_row, max_row_excl)) {
+            below_free = if (bend + 2 >= max_row_excl or isFreeCapRowAt(vblocks, bend + 2, min_row, max_row_excl)) 2 else 1;
         }
         const top_pct: i16 = if (bstart == 0)
             (if (!vblocks.rows[0].is_start) 0 else -50)
         else if (above_free >= 2)
             -50
+        else if (above_free == 1)
+            -35
         else
             0;
         const bot_pct: i16 = if (bend + 1 >= vblocks.row_count)
             (if (!vblocks.rows[bend].is_end) 0 else 50)
         else if (below_free >= 2)
             50
+        else if (below_free == 1)
+            35
         else
             0;
         const h_pct_off: i16 = bot_pct - top_pct;
@@ -1156,13 +1185,13 @@ pub fn stagePaneBlockLayers(
             has_divider_row,
         );
         card_idx += 1;
-        r = bend + 1;
+        r = orig_bend + 1;
     }
 
     // Stage a frosted glass popover (`role=popover`) behind any active `modern` prompt (`OSC 133;A;frame=1`).
     var pstart: ?usize = null;
     var pend: usize = 0;
-    for (0..vblocks.row_count) |pr| {
+    for (min_row..max_row_excl) |pr| {
         const info = vblocks.rows[pr];
         if (info.kind == .active_prompt and info.prompt_framed and !info.is_top_border and !info.is_bottom_border) {
             if (pstart == null) pstart = pr;

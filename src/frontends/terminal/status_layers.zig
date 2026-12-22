@@ -135,25 +135,9 @@ pub const StatusLayerState = struct {
     suppress_anim: bool = false,
     float_pad_px: u8 = 0,
     stack_ctx: bool = false,
-    split_overflow: [MAX_SPLIT_OVERFLOW]SplitOverflowEntry = @splat(.{}),
-    split_overflow_count: usize = 0,
-    last_split_overflow_hash: u64 = 0,
-    had_split_overflow: bool = false,
-    split_bot_layers_active: u8 = 0,
-    keep_split_overflow: bool = false,
 
     pub const MAX_SLOTS: usize = 64;
     pub const MAX_DIFF_ROWS: usize = 256;
-    pub const MAX_SPLIT_OVERFLOW: usize = 16;
-
-    pub const SplitOverflowEntry = struct {
-        x: u16 = 0,
-        y: u16 = 0,
-        w: u16 = 0,
-        h: u16 = 0,
-        top: bool = false,
-        bottom: bool = false,
-    };
 
     pub const SlotState = struct {
         active: bool = false,
@@ -166,8 +150,6 @@ pub const StatusLayerState = struct {
         has_cells: bool = true,
         has_divider: bool = false,
         has_divider_row: bool = false,
-        overflow_top: bool = false,
-        overflow_bottom: bool = false,
         ba_auto: bool = false,
         cursor_vis: bool = false,
         cursor_x: u16 = 0,
@@ -178,6 +160,7 @@ pub const StatusLayerState = struct {
         last_hc_gen: u64 = 0,
         had_selection: bool = false,
         was_scrolled: bool = false,
+        was_overflow_top: bool = false,
         name: regions.FixedStr = .{},
         parent_name: regions.FixedStr = .{},
         parent_44200: bool = false,
@@ -245,42 +228,9 @@ pub const StatusLayerState = struct {
 
     pub fn beginFrame(self: *StatusLayerState) void {
         self.suppress_anim = false;
-        self.split_overflow_count = 0;
-        self.keep_split_overflow = false;
         for (&self.slots) |*slot| {
             slot.pending = false;
         }
-    }
-
-    pub fn keepSplitOverflowAlive(self: *StatusLayerState) void {
-        self.keep_split_overflow = true;
-    }
-
-    pub fn stageSplitOverflow(self: *StatusLayerState, x: u16, y: u16, w: u16, h: u16, top: bool, bottom: bool) void {
-        if ((!top and !bottom) or w == 0 or h == 0) return;
-        if (self.split_overflow_count >= MAX_SPLIT_OVERFLOW) return;
-        self.split_overflow[self.split_overflow_count] = .{
-            .x = x,
-            .y = y,
-            .w = w,
-            .h = h,
-            .top = top,
-            .bottom = bottom,
-        };
-        self.split_overflow_count += 1;
-    }
-
-    fn splitOverflowHash(self: *const StatusLayerState) u64 {
-        if (self.split_overflow_count == 0) return 0;
-        var h = std.hash.Wyhash.init(0x5c2011);
-        for (self.split_overflow[0..self.split_overflow_count]) |e| {
-            h.update(std.mem.asBytes(&e.x));
-            h.update(std.mem.asBytes(&e.y));
-            h.update(std.mem.asBytes(&e.w));
-            h.update(std.mem.asBytes(&e.h));
-            h.update(&[_]u8{ @intFromBool(e.top), @intFromBool(e.bottom) });
-        }
-        return h.final();
     }
 
     pub fn noteActiveTab(self: *StatusLayerState, active_tab: usize) void {
@@ -314,8 +264,7 @@ pub const StatusLayerState = struct {
                 slot.ty_pct = 0;
                 slot.has_divider = false;
                 slot.has_divider_row = false;
-                slot.overflow_top = false;
-                slot.overflow_bottom = false;
+                slot.was_overflow_top = false;
                 slot.last_hash = 0;
                 return slot;
             }
@@ -1438,7 +1387,6 @@ pub const StatusLayerState = struct {
     }
 
     pub fn hasPendingWork(self: *const StatusLayerState) bool {
-        if (!self.keep_split_overflow and self.splitOverflowHash() != self.last_split_overflow_hash) return true;
         for (self.slots) |slot| {
             if ((slot.active and !slot.pending) or (slot.pending and slot.dirty)) return true;
         }
@@ -1467,7 +1415,7 @@ pub const StatusLayerState = struct {
                     const del_anim: []const u8 = if (self.suppress_anim or isScrollTransientLayer(slot.name.slice())) ";anim=0" else "";
                     try writer.print("\x1b]44600;del;id={s}{s}\x1b\\", .{ slot.name.slice(), del_anim });
                 }
-                if ((slot.has_divider or slot.overflow_top or slot.overflow_bottom) and (caps.has_44103 or caps.has_44600)) {
+                if (slot.has_divider and (caps.has_44103 or caps.has_44600)) {
                     try writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{slot.name.slice()});
                 }
                 if (slot.has_divider and slot.has_divider_row and caps.has_44104) {
@@ -1477,14 +1425,13 @@ pub const StatusLayerState = struct {
                 slot.active = false;
                 slot.has_divider = false;
                 slot.has_divider_row = false;
-                slot.overflow_top = false;
-                slot.overflow_bottom = false;
                 slot.dirty = false;
                 slot.last_hash = 0;
                 slot.last_vt_gen = 0;
                 slot.last_hc_gen = 0;
                 slot.had_selection = false;
                 slot.was_scrolled = false;
+                slot.was_overflow_top = false;
                 slot.name = .{};
             }
         }
@@ -1497,41 +1444,6 @@ pub const StatusLayerState = struct {
                 const is_child = slot.parent_44200 and slot.parent_name.len > 0;
                 if (is_child != want_child) continue;
                 try self.flushSlot(writer, caps, slot);
-            }
-        }
-        if ((caps.has_44103 or caps.has_44600) and !self.keep_split_overflow) {
-            const ov_hash = self.splitOverflowHash();
-            if (ov_hash != self.last_split_overflow_hash) {
-                if (self.had_split_overflow or self.split_overflow_count > 0) {
-                    try writer.writeAll("\x1b]44103;clear;layer=0\x1b\\");
-                }
-                var bi: u8 = 0;
-                while (bi < self.split_bot_layers_active) : (bi += 1) {
-                    try writer.print("\x1b]44103;clear;layer=hexe.scroll.b.{d}\x1b\\\x1b]44200;free;layer=hexe.scroll.b.{d}\x1b\\", .{ bi, bi });
-                }
-                self.split_bot_layers_active = 0;
-                var bot_idx: u8 = 0;
-                for (self.split_overflow[0..self.split_overflow_count]) |e| {
-                    if (e.top) {
-                        try writer.print(
-                            "\x1b]44103;hline;layer=0;x={d};y={d};len={d};edge=t;style=dashed;color=fg;alpha=35;px=1\x1b\\",
-                            .{ e.x, e.y, e.w },
-                        );
-                    }
-                    if (e.bottom and e.h > 0) {
-                        const by = e.y +| (e.h - 1);
-                        try writer.print(
-                            "\x1b]44200;alloc;name=hexe.scroll.b.{d};z=19;pin=1;quiet=1\x1b\\" ++
-                                "\x1b]44200;cfg;layer=hexe.scroll.b.{d};z=19;pin=1;rx={d}c;ry={d}c-3px;rw={d}c;rh=1c;local=1;vis=1;a=100;panel_a=0;backdrop_blur=0;radius=0;pad_x=0;pad_y=0\x1b\\" ++
-                                "\x1b]44103;hline;layer=hexe.scroll.b.{d};x=0;y=0;len={d};edge=b;style=dashed;color=fg;alpha=35;px=1\x1b\\",
-                            .{ bot_idx, bot_idx, e.x, by, e.w, bot_idx, e.w },
-                        );
-                        bot_idx += 1;
-                    }
-                }
-                self.split_bot_layers_active = bot_idx;
-                self.last_split_overflow_hash = ov_hash;
-                self.had_split_overflow = self.split_overflow_count > 0;
             }
         }
     }
@@ -1763,21 +1675,6 @@ pub const StatusLayerState = struct {
                 try writer.writeAll("\x1b[0m\x1b]44201;end\x1b\\");
             }
         }
-        if ((caps.has_44103 or caps.has_44600) and std.mem.startsWith(u8, name, "hexe.fcells.") and (slot.cfg_dirty or slot.cells_dirty)) {
-            try writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{name});
-            if (slot.overflow_top) {
-                try writer.print(
-                    "\x1b]44103;hline;layer={s};x=0;y=0;len={d};edge=t;style=dashed;color=fg;alpha=35;px=1\x1b\\",
-                    .{ name, slot.width },
-                );
-            }
-            if (slot.overflow_bottom and slot.height > 0) {
-                try writer.print(
-                    "\x1b]44103;hline;layer={s};x=0;y={d};len={d};edge=b;style=dashed;color=fg;alpha=35;px=1\x1b\\",
-                    .{ name, slot.height - 1, slot.width },
-                );
-            }
-        }
 
         if (caps.has_44205 and c.shader_path.len > 0) {
             try writer.print("\x1b]44205;set;layer={s};path={s};animate={d}\x1b\\", .{
@@ -1804,16 +1701,6 @@ pub const StatusLayerState = struct {
                 slot.last_hash = 0;
                 slot.name = .{};
             }
-        }
-        if (self.had_split_overflow) {
-            writer.writeAll("\x1b]44103;clear;layer=0\x1b\\") catch {};
-            var bi: u8 = 0;
-            while (bi < self.split_bot_layers_active) : (bi += 1) {
-                writer.print("\x1b]44103;clear;layer=hexe.scroll.b.{d}\x1b\\\x1b]44200;free;layer=hexe.scroll.b.{d}\x1b\\", .{ bi, bi }) catch {};
-            }
-            self.split_bot_layers_active = 0;
-            self.had_split_overflow = false;
-            self.last_split_overflow_hash = 0;
         }
         if (had_any) {
             writer.writeAll("\x1b]44600;clear;prefix=hexe.\x1b\\") catch {};
@@ -2138,7 +2025,7 @@ test "StatusLayerState stack_ctx parents float children and supports MRU float Z
 
     st.beginFrame();
     st.stageFloatCardWithZ(uuid_a, 5, 3, 40, 14, false, 20, null);
-    st.stageBlockCard("hexe.blk.111111.1", "hexe.float.111111", 1, 5, 5, 2, -3, 6, 40, 3, 8, "p4", 8, true);
+    st.stageBlockCard("hexe.blk.111111.1", "hexe.float.111111", 1, 5, 5, 2, -50, 100, 40, 3, 8, "p4", 8, true, false);
     st.stageFloatCells(uuid_a, 5, 3, 40, 14, false, "A", false, 0, 0, 0);
     st.stageFloatTitlePillLocal(uuid_a, 35, 17, 30, 14, 10, -50, 10, false, "A", &.{}, null);
 
@@ -2157,7 +2044,7 @@ test "StatusLayerState stack_ctx parents float children and supports MRU float Z
     try std.testing.expect(std.mem.indexOf(u8, w, "alloc;name=hexe.float.111111;z=20;pin=1;isolate=1") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "alloc;name=hexe.float.222222;z=21;pin=1;isolate=1") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "alloc;name=hexe.float.333333;z=22;pin=1;isolate=1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.blk.111111.1;z=1;pin=1;parent=hexe.float.111111;rx=0c;ry=2c-3px;rw=40c;rh=3c+6px") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.blk.111111.1;z=1;pin=1;parent=hexe.float.111111;rx=0c;ry=2c-50%;rw=40c;rh=3c+100%") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.fcells.111111;z=2;pin=1;parent=hexe.float.111111;isolate=1;rx=0c;ry=0c") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.ftitle.111111;z=10;pin=1;parent=hexe.float.111111;rx=30c;ry=14c+10px;rw=10c;rh=1c;local=1;clip=1;vis=1;a=100;ty=-50%;") != null);
     try std.testing.expect(std.mem.indexOf(u8, w, "cfg;layer=hexe.ftitle.333333;z=10;pin=1;parent=hexe.float.333333;rx=30c;ry=0c-10px;rw=10c;rh=1c;local=1;clip=1;vis=1;a=100;ty=-50%;") != null);
