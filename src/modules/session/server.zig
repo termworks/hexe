@@ -1032,7 +1032,7 @@ pub const Server = struct {
         var periodic_ctx = PeriodicContext{
             .server = self,
             .ticker = ticker,
-            .last_save = compat.milliTimestamp(),
+            .last_save = 0,
             .last_stats_update = compat.milliTimestamp(),
             .last_cleanup = compat.milliTimestamp(),
         };

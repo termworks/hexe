@@ -274,3 +274,38 @@ test "kitty control text does not consume Shift when supplied explicitly" {
         try testing.expectEqualStrings(case.expected, encoded);
     }
 }
+
+test "parseEvent drops invalid SGR and X10 mouse codes without panicking" {
+    var parser: vaxis.Parser = .{};
+
+    const bad_sgr = [_][]const u8{
+        "\x1b[<192;5;5M",
+        "\x1b[<193;5;5M",
+        "\x1b[<194;5;5M",
+        "\x1b[<195;5;5M",
+        "\x1b[<192;5;5m",
+        "\x1b[<224;5;5M",
+        "\x1b\x1b[<192;5;5M",
+    };
+    for (bad_sgr) |seq| {
+        const res = try input.parseEvent(&parser, seq, testing.allocator);
+        try testing.expect(res.event == null);
+        try testing.expectEqual(seq.len, res.n);
+    }
+
+    const bad_x10 = [_][]const u8{
+        "\x1b[M\x00\x21\x21",
+        "\x1b[M\xe0\x21\x21",
+        "\x1b[M\x20\x05\x21",
+        "\x1b\x1b[M\xe0\x21\x21",
+    };
+    for (bad_x10) |seq| {
+        const res = try input.parseEvent(&parser, seq, testing.allocator);
+        try testing.expect(res.event == null);
+        try testing.expectEqual(seq.len, res.n);
+    }
+
+    const ok = try input.parseEvent(&parser, "\x1b[<0;5;5M", testing.allocator);
+    try testing.expect(ok.event != null);
+    try testing.expectEqual(@as(usize, 9), ok.n);
+}

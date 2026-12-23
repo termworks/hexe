@@ -123,7 +123,7 @@ const Decoder = struct {
                 },
                 '-' => {
                     self.x = 0;
-                    self.band_y += 6;
+                    self.band_y +|= 6;
                     i += 1;
                 },
                 '?'...'~' => {
@@ -187,13 +187,13 @@ const Decoder = struct {
         const bits: u8 = c - '?';
         if (count == 0) return;
 
-        const end_x = self.x + count;
+        const end_x = self.x +| count;
         if (end_x > self.limits.max_dimension) return error.ImageTooLarge;
 
         // A zero bit means "leave this pixel alone" -- sixel composites, so a
         // later pass can draw over an earlier one in a different colour.
         if (bits != 0) {
-            try self.reserve(end_x, self.band_y + 6);
+            try self.reserve(end_x, self.band_y +| 6);
             const rgb = self.palette[self.color];
             for (0..6) |bit| {
                 if (bits & (@as(u8, 1) << @intCast(bit)) == 0) continue;
@@ -270,7 +270,7 @@ const Decoder = struct {
 };
 
 fn roundUp(v: u32, step: u32) u32 {
-    return ((v + step - 1) / step) * step;
+    return ((v +| (step - 1)) / step) *| step;
 }
 
 fn highestBit(bits: u8) u32 {
@@ -411,6 +411,12 @@ test "sixel: refuses runaway and malformed input" {
         testing.allocator,
         "q!9999999~",
         .{ .max_dimension = 64 },
+    ));
+    // Repeat count near u32 max after a non-zero x must not overflow self.x + count.
+    try testing.expectError(error.ImageTooLarge, decode(
+        testing.allocator,
+        "q~!4294967295~",
+        .{},
     ));
     // No `q`, so it never reaches the data.
     try testing.expectError(error.InvalidData, decode(testing.allocator, "0;1;0", .{}));

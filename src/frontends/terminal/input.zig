@@ -11,7 +11,43 @@ pub fn parseEvent(parser: *vaxis.Parser, bytes: []const u8, allocator: std.mem.A
             .n = 3,
         };
     }
+    if (dropInvalidMouseSequence(bytes)) |dropped| return dropped;
     return parser.parse(bytes, allocator);
+}
+
+/// Drop malformed mouse CSI sequences that panic inside vaxis's parseMouse
+/// (invalid Mouse.Button tags 192..195 or X10 coordinate bytes < 32).
+fn dropInvalidMouseSequence(bytes: []const u8) ?vaxis.Parser.Result {
+    const prefix: usize = if (bytes.len >= 3 and bytes[0] == 0x1b and bytes[1] == 0x1b and bytes[2] == '[')
+        1
+    else
+        0;
+    const input = bytes[prefix..];
+    if (input.len < 3 or input[0] != 0x1b or input[1] != '[') return null;
+
+    if (input[2] == 'M' and input.len >= 6) {
+        const b3 = input[3];
+        const b4 = input[4];
+        const b5 = input[5];
+        if (b3 < 32 or b4 < 32 or b5 < 32 or (((b3 - 32) & 0xC0) == 0xC0)) {
+            return .{ .event = null, .n = prefix + 6 };
+        }
+        return null;
+    }
+
+    if (input[2] == '<') {
+        const seq_end = for (input[2..], 2..) |b, i| {
+            if (b >= 0x40) break i + 1;
+        } else return null;
+        const final = input[seq_end - 1];
+        if (final != 'M' and final != 'm') return null;
+        const delim1 = std.mem.indexOfScalarPos(u8, input[0..seq_end], 3, ';') orelse return null;
+        const cb = std.fmt.parseUnsigned(u16, input[3..delim1], 10) catch return null;
+        if ((cb & 0x100) == 0 and (cb & 0xC0) == 0xC0) {
+            return .{ .event = null, .n = prefix + seq_end };
+        }
+    }
+    return null;
 }
 
 pub fn handlePopupEvent(popups: *pop.PopupManager, event: vaxis.Event) bool {
