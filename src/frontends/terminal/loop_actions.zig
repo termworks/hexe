@@ -1226,7 +1226,7 @@ pub fn createAdhocFloatWithSize(
     size: FloatSize,
     isolation_profile: ?[]const u8,
 ) ![32]u8 {
-    return createAdhocFloatWithOptions(state, command, title, cwd, env, extra_env, use_pod, size, isolation_profile, true, null, null, false);
+    return createAdhocFloatWithOptions(state, command, title, cwd, env, extra_env, use_pod, size, isolation_profile, true, null, null, false, null);
 }
 
 pub fn createAdhocFloatWithOptions(
@@ -1243,6 +1243,7 @@ pub fn createAdhocFloatWithOptions(
     target_tab_override: ?usize,
     parent_float_pane: ?*const Pane,
     defer_ses_sync: bool,
+    inherit_env_parent_uuid: ?[32]u8,
 ) ![32]u8 {
     _ = use_pod;
     const pane = try state.allocator.create(Pane);
@@ -1289,7 +1290,7 @@ pub fn createAdhocFloatWithOptions(
         return err;
     };
     defer if (merged_env) |slice| state.allocator.free(slice);
-    const result = try state.runtime.createPane(command, cwd, null, null, merged_env, isolation_profile, null);
+    const result = try state.runtime.createPane(command, cwd, null, null, merged_env, isolation_profile, inherit_env_parent_uuid);
     var pane_registered = false;
     errdefer if (!pane_registered) state.runtime.killPane(result.uuid) catch |e| {
         terminal_main.debugLogUuid(&result.uuid, "createAdhocFloat rollback killPane failed: {s}", .{@errorName(e)});

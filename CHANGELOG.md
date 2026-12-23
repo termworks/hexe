@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.34] - 2026-12-23
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Inherit parent env in sub-floats
+
 ## [0.9.33] - 2026-12-23
 
 ### <!-- 0 -->⛰️  Features

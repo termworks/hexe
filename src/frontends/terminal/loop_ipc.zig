@@ -1174,6 +1174,7 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
         if (!should_activate) sub_source_tab else null,
         parent_float_pane,
         is_sub,
+        if (is_sub) fr.parent_pane else null,
     ) catch {
         // Spawn failed — if wait_for_exit, send error result so CLI doesn't hang.
         if (wait_for_exit) {
