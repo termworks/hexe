@@ -4,6 +4,33 @@ const ipc = core.ipc;
 const wire = core.wire;
 const cli_ui = core.cli_ui;
 
+extern "c" var environ: [*:null]?[*:0]u8;
+
+fn publishCallerEnvToPaneFd() void {
+    const text = core.compat.getenv("HEXE_ENV_FD") orelse return;
+    const fd = std.fmt.parseInt(i32, text, 10) catch return;
+    if (fd < 3) return;
+    _ = core.compat.fstat(fd) catch return;
+    core.compat.ftruncate(fd, 0) catch return;
+
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(std.heap.page_allocator);
+
+    var i: usize = 0;
+    while (environ[i]) |entry| : (i += 1) {
+        const line = std.mem.span(entry);
+        buf.appendSlice(std.heap.page_allocator, line) catch return;
+        buf.append(std.heap.page_allocator, 0) catch return;
+    }
+
+    var off: usize = 0;
+    while (off < buf.items.len) {
+        const n = core.compat.pwriteFd(fd, buf.items[off..], off) catch return;
+        if (n == 0) break;
+        off += n;
+    }
+}
+
 pub fn runMuxFloat(
     allocator: std.mem.Allocator,
     command: []const u8,
@@ -168,6 +195,7 @@ pub fn runMuxFloat(
             std.process.exit(1);
         }
         @memcpy(&parent_pane, own);
+        publishCallerEnvToPaneFd();
     }
 
     // Build FloatRequest.
