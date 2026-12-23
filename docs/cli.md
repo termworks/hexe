@@ -51,8 +51,8 @@ hexe terminal attach [<name-or-uuid-prefix|.>]
 hexe terminal detach [<name-or-uuid-prefix>]
 hexe terminal list [--details] [--json] [<dir>]
 hexe terminal kill <id>            # a session, a pane, or a float
-hexe terminal float --command <cmd> [--title …] [--size w,h,x,y] [--isolation …] [--result-file …]
-hexe terminal float --sub --command <cmd>            # a sub-float of the calling float
+hexe terminal float [--command <cmd>] [--title …] [--size w,h,x,y] [--isolation …] [--result-file …]
+hexe terminal float --sub [--command <cmd>] [-n|--no-shell] [--focus]  # a sub-float of the calling float
 hexe terminal send <text> [--pane <n>|--uuid <u>|--last|--creator|--broadcast] [--enter] [--ctrl <key>]
 hexe terminal read [--pane <n>|--uuid <u>] [-n <lines>|-c <commands>]
 hexe terminal status [<idle|working|blocked|done>] [--pane <n>|--uuid <u>|--chip <n>] [--note <text>] [--clear] [--attention] [--json]
@@ -196,7 +196,9 @@ Sessions additionally resolve by **prefix**, over both names and uuids, which is
 | `terminal new/attach --remote host[:port] [-u user] [-i identity]` | attach across a link; identity defaults to `~/.ssh/id_ed25519` |
 | `terminal new/attach --ses-socket <path>` / `--no-autostart-ses` | point at a specific daemon, or refuse to start one |
 | `terminal float --key <k>` | the key that dismisses the float; a dismissed float exits 130 and its output is discarded |
-| `terminal float --sub` | open a sub-float of the calling float: shares its key and rectangle, dies with it, does not block. See [floats](floats.md) |
+| `terminal float --sub` | open a sub-float of the calling float in the background: shares its key and rectangle, dies with it, does not block; spawns the default shell in the parent's cwd and runs `-c` inside it unless `-n`/`--no-shell` is set. See [floats](floats.md) |
+| `terminal float --no-shell` / `-n` | run `--command` directly without launching the default shell (requires `-c`) |
+| `terminal float --focus` | switch the family to and focus the new `--sub` float when its parent float is currently visible |
 | `shell init <shell> --no-comms` | the prompt hooks without the shell→mux reporting |
 | `--log trace\|debug\|info` and `--logfile` / `-L` | on every daemon; the level name is the only accepted spelling |
 | `--help` / `-h` | on every command and subcommand, generated from the flag list |

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.33] - 2026-12-23
+
+### <!-- 0 -->⛰️  Features
+
+- Shell-first --sub, -n, and --focus
+
 ## [0.9.32] - 2026-12-22
 
 ### <!-- 0 -->⛰️  Features

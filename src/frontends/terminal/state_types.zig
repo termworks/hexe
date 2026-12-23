@@ -135,6 +135,11 @@ pub const PendingFloatRequest = struct {
     ses_request_id: u32 = 0,
 };
 
+pub const PendingStartupCommand = struct {
+    cmd: []u8,
+    deadline_ms: i64,
+};
+
 pub const CursorSnapshot = struct {
     source_uuid: [32]u8,
     rel_x: u16,

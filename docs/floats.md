@@ -174,9 +174,23 @@ interactive float open longer than that returned nothing.
 A float can own floats. `--sub` opens one as a member of the caller's family:
 
 ```sh
-# from inside a float — an agent opening a helper beside itself
-hexe terminal float --sub --command "git log --oneline -40"
+# from inside a float — open a shell sub-float and run a command inside it (unfocused)
+hexe terminal float --sub --title logs -c "git log --oneline -40"
+
+# drop straight into an interactive shell in the parent's directory
+hexe terminal float --sub --title shell
+
+# run directly without launching a shell (closes when the command exits)
+hexe terminal float --sub --title logs -n -c "git log --oneline -40; sleep 8"
+
+# focus the new sub-float immediately (only when the parent float is visible here)
+hexe terminal float --sub --title logs --focus -c "git log --oneline -40"
 ```
+
+By default, `--sub` starts the default shell in the parent's directory, leaves focus on the parent
+chip, and (when `-c` is given) sends the command + Enter once the shell prompt is ready so the shell
+stays open afterwards. Pass `-n` / `--no-shell` to execute `-c` directly without a shell, or
+`--focus` to switch to the new chip when the parent family is currently visible and focused.
 
 A family is **one rectangle, one toggle key, one title, one member on screen at a time**. The border
 always keeps the parent's title; chip `0` is the initial float, children count up from `1`, and the

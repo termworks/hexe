@@ -26,6 +26,7 @@ pub const PendingAction = state_types.PendingAction;
 pub const TabView = state_types.TabView;
 pub const TerminalViewState = state_types.TerminalViewState;
 pub const PendingFloatRequest = state_types.PendingFloatRequest;
+pub const PendingStartupCommand = state_types.PendingStartupCommand;
 pub const CursorSnapshot = state_types.CursorSnapshot;
 pub const FloatUiState = state_types.FloatUiState;
 
@@ -548,6 +549,7 @@ pub const State = struct {
     drop_input_until_ms: i64 = 0,
 
     pending_float_requests: std.AutoHashMap([32]u8, PendingFloatRequest),
+    pending_startup_cmds: std.AutoHashMap([32]u8, PendingStartupCommand),
 
     mouse_selection: mouse_selection.MouseSelection,
     mouse_selection_last_autoscroll_ms: i64,
@@ -733,6 +735,7 @@ pub const State = struct {
             .drop_input_until_ms = 0,
 
             .pending_float_requests = std.AutoHashMap([32]u8, PendingFloatRequest).init(allocator),
+            .pending_startup_cmds = std.AutoHashMap([32]u8, PendingStartupCommand).init(allocator),
 
             .mouse_selection = .{},
             .mouse_selection_last_autoscroll_ms = 0,
@@ -1672,10 +1675,82 @@ pub const State = struct {
         }
         self.pending_float_requests.deinit();
 
+        var cmd_it = self.pending_startup_cmds.iterator();
+        while (cmd_it.next()) |entry| {
+            self.allocator.free(entry.value_ptr.cmd);
+        }
+        self.pending_startup_cmds.deinit();
+
         self.float_rename_buf.deinit(self.allocator);
         self.tab_rename_buf.deinit(self.allocator);
         self.tab_rename_original.deinit(self.allocator);
         self.runtime.destroy();
+    }
+
+    pub fn queuePendingStartupCmd(self: *State, uuid: [32]u8, cmd: []const u8, now_ms: i64) void {
+        if (cmd.len == 0) return;
+        const dup = self.allocator.dupe(u8, cmd) catch return;
+        if (self.pending_startup_cmds.fetchRemove(uuid)) |old| {
+            self.allocator.free(old.value.cmd);
+        }
+        self.pending_startup_cmds.put(uuid, .{
+            .cmd = dup,
+            .deadline_ms = now_ms + 800,
+        }) catch {
+            self.allocator.free(dup);
+        };
+    }
+
+    pub fn clearPendingStartupCmd(self: *State, uuid: [32]u8) void {
+        if (self.pending_startup_cmds.fetchRemove(uuid)) |old| {
+            self.allocator.free(old.value.cmd);
+        }
+    }
+
+    fn writeStartupCmdToPane(self: *State, pane: *Pane, cmd: []const u8) void {
+        if (pane.vt.terminal.modes.get(.bracketed_paste)) {
+            const framed = std.fmt.allocPrint(self.allocator, "\x1b[200~{s}\x1b[201~\r", .{cmd}) catch {
+                pane.write(cmd) catch {};
+                pane.write("\r") catch {};
+                return;
+            };
+            defer self.allocator.free(framed);
+            pane.write(framed) catch {};
+        } else {
+            const line = std.fmt.allocPrint(self.allocator, "{s}\r", .{cmd}) catch {
+                pane.write(cmd) catch {};
+                pane.write("\r") catch {};
+                return;
+            };
+            defer self.allocator.free(line);
+            pane.write(line) catch {};
+        }
+    }
+
+    pub fn deliverPendingStartupCmd(self: *State, pane: *Pane) void {
+        const entry = self.pending_startup_cmds.fetchRemove(pane.uuid) orelse return;
+        defer self.allocator.free(entry.value.cmd);
+        self.writeStartupCmdToPane(pane, entry.value.cmd);
+    }
+
+    pub fn flushDueStartupCmds(self: *State, now_ms: i64) void {
+        if (self.pending_startup_cmds.count() == 0) return;
+        var due: [16][32]u8 = undefined;
+        var count: usize = 0;
+        var it = self.pending_startup_cmds.iterator();
+        while (it.next()) |entry| {
+            if (now_ms >= entry.value_ptr.deadline_ms and count < due.len) {
+                due[count] = entry.key_ptr.*;
+                count += 1;
+            }
+        }
+        for (due[0..count]) |uuid| {
+            const entry = self.pending_startup_cmds.fetchRemove(uuid) orelse continue;
+            defer self.allocator.free(entry.value.cmd);
+            if (self.findPaneByUuid(uuid)) |pane| {
+                self.writeStartupCmdToPane(pane, entry.value.cmd);
+            }
+        }
     }
 
     pub fn enqueueOscReplyTarget(self: *State, uuid: [32]u8) void {

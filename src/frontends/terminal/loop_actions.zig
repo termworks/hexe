@@ -112,6 +112,8 @@ pub fn destroyFloatPane(state: *State, pane: *Pane) void {
         break :blk root;
     };
 
+    state.clearPendingStartupCmd(pane.uuid);
+
     // Send completion with exit code 130 (like Ctrl+C cancellation).
     if (state.pending_float_requests.fetchRemove(pane.uuid)) |entry| {
         if (entry.value.result_path) |path| {
@@ -1229,7 +1231,7 @@ pub fn createAdhocFloatWithSize(
 
 pub fn createAdhocFloatWithOptions(
     state: *State,
-    command: []const u8,
+    command: ?[]const u8,
     title: ?[]const u8,
     cwd: ?[]const u8,
     env: ?[]const []const u8,

@@ -788,7 +788,7 @@ pub fn main(init: std.process.Init) !void {
     try addProfileArgs(&mux_record);
 
     var mux_float = app.createCommand("float", "Spawn a transient float pane");
-    try mux_float.addArg(Arg.singleValueOption("command", 'c', "Command to execute inside the float"));
+    try mux_float.addArg(Arg.singleValueOption("command", 'c', "Command to execute inside the float (optional; runs in default shell for --sub)"));
     try mux_float.addArg(Arg.singleValueOption("title", null, "Border title text"));
     try mux_float.addArg(Arg.singleValueOption("cwd", null, "Working directory for the float"));
     try mux_float.addArg(Arg.singleValueOption("result-file", null, "Read this file on exit and print its contents to stdout"));
@@ -799,6 +799,8 @@ pub fn main(init: std.process.Init) !void {
     try mux_float.addArg(Arg.singleValueOption("size", null, "Geometry as width,height[,shift_x,shift_y] percentages"));
     try mux_float.addArg(Arg.singleValueOption("key", null, "Key that dismisses the float (default: Esc, or none with --sub)"));
     try mux_float.addArg(Arg.booleanOption("sub", null, "A sub-float of the pane this runs in: shares its key, dies with it"));
+    try mux_float.addArg(Arg.booleanOption("no-shell", 'n', "Run --command directly without launching the default shell"));
+    try mux_float.addArg(Arg.booleanOption("focus", null, "Focus the new sub-float when its parent float is currently visible"));
     try addProfileArgs(&mux_float);
 
     var mux_notify = app.createCommand("notify", "Send notification");
@@ -1749,6 +1751,8 @@ pub fn main(init: std.process.Init) !void {
                 m.getSingleValue("size") orelse "",
                 exit_key,
                 sub,
+                m.containsArg("no-shell"),
+                m.containsArg("focus"),
             );
             return;
         }
