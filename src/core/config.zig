@@ -1185,6 +1185,7 @@ pub const Config = struct {
         failed: BlockTint = .{ .bg = BlockText.fromSlice("p1"), .alpha = 8 },
         cancelled: BlockTint = .{ .bg = BlockText.fromSlice("p3"), .alpha = 8 },
         not_found: BlockTint = .{ .bg = BlockText.fromSlice("p3"), .alpha = 10 },
+        no_bg: []const BlockText = &.{},
         rules: []const BlockTintRule = &.{},
     };
 
@@ -1362,6 +1363,9 @@ pub const Config = struct {
                     mutable_rule.deinit(alloc);
                 }
                 freeSlice(alloc, self.float_match_rules);
+            }
+            if (self.blocks.no_bg.len > 0) {
+                freeSlice(alloc, self.blocks.no_bg);
             }
             if (self.blocks.rules.len > 0) {
                 freeSlice(alloc, self.blocks.rules);
