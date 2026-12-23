@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.35] - 2026-12-23
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Harden small panes, mouse, sixel, persist
+
 ## [0.9.34] - 2026-12-23
 
 ### <!-- 1 -->🐛 Bug Fixes
