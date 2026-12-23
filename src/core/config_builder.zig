@@ -70,6 +70,7 @@ pub const MuxConfigBuilder = struct {
     decor: ?config.DecorConfig = null,
     margin: ?config.Config.MarginConfig = null,
     blocks: ?config.Config.BlocksConfig = null,
+    block_no_bg: std.ArrayList(config.Config.BlockText) = .empty,
     block_rules: std.ArrayList(config.Config.BlockTintRule) = .empty,
     mouse_selection_override_mods: ?u8 = null,
 
@@ -182,6 +183,7 @@ pub const MuxConfigBuilder = struct {
         self.gestures.deinit(self.allocator);
         for (self.layers.items) |ly| config.Config.freeGestureLayer(self.allocator, ly);
         self.layers.deinit(self.allocator);
+        self.block_no_bg.deinit(self.allocator);
         self.block_rules.deinit(self.allocator);
     }
 
@@ -334,6 +336,9 @@ pub const MuxConfigBuilder = struct {
         if (self.decor) |d| result.decor = d;
         if (self.margin) |m| result.margin = m;
         if (self.blocks) |b| result.blocks = b;
+        if (self.block_no_bg.items.len > 0) {
+            result.blocks.no_bg = try self.allocator.dupe(config.Config.BlockText, self.block_no_bg.items);
+        }
         if (self.block_rules.items.len > 0) {
             result.blocks.rules = try self.allocator.dupe(config.Config.BlockTintRule, self.block_rules.items);
         }

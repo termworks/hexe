@@ -26,6 +26,10 @@ pub const HitButton = struct {
     row_y: u16,
 };
 
+pub fn isNoBgTint(tint: ResolvedCardTint) bool {
+    return tint.panel_a == 0 or std.mem.eql(u8, tint.bg, "none");
+}
+
 fn ansiCardBgForTint(tint: ResolvedCardTint) vaxis.Color {
     if (std.mem.eql(u8, tint.bg, "p1")) return .{ .index = 238 };
     if (std.mem.eql(u8, tint.bg, "p3")) return .{ .index = 236 };
@@ -40,6 +44,7 @@ pub fn cardBgForInfo(
     if (info.kind != .ok and info.kind != .failed and info.kind != .running) return null;
     const rec = blocks.findBySeq(info.block_seq);
     const tint = resolveBlockCardTint(rec, info.kind, blocks_cfg);
+    if (isNoBgTint(tint)) return null;
     return ansiCardBgForTint(tint);
 }
 
@@ -419,13 +424,18 @@ pub fn drawBlockRowVaxis(
     }
 
     if (info.is_header_divider) {
-        // Glass blocks use an OSC 44103 terminal-BG punched hline directly beneath the header.
-        if (glass_blocks) return;
         const end = @min(cols, win.width);
-        if (cardBgForInfo(info, blocks, blocks_cfg)) |cbg| {
-            const punched: vaxis.Style = .{ .fg = cbg, .bg = .default, .reverse = true };
-            for (0..end) |x| writeCellGlyph(win, x, y, "─", punched);
+        const rec = blocks.findBySeq(info.block_seq);
+        const tint = resolveBlockCardTint(rec, info.kind, blocks_cfg);
+        if (isNoBgTint(tint)) {
+            const muted: vaxis.Style = .{ .fg = .{ .index = 238 }, .bg = .default };
+            for (0..end) |x| writeCellGlyph(win, x, y, "─", muted);
+            return;
         }
+        if (glass_blocks) return;
+        const cbg = ansiCardBgForTint(tint);
+        const punched: vaxis.Style = .{ .fg = cbg, .bg = .default, .reverse = true };
+        for (0..end) |x| writeCellGlyph(win, x, y, "─", punched);
         return;
     }
 
@@ -846,6 +856,15 @@ pub fn appendBlockRowAnsi(
         return;
     }
 
+    if (info.is_header_divider) {
+        const rec = blocks.findBySeq(info.block_seq);
+        const tint = resolveBlockCardTint(rec, info.kind, blocks_cfg);
+        if (isNoBgTint(tint)) {
+            appendAnsiRule(out, alloc, yi, 0, cols, .{ .index = 238 });
+        }
+        return;
+    }
+
     if (info.is_start) {
         const badge_fg = headerBadgeColor(blocks.findBySeq(info.block_seq), info.kind, blocks_cfg);
         if (computeHeaderLayout(raw_cells, cols, yi, is_scrolled, info)) |lay| {
@@ -1020,6 +1039,21 @@ pub fn resolveBlockCardTint(
         return .{ .bg = rule.bg.slice(), .panel_a = rule.alpha };
     }
 
+    for (cfg.no_bg) |*entry| {
+        const pat = entry.slice();
+        if (pat.len > 0 and matchRuleCommand(pat, cmd_str, toks)) {
+            return .{ .bg = "none", .panel_a = 0 };
+        }
+    }
+
+    if (cfg.defaults and toks.exec.len > 0 and tokenInList(toks.exec, &.{
+        "agy", "gemini", "aider", "goose", "amp", "pi",
+        "psql", "sqlite3", "duckdb", "mysql", "redis-cli", "mongosh",
+        "gdb", "lldb", "dlv",
+    })) {
+        return .{ .bg = "none", .panel_a = 0 };
+    }
+
     if (kind == .running) {
         return .{ .bg = cfg.running.bg.slice(), .panel_a = cfg.running.alpha };
     }
@@ -1136,6 +1170,10 @@ pub fn stagePaneBlockLayers(
         const bend = @min(orig_bend, max_row_excl - 1);
         const rec = pane.vt.blocks.findBySeq(bseq);
         const tint = resolveBlockCardTint(rec, bkind, blocks_cfg);
+        if (isNoBgTint(tint)) {
+            r = orig_bend + 1;
+            continue;
+        }
         const header_visible = (bstart == orig_bstart) and vblocks.rows[bstart].is_start;
         const has_divider = header_visible and bend > bstart and vblocks.rows[bstart].has_output;
         const has_divider_row = has_divider and vblocks.rows[bstart].has_divider_row;
@@ -1427,4 +1465,19 @@ test "resolveBlockCardTint classifies categories, exit codes, and custom rules" 
     const rule_t = resolveBlockCardTint(&rec, .ok, &custom_cfg);
     try std.testing.expectEqualStrings("#2288aa", rule_t.bg);
     try std.testing.expectEqual(@as(u8, 11), rule_t.panel_a);
+
+    setCmd(&rec, "agy --help", null);
+    try std.testing.expect(isNoBgTint(resolveBlockCardTint(&rec, .running, &cfg)));
+    setCmd(&rec, "psql mydb", 130);
+    try std.testing.expect(isNoBgTint(resolveBlockCardTint(&rec, .failed, &cfg)));
+    setCmd(&rec, "gdb ./app", 0);
+    try std.testing.expect(isNoBgTint(resolveBlockCardTint(&rec, .ok, &cfg)));
+
+    const no_bg_list = [_]core.config.Config.BlockText{
+        core.config.Config.BlockText.fromSlice("mycli"),
+    };
+    var nobg_cfg = cfg;
+    nobg_cfg.no_bg = &no_bg_list;
+    setCmd(&rec, "mycli run", 0);
+    try std.testing.expect(isNoBgTint(resolveBlockCardTint(&rec, .ok, &nobg_cfg)));
 }

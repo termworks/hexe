@@ -21,7 +21,8 @@ Blocks render in two tiers automatically:
   - Running commands: subtle amber (`p3`, `panel_a=7`)
   - Cancelled (`exit 130` / `143`) and not-found (`exit 126` / `127`): muted amber (`p3`, `panel_a=8` / `10`)
   - Failed (`exit != 0`): soft theme red (`p1`, `panel_a=8`)
-  - Custom overrides via `mux.blocks` in `init.lua` (`defaults`, `normal`, `running`, `failed`,
+  - Inline-buffer CLIs (`agy`, `gemini`, `aider`, `goose`, `amp`, `pi`, `psql`, `sqlite3`, `duckdb`, `mysql`, `redis-cli`, `mongosh`, `gdb`, `lldb`, `dlv`): no background fill (`no_bg`), keeping the `[ cmd ]` header, divider, and copy buttons
+  - Custom overrides via `mux.blocks` in `init.lua` (`defaults`, `no_bg`, `normal`, `running`, `failed`,
     `cancelled`, `not_found`, and ordered `rules` matching `command`, `prefix`, `contains`, `exit`).
   Active `modern` prompts (`OSC 133;A;...;frame=1`) get a matching frosted prompt box
   (`hexe.prompt.*`); scrolled blocks pin a frosted sticky header (`hexe.sticky.*`, `role=header`);
@@ -85,26 +86,28 @@ Built-in category and exit-code tints are enabled by default in `OSC 44200`/`446
 Override any tint or add ordered match rules in `init.lua`:
 
 ```lua
-hexe.setup({
-  mux = {
-    blocks = {
-      defaults = true,
-      failed = { bg = "p1", alpha = 8 },
-      cancelled = { bg = "p3", alpha = 8 },
-      running = { bg = "p3", alpha = 7 },
-      normal = { bg = "", alpha = 46 },
-      rules = {
-        { command = "git,gh", bg = "p5", alpha = 9 },
-        { prefix = "oslo make", bg = "p4", alpha = 9 },
-        { contains = "prod", bg = "#c85a6a", alpha = 10 },
-        { exit = 127, bg = "p3", alpha = 10 },
-      },
+local hexe = require("hexe")
+
+hexe.mux = {
+  blocks = {
+    defaults = true,
+    failed = { bg = "p1", alpha = 8 },
+    cancelled = { bg = "p3", alpha = 8 },
+    running = { bg = "p3", alpha = 7 },
+    normal = { bg = "", alpha = 46 },
+    no_bg = { "agy", "psql" },
+    rules = {
+      { command = "git,gh", bg = "p5", alpha = 9 },
+      { prefix = "oslo make", bg = "p4", alpha = 9 },
+      { contains = "prod", bg = "#c85a6a", alpha = 10 },
+      { exit = 127, bg = "p3", alpha = 10 },
+      { command = "mycli", bg = "none", alpha = 0 },
     },
   },
-})
+}
 ```
 
-Each `bg` accepts any `term` palette token (`p0`–`p15`, `fg`, `bg`, `bg+N`, `idx:N`) or `#rrggbb`.
+Each `bg` accepts any `term` palette token (`p0`–`p15`, `fg`, `bg`, `bg+N`, `idx:N`), `#rrggbb`, or `"none"` (disables background fill while keeping the block header and copy buttons).
 
 ## Appearance
 
