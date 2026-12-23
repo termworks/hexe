@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.36] - 2026-12-23
+
+### <!-- 0 -->⛰️  Features
+
+- Add no_bg commands and defaults
+
 ## [0.9.35] - 2026-12-23
 
 ### <!-- 1 -->🐛 Bug Fixes
