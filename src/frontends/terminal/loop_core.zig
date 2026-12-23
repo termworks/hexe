@@ -86,6 +86,8 @@ fn tickDelayMs(state: *State, timer_ctx: *const LoopTimerContext) u64 {
     var delay: u64 = @intCast(@max(@min(sync_rem, hb_rem), 16));
     delay = @min(delay, 1000);
 
+    if (state.pending_startup_cmds.count() > 0) delay = @min(delay, 50);
+
     if (core.regions.active) |registry| {
         if (registry.busy()) delay = @min(delay, 16);
         if (registry.msUntilDue(now_ms)) |delta| {
@@ -321,6 +323,7 @@ fn loopTimerCallback(
 
     const now = core.compat.milliTimestamp();
     loop_input.flushHeldEscape(timer_ctx.state);
+    timer_ctx.state.flushDueStartupCmds(now);
     if (now - timer_ctx.last_pane_sync >= timer_ctx.pane_sync_interval) {
         timer_ctx.last_pane_sync = now;
         timer_ctx.state.syncFocusedPaneInfo();

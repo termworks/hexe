@@ -245,7 +245,9 @@ fn drainPaneOscEvents(state: *State, pane: *Pane, present: bool) void {
                         }
                     }
                 },
-                .input_start => {},
+                .input_start => {
+                    state.deliverPendingStartupCmd(pane);
+                },
                 .output_start => |os| {
                     state.overlay_engine.pushPaneEvent(pane, "pane", focused, "{\"action\":\"running\",\"active\":true}", now_vt_ms);
                     if (state.config._lua_runtime) |rt| {

@@ -858,11 +858,11 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
     const trail_len = payload_len - @sizeOf(wire.FloatRequest);
 
     // Read trailing data.
-    if (trail_len > buffer.len or trail_len == 0) {
+    if (trail_len > buffer.len) {
         skipPayload(fd, trail_len, buffer);
         return;
     }
-    if (!readExactLogged(fd, buffer[0..trail_len], "failed to read float_request trail")) return;
+    if (trail_len > 0 and !readExactLogged(fd, buffer[0..trail_len], "failed to read float_request trail")) return;
 
     // Parse trailing: cmd + title + cwd + result_path + env entries.
     var offset: usize = 0;
@@ -874,7 +874,7 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
         const s = buffer[offset .. offset + fr.cmd_len];
         offset += fr.cmd_len;
         break :blk s;
-    } else return;
+    } else @as([]const u8, "");
 
     const title_slice = if (fr.title_len > 0) blk: {
         if (offset + fr.title_len > trail_len) {
@@ -957,6 +957,8 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
 
     const wait_for_exit = (fr.flags & 1) != 0;
     const isolated = (fr.flags & 2) != 0;
+    const no_shell = (fr.flags & 4) != 0;
+    const want_focus = (fr.flags & 8) != 0;
 
     // Build extra_env (isolated flag).
     var extra_env_list: std.ArrayList([]const u8) = .empty;
@@ -1100,7 +1102,7 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
         const parent_pane = state.findPaneByUuid(fr.parent_pane) orelse break :blk null;
         break :blk state.paneParentTab(parent_pane);
     } else null;
-    const should_activate = !is_sub or parent_focused_here;
+    const should_activate = !is_sub or (want_focus and parent_focused_here);
 
     // Unfocus current pane (only if the new float will actually take focus here).
     const old_uuid = state.getCurrentFocusedUuid();
@@ -1131,7 +1133,8 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
 
     terminal_main.debugLog("handleFloatRequest: wait_for_exit={} isolation_profile={s} use_pod={}", .{ wait_for_exit, isolation_profile orelse "", use_pod });
 
-    const command = state.allocator.dupe(u8, cmd) catch |err| {
+    const shell_first = is_sub and !no_shell;
+    const command: ?[]u8 = if (cmd.len > 0) state.allocator.dupe(u8, cmd) catch |err| {
         core.logging.logError("terminal", "failed to allocate float command", err);
         state.notifications.show("Float failed");
         state.needs_render = true;
@@ -1139,8 +1142,9 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
             sendFailedFloatResult(state, request_id, 127, "failed to send failed float result after command allocation failure");
         }
         return;
-    };
-    defer state.allocator.free(command);
+    } else null;
+    defer if (command) |c| state.allocator.free(c);
+    const spawn_cmd: ?[]const u8 = if (shell_first) null else command;
 
     const float_size = actions.FloatSize{
         .width = fr.size_width,
@@ -1158,7 +1162,7 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
 
     const new_uuid = actions.createAdhocFloatWithOptions(
         state,
-        command,
+        spawn_cmd,
         title,
         spawn_cwd,
         env_items,
@@ -1178,13 +1182,19 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
         return;
     };
 
+    if (shell_first) {
+        if (command) |c| {
+            state.queuePendingStartupCmd(new_uuid, c, core.compat.milliTimestamp());
+        }
+    }
+
     // `--sub`: join the family of the float that asked for this one BEFORE
     // syncing to SES so SES never broadcasts an intermediate un-adopted adhoc
     // snapshot (and never triggers an extra full rebuild + SIGWINCH storm).
     var stole_focus = should_activate;
     var focus_synced = false;
     if (is_sub) {
-        if (!state.adoptIntoFloatFamily(new_uuid, fr.parent_pane, parent_focused_here)) {
+        if (!state.adoptIntoFloatFamily(new_uuid, fr.parent_pane, should_activate)) {
             terminal_main.debugLogUuid(
                 &fr.parent_pane,
                 "float --sub: parent is not a float; left the new float top-level",
@@ -1194,7 +1204,7 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
                 if (!should_activate) new_pane.focused = false;
                 _ = state.syncSessionFloatChecked(new_pane, should_activate);
             }
-        } else if (parent_focused_here) {
+        } else if (should_activate) {
             // A family shows one member at a time, and the one just asked for
             // is the one to show -- which also pushes the family to SES, so a
             // reattach finds the child under its parent rather than as a
@@ -1203,9 +1213,7 @@ fn handleFloatRequest(state: *State, fd: posix.fd_t, request_id: u32, payload_le
             _ = state.showFamilyMember(new_uuid, false);
             focus_synced = true;
         } else {
-            // Parent is hidden, unfocused, or lives on another tab: join the
-            // family quietly without popping it onto the active tab or stealing
-            // focus.
+            // Join the family quietly without popping it onto the active tab or stealing focus.
             stole_focus = false;
             if (state.findPaneByUuid(new_uuid)) |new_pane| {
                 new_pane.focused = false;

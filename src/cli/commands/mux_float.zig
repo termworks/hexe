@@ -17,9 +17,11 @@ pub fn runMuxFloat(
     size: []const u8,
     exit_key: []const u8,
     sub: bool,
+    no_shell: bool,
+    focus: bool,
 ) !void {
-    if (command.len == 0) {
-        cli_ui.printErr("--command is required", .{});
+    if (no_shell and command.len == 0) {
+        cli_ui.printErr("--command is required with --no-shell", .{});
         std.process.exit(1);
     }
 
@@ -175,7 +177,9 @@ pub fn runMuxFloat(
     // which opens a lasting member of a family rather than asking a question —
     // an agent that blocked until its helper closed could not go on using it.
     const flags: u8 = (if (sub) @as(u8, 0) else 1) |
-        (if (isolated) @as(u8, 2) else 0);
+        (if (isolated) @as(u8, 2) else 0) |
+        (if (no_shell) @as(u8, 4) else 0) |
+        (if (focus) @as(u8, 8) else 0);
     const req = wire.FloatRequest{
         .flags = flags,
         .cmd_len = @intCast(command.len),
