@@ -532,6 +532,47 @@ pub const VT = struct {
         self.applyCellPixels();
     }
 
+    /// Reinitialize the VT in-place at its final stable address.
+    /// Builds the new terminal first so failure leaves the existing VT intact.
+    pub fn reinit(self: *VT, width: u16, height: u16) !void {
+        const alloc = self.allocator;
+        const cols = @max(@as(u16, 1), width);
+        const rows = @max(@as(u16, 1), height);
+        const was_effects = self.stream_effects_enabled;
+
+        var new_terminal = try Terminal.init(compat.io(), alloc, .{
+            .cols = cols,
+            .rows = rows,
+            .max_scrollback_bytes = DEFAULT_SCROLLBACK_BYTES,
+            .kitty_image_storage_limit = KITTY_IMAGE_LIMIT_BYTES,
+        });
+        new_terminal.modes.set(.cursor_blinking, true);
+
+        self.dnd_drop_payload.deinit(alloc);
+        self.clipboard_writes.deinit(alloc);
+        self.image_responses.deinit(alloc);
+        self.images.deinit(alloc);
+        self.ns_table.deinit();
+        self.render_state.deinit(alloc);
+        self.kitty_image_cache.deinit();
+        self.stream.deinit();
+        self.terminal.deinit(alloc);
+
+        self.* = .{ .allocator = alloc, .width = cols, .height = rows };
+        self.terminal = new_terminal;
+        self.stream = ReadonlyStream.init(.{
+            .allocator = alloc,
+            .handler = self.terminal.vtHandler(),
+            .continuation_max_bytes = null,
+        });
+        self.stream.handler.effects.write_pty = &onWritePty;
+        self.render_state = .empty;
+        self.kitty_image_cache = std.AutoHashMap(u32, KittyImageCache).init(alloc);
+        self.ns_table = palette_mod.NamespaceTable.init(alloc);
+        self.applyCellPixels();
+        if (was_effects) self.enableStreamEffects();
+    }
+
     pub fn deinit(self: *VT) void {
         self.dnd_drop_payload.deinit(self.allocator);
         self.clipboard_writes.deinit(self.allocator);
@@ -746,31 +787,44 @@ pub const VT = struct {
     /// Place an OSC 66 sized text span at the current cursor using SPUA-B
     /// anchor and continuation placeholders in the active cell grid.
     pub fn printSizedText(self: *VT, entry: sized_text_mod.Entry) void {
-        if (self.width == 0 or self.height == 0) return;
+        const screen = self.terminal.screens.active;
+        const cols: u16 = screen.pages.cols;
+        const rows: u16 = screen.pages.rows;
+        if (cols == 0 or rows == 0) return;
         const cur = self.getCursor();
         const start_x = cur.x;
         const start_y = cur.y;
-        if (start_x >= self.width or start_y >= self.height) return;
+        if (start_x >= cols or start_y >= rows) return;
 
-        const span_cols: u16 = @min(@as(u16, entry.span_cols), self.width - start_x);
-        const span_rows: u16 = @min(@as(u16, entry.span_rows), self.height - start_y);
+        const span_cols: u16 = @min(@as(u16, entry.span_cols), cols - start_x);
+        const span_rows: u16 = @min(@as(u16, entry.span_rows), rows - start_y);
         if (span_cols == 0 or span_rows == 0) return;
 
         const id = self.sized_text.intern(entry);
         const saved_wrap = self.terminal.modes.get(.wraparound);
+        const saved_insert = self.terminal.modes.get(.insert);
         self.terminal.modes.set(.wraparound, false);
-        defer self.terminal.modes.set(.wraparound, saved_wrap);
+        self.terminal.modes.set(.insert, false);
+        defer {
+            self.terminal.modes.set(.wraparound, saved_wrap);
+            self.terminal.modes.set(.insert, saved_insert);
+        }
 
-        const screen = self.terminal.screens.active;
         for (0..span_rows) |dy| {
-            screen.cursorAbsolute(@intCast(start_x), @intCast(start_y + dy));
+            const target_y: u16 = start_y + @as(u16, @intCast(dy));
+            if (start_x >= screen.pages.cols or target_y >= screen.pages.rows) break;
+            screen.cursor.pending_wrap = false;
+            screen.cursorAbsolute(@intCast(start_x), @intCast(target_y));
             for (0..span_cols) |dx| {
                 const cp = if (dy == 0 and dx == 0) sized_text_mod.anchorCp(id) else sized_text_mod.CONT_CP;
                 self.terminal.print(cp) catch break;
             }
         }
-        const next_x: u16 = @min(start_x + span_cols, self.width - 1);
-        screen.cursorAbsolute(@intCast(next_x), @intCast(start_y));
+        if (screen.pages.cols > 0 and start_y < screen.pages.rows) {
+            const next_x: u16 = @min(start_x +| span_cols, screen.pages.cols - 1);
+            screen.cursor.pending_wrap = false;
+            screen.cursorAbsolute(@intCast(next_x), @intCast(start_y));
+        }
         self.render_state_dirty = true;
     }
 
@@ -1137,4 +1191,35 @@ test "VT sixel importer aborts unterminated capture on CAN and resumes output" {
     const text = try vt.formatSelection(testing.allocator, null, .plain, true);
     defer testing.allocator.free(text);
     try testing.expect(std.mem.indexOf(u8, text, "before after") != null);
+}
+
+test "VT reinit clamps zero dimensions and keeps VT valid" {
+    const testing = std.testing;
+    var vt: VT = undefined;
+    try vt.init(testing.allocator, 20, 6);
+    defer vt.deinit();
+    vt.enableStreamEffects();
+    try vt.feed("hello");
+
+    try vt.reinit(0, 0);
+    try testing.expectEqual(@as(u16, 1), vt.width);
+    try testing.expectEqual(@as(u16, 1), vt.height);
+    _ = vt.tickAnimations(0);
+    try vt.feed("x");
+}
+
+test "VT printSizedText handles right-margin pending_wrap, 1x1, insert mode, and grapheme mode" {
+    const testing = std.testing;
+    var vt: VT = undefined;
+    try vt.init(testing.allocator, 4, 2);
+    defer vt.deinit();
+    try vt.feed("\x1b[?2027h\x1b[4hABCD");
+    const entry = sized_text_mod.parse("s=2;Hi").?;
+    vt.printSizedText(entry);
+
+    var tiny: VT = undefined;
+    try tiny.init(testing.allocator, 1, 1);
+    defer tiny.deinit();
+    try tiny.feed("A");
+    tiny.printSizedText(entry);
 }

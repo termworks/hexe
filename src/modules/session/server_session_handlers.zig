@@ -40,6 +40,7 @@ pub fn handleBinarySessionAddTab(self: *Server, fd: posix.fd_t, payload_len: u32
         self.sendBinaryError(fd, "session_add_tab: client not registered");
         return;
     };
+    const is_new_session = if (self.ses_state.getClient(client_id)) |c| c.session_snapshot == null else false;
     self.ses_state.addClientSessionTab(
         client_id,
         msg.tab_uuid,
@@ -52,6 +53,7 @@ pub fn handleBinarySessionAddTab(self: *Server, fd: posix.fd_t, payload_len: u32
         return;
     };
     self.pushClientSessionSnapshot(client_id);
+    if (is_new_session) self.persistNow();
     self.replyOrClose(fd, .ok, &.{});
 }
 
@@ -177,6 +179,7 @@ pub fn handleBinarySessionSyncFloat(self: *Server, fd: posix.fd_t, payload_len: 
         return;
     };
     if (!self.requireLiveAttachedPane(fd, client_id, msg.pane_uuid, "session_sync_float")) return;
+    const is_new_session = if (self.ses_state.getClient(client_id)) |c| c.session_snapshot == null else false;
     self.ses_state.syncClientSessionFloat(
         client_id,
         msg.pane_uuid,
@@ -202,6 +205,7 @@ pub fn handleBinarySessionSyncFloat(self: *Server, fd: posix.fd_t, payload_len: 
         return;
     };
     self.pushClientSessionSnapshot(client_id);
+    if (is_new_session) self.persistNow();
     self.replyOrClose(fd, .ok, &.{});
 }
 

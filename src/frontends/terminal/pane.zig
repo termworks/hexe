@@ -313,7 +313,9 @@ pub const Pane = struct {
         self.backlog_replaying = false;
         self.backlog_replay_started_ms = 0;
 
-        try self.vt.init(allocator, width, height);
+        const vt_w = @max(@as(u16, 1), width);
+        const vt_h = @max(@as(u16, 1), height);
+        try self.vt.init(allocator, vt_w, vt_h);
         errdefer self.vt.deinit();
         self.vt.enableStreamEffects();
 
@@ -325,7 +327,7 @@ pub const Pane = struct {
         self.pokemon_initialized = true;
 
         if (send_initial_resize) {
-            self.sendResizeToPod(width, height);
+            self.sendResizeToPod(vt_w, vt_h);
             self.vt_gen +%= 1;
         }
     }
@@ -375,16 +377,14 @@ pub const Pane = struct {
 
     /// Replace backend with a pod (used during reattach to adopt panes).
     pub fn replaceWithPod(self: *Pane, pane_id: u16, vt_fd: posix.fd_t, uuid: [32]u8) !void {
+        self.selection_gesture.deinit(&self.vt.terminal);
+        self.selection_gesture = .init;
+        try self.vt.reinit(self.width, self.height);
+        self.vt.enableStreamEffects();
+
         self.beginBacklogReplay();
         self.uuid = uuid;
         self.backend = .{ .pod = .{ .pane_id = pane_id, .vt_fd = vt_fd } };
-
-        // Reset VT state (will be reconstructed from pod backlog replay).
-        self.selection_gesture.deinit(&self.vt.terminal);
-        self.selection_gesture = .init;
-        self.vt.deinit();
-        try self.vt.init(self.allocator, self.width, self.height);
-        self.vt.enableStreamEffects();
 
         self.did_clear = false;
         self.did_full_clear = false;
@@ -416,7 +416,7 @@ pub const Pane = struct {
         self.csi_query_state = .idle;
         self.csi_query_len = 0;
 
-        self.sendResizeToPod(self.width, self.height);
+        self.sendResizeToPod(@max(@as(u16, 1), self.width), @max(@as(u16, 1), self.height));
         self.vt_gen +%= 1;
     }
 
@@ -442,15 +442,17 @@ pub const Pane = struct {
         self.x = x;
         self.y = y;
         if (width != self.width or height != self.height) {
+            const vt_w = @max(@as(u16, 1), width);
+            const vt_h = @max(@as(u16, 1), height);
+            try self.vt.resize(vt_w, vt_h);
             self.width = width;
             self.height = height;
-            try self.vt.resize(width, height);
             const replies = self.vt.takePtyResponses();
             if (replies.len > 0) {
                 defer self.vt.allocator.free(replies);
                 if (!self.backlog_replaying) self.write(replies) catch {};
             }
-            self.sendResizeToPod(width, height);
+            self.sendResizeToPod(vt_w, vt_h);
             self.vt_gen +%= 1;
         }
     }
