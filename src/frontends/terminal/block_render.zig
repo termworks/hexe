@@ -11,10 +11,12 @@ const RowKind = core.blocks.RowKind;
 const StickyHeader = core.blocks.StickyHeader;
 const CopyButtonKind = core.blocks.CopyButtonKind;
 
-// Two 3-cell chips (` 󰆍 ` + 1-cell gap + ` 󰆏 `) = 7 cells total, matching magi's hover chips.
-pub const WIDGET_WIDTH: usize = 7;
+// Three 3-cell chips (` 󰆍 ` + gap + ` 󰆏 ` + gap + ` ▾ `) = 11 cells total.
+pub const WIDGET_WIDTH: usize = 11;
 const ICON_CMD = "\u{f018d}"; // nf-md-console
 const ICON_OUT = "\u{f018f}"; // nf-md-content_copy
+const ICON_FOLD = "▾";
+const ICON_UNFOLD = "▸";
 const ICON_OK = "✓";
 const DIM_BRACKET: vaxis.Color = .{ .index = 246 };
 const MUTED_CHIP: vaxis.Color = .{ .index = 250 };
@@ -282,28 +284,48 @@ fn fillHalfCapVaxis(win: vaxis.Window, cols: usize, y: u16, glyph: []const u8, f
     }
 }
 
+fn formatFoldBadge(buf: *[24]u8, lines: u32) []const u8 {
+    if (lines == 0) return "▸";
+    return std.fmt.bufPrint(buf, "▸ {d}L", .{lines}) catch "▸";
+}
+
 /// Normalize transcript header (`---[ cmd ]---`) into a clean left-aligned colored `[ cmd ]` badge.
 fn normalizeTranscriptRuleVaxis(
     win: vaxis.Window,
     y: u16,
     raw_cells: []const pagepkg.Cell,
-    fill_from: usize,
+    scan_limit: usize,
+    draw_limit: usize,
     has_side_pad: bool,
     badge_fg: vaxis.Color,
     row_bg: vaxis.Color,
+    folded: bool,
+    folded_lines: u32,
     arena: std.mem.Allocator,
 ) void {
-    const limit = @min(@min(fill_from, raw_cells.len), win.width);
+    const slim = @min(@min(scan_limit, raw_cells.len), win.width);
+    const dlim = @min(@max(slim, draw_limit), win.width);
     const dim_st: vaxis.Style = .{ .fg = DIM_BRACKET, .bg = row_bg };
     const cmd_st: vaxis.Style = .{ .fg = badge_fg, .bg = row_bg, .bold = true };
-    const blank: vaxis.Style = .{ .bg = row_bg };
+    const fold_st: vaxis.Style = .{ .fg = MUTED_CHIP, .bg = row_bg };
 
     var i: usize = 0;
-    while (i < limit and (raw_cells[i].codepoint() == '-' or raw_cells[i].codepoint() == 0x2500 or raw_cells[i].codepoint() == ' ')) : (i += 1) {}
-    if (i >= limit or raw_cells[i].codepoint() != '[') return;
+    while (i < slim and (raw_cells[i].codepoint() == '-' or raw_cells[i].codepoint() == 0x2500 or raw_cells[i].codepoint() == ' ')) : (i += 1) {}
+    if (i >= slim or raw_cells[i].codepoint() != '[') {
+        if (folded) {
+            var fbuf: [24]u8 = undefined;
+            const badge = formatFoldBadge(&fbuf, folded_lines);
+            const used = usedRowCols(raw_cells, slim);
+            const fx = used + 2;
+            if (fx + displayCols(badge) <= dlim) {
+                writeUtf8Vaxis(win, fx, y, dlim, badge, fold_st, arena);
+            }
+        }
+        return;
+    }
 
     var close_idx: ?usize = null;
-    var k: usize = limit;
+    var k: usize = slim;
     while (k > i + 1) {
         k -= 1;
         const cp = raw_cells[k].codepoint();
@@ -313,7 +335,18 @@ fn normalizeTranscriptRuleVaxis(
         }
         break;
     }
-    const cidx = close_idx orelse return;
+    const cidx = close_idx orelse {
+        if (folded) {
+            var fbuf: [24]u8 = undefined;
+            const badge = formatFoldBadge(&fbuf, folded_lines);
+            const used = usedRowCols(raw_cells, slim);
+            const fx = used + 2;
+            if (fx + displayCols(badge) <= dlim) {
+                writeUtf8Vaxis(win, fx, y, dlim, badge, fold_st, arena);
+            }
+        }
+        return;
+    };
 
     var txt_start = i + 1;
     while (txt_start < cidx and raw_cells[txt_start].codepoint() == ' ') : (txt_start += 1) {}
@@ -332,21 +365,27 @@ fn normalizeTranscriptRuleVaxis(
         cmd_len += n;
     }
 
+    var fbuf: [24]u8 = undefined;
+    const badge = if (folded) formatFoldBadge(&fbuf, folded_lines) else "";
+    const badge_reserve: usize = if (folded) displayCols(badge) + 3 else 0;
+
     const start_x: usize = if (has_side_pad) 0 else 1;
-    fillBlankVaxis(win, 0, limit, y, row_bg);
-    if (start_x + 4 >= limit) return;
+    fillBlankVaxis(win, 0, dlim, y, row_bg);
+    if (start_x + 4 >= dlim) return;
     writeCellGlyph(win, start_x, y, "[", dim_st);
     writeCellGlyph(win, start_x + 1, y, " ", dim_st);
-    const max_cmd_end = limit -| 2;
+    const max_cmd_end = dlim -| (2 + badge_reserve);
     const cmd_slice = cmd_buf[0..cmd_len];
     writeUtf8Vaxis(win, start_x + 2, y, max_cmd_end, cmd_slice, cmd_st, arena);
     const drawn_cols = @min(displayCols(cmd_slice), max_cmd_end -| (start_x + 2));
     const close_x = start_x + 2 + drawn_cols;
-    if (close_x + 1 < limit) {
+    if (close_x + 1 < dlim) {
         writeCellGlyph(win, close_x, y, " ", dim_st);
         writeCellGlyph(win, close_x + 1, y, "]", dim_st);
     }
-    _ = blank;
+    if (folded and close_x + 4 < dlim) {
+        writeUtf8Vaxis(win, close_x + 4, y, dlim, badge, fold_st, arena);
+    }
 }
 
 fn fillBlankVaxis(win: vaxis.Window, x0: usize, x1: usize, y: u16, bg: vaxis.Color) void {
@@ -367,6 +406,8 @@ fn drawCopyGroupVaxis(
     group_x: usize,
     _: RowKind,
     block_seq: u32,
+    folded: bool,
+    fold_enabled: bool,
     blocks: *const core.blocks.BlockTracker,
     now_ms: i64,
     row_bg: vaxis.Color,
@@ -382,9 +423,11 @@ fn drawCopyGroupVaxis(
     const cmd_cop = blocks.isCopiedActive(block_seq, .cmd, now_ms);
     const out_hov = blocks.isHovered(block_seq, .out);
     const out_cop = blocks.isCopiedActive(block_seq, .out, now_ms);
+    const fold_hov = blocks.isHovered(block_seq, .fold);
 
     const cmd_st = chipStyle(cmd_hov, cmd_cop, row_bg);
     const out_st = chipStyle(out_hov, out_cop, row_bg);
+    const fold_st = chipStyle(fold_hov, false, row_bg);
 
     writeCellGlyph(win, group_x + 0, y, " ", cmd_st);
     writeCellGlyph(win, group_x + 1, y, if (cmd_cop) ICON_OK else ICON_CMD, cmd_st);
@@ -393,6 +436,14 @@ fn drawCopyGroupVaxis(
     writeCellGlyph(win, group_x + 4, y, " ", out_st);
     writeCellGlyph(win, group_x + 5, y, if (out_cop) ICON_OK else ICON_OUT, out_st);
     writeCellGlyph(win, group_x + 6, y, " ", out_st);
+    writeCellGlyph(win, group_x + 7, y, " ", blank);
+    if (fold_enabled) {
+        writeCellGlyph(win, group_x + 8, y, " ", fold_st);
+        writeCellGlyph(win, group_x + 9, y, if (folded) ICON_UNFOLD else ICON_FOLD, fold_st);
+        writeCellGlyph(win, group_x + 10, y, " ", fold_st);
+    } else {
+        fillBlankVaxis(win, group_x + 8, group_x + WIDGET_WIDTH, y, row_bg);
+    }
 }
 
 /// Draw half-block card caps, clean header (hover-only right icons), and punched divider (vaxis).
@@ -444,18 +495,20 @@ pub fn drawBlockRowVaxis(
             .default
         else
             cardBgForInfo(info, blocks, blocks_cfg) orelse .default;
-        const badge_fg = headerBadgeColor(blocks.findBySeq(info.block_seq), info.kind, blocks_cfg);
+        const rec_opt = blocks.findBySeq(info.block_seq);
+        const badge_fg = headerBadgeColor(rec_opt, info.kind, blocks_cfg);
+        const show_fold = blocks_cfg.fold.enabled and (if (rec_opt) |r| r.canFold() else false);
 
         if (computeHeaderLayout(raw_cells, cols, y, is_scrolled, info)) |lay| {
             const adj_group_x = if (!has_side_pad and lay.group_x > lay.fill_from) lay.group_x - 1 else lay.group_x;
-            normalizeTranscriptRuleVaxis(win, y, raw_cells, lay.fill_from, has_side_pad, badge_fg, row_bg, arena);
             fillBlankVaxis(win, lay.fill_from, adj_group_x, y, row_bg);
-            drawCopyGroupVaxis(win, y, adj_group_x, info.kind, info.block_seq, blocks, now_ms, row_bg);
+            normalizeTranscriptRuleVaxis(win, y, raw_cells, lay.fill_from, adj_group_x, has_side_pad, badge_fg, row_bg, info.folded, info.folded_lines, arena);
+            drawCopyGroupVaxis(win, y, adj_group_x, info.kind, info.block_seq, info.folded, show_fold, blocks, now_ms, row_bg);
             if (adj_group_x + WIDGET_WIDTH < cols) {
                 fillBlankVaxis(win, adj_group_x + WIDGET_WIDTH, cols, y, row_bg);
             }
         } else {
-            normalizeTranscriptRuleVaxis(win, y, raw_cells, cols, has_side_pad, badge_fg, row_bg, arena);
+            normalizeTranscriptRuleVaxis(win, y, raw_cells, cols, cols, has_side_pad, badge_fg, row_bg, info.folded, info.folded_lines, arena);
         }
     }
 }
@@ -517,24 +570,24 @@ pub fn drawBlockFrameVaxis(
     pane_h: u16,
     left_margin: u16,
     right_margin: u16,
-    vblocks: core.blocks.ViewportBlocks,
+    dview: *const core.display_map.DisplayView,
     blocks: *const core.blocks.BlockTracker,
     blocks_cfg: *const core.config.Config.BlocksConfig,
     want_top_rule: bool,
     want_bot_rule: bool,
     occluders: anytype,
 ) void {
-    if (!vblocks.enabled) return;
+    if (!dview.blocks_enabled) return;
     if (left_margin == 0 and right_margin == 0) return;
 
-    for (0..vblocks.row_count) |yi| {
+    for (0..dview.row_count) |yi| {
         if (want_top_rule and yi == 0) continue;
         if (want_bot_rule and pane_h > 0 and yi == pane_h - 1) continue;
         const sy = pane_y +| @as(u16, @intCast(yi));
         if (sy >= root.height) break;
 
         if (yi == 0) {
-            if (vblocks.sticky) |sticky| {
+            if (dview.sticky) |sticky| {
                 const sinfo: RowBlockInfo = .{ .kind = sticky.kind, .block_seq = sticky.block_seq };
                 if (cardBgForInfo(sinfo, blocks, blocks_cfg)) |base| {
                     fillMarginCells(root, pane_x, pane_w, sy, left_margin, right_margin, " ", .{ .bg = liftRgb(base, 7) }, occluders);
@@ -543,7 +596,7 @@ pub fn drawBlockFrameVaxis(
             }
         }
 
-        const info: RowBlockInfo = vblocks.rows[yi];
+        const info: RowBlockInfo = dview.rows[yi].block;
         if (info.kind == .ok or info.kind == .failed or info.kind == .running) {
             if (info.is_top_border or info.is_bottom_border) {
                 if (cardBgForInfo(info, blocks, blocks_cfg)) |cbg| {
@@ -658,7 +711,7 @@ pub fn drawStickyHeaderVaxis(
     if (cmd.len > 0 and cmd_limit > 3) {
         writeUtf8Vaxis(win, 3, 0, cmd_limit, cmd, cmd_style, arena);
     }
-    drawCopyGroupVaxis(win, 0, lay.group_x, sticky.kind, sticky.block_seq, blocks, now_ms, row_bg);
+    drawCopyGroupVaxis(win, 0, lay.group_x, sticky.kind, sticky.block_seq, false, blocks_cfg.fold.enabled, blocks, now_ms, row_bg);
 }
 
 fn appendAnsiColor(out: *std.ArrayList(u8), alloc: std.mem.Allocator, color: vaxis.Color, is_bg: bool) void {
@@ -703,6 +756,8 @@ fn appendCopyGroupAnsi(
     group_x: usize,
     _: RowKind,
     block_seq: u32,
+    folded: bool,
+    fold_enabled: bool,
     blocks: *const core.blocks.BlockTracker,
     now_ms: i64,
     _: bool,
@@ -717,9 +772,11 @@ fn appendCopyGroupAnsi(
     const cmd_cop = blocks.isCopiedActive(block_seq, .cmd, now_ms);
     const out_hov = blocks.isHovered(block_seq, .out);
     const out_cop = blocks.isCopiedActive(block_seq, .out, now_ms);
+    const fold_hov = blocks.isHovered(block_seq, .fold);
 
     const cmd_st = chipStyle(cmd_hov, cmd_cop, .default);
     const out_st = chipStyle(out_hov, out_cop, .default);
+    const fold_st = chipStyle(fold_hov, false, .default);
 
     appendAnsiStyledText(out, alloc, yi, group_x + 0, cmd_st, " ");
     appendAnsiStyledText(out, alloc, yi, group_x + 1, cmd_st, if (cmd_cop) ICON_OK else ICON_CMD);
@@ -728,6 +785,14 @@ fn appendCopyGroupAnsi(
     appendAnsiStyledText(out, alloc, yi, group_x + 4, out_st, " ");
     appendAnsiStyledText(out, alloc, yi, group_x + 5, out_st, if (out_cop) ICON_OK else ICON_OUT);
     appendAnsiStyledText(out, alloc, yi, group_x + 6, out_st, " ");
+    appendAnsiBlanks(out, alloc, yi, group_x + 7, group_x + 8);
+    if (fold_enabled) {
+        appendAnsiStyledText(out, alloc, yi, group_x + 8, fold_st, " ");
+        appendAnsiStyledText(out, alloc, yi, group_x + 9, fold_st, if (folded) ICON_UNFOLD else ICON_FOLD);
+        appendAnsiStyledText(out, alloc, yi, group_x + 10, fold_st, " ");
+    } else {
+        appendAnsiBlanks(out, alloc, yi, group_x + 8, group_x + WIDGET_WIDTH);
+    }
 }
 
 fn appendAnsiBlanks(out: *std.ArrayList(u8), alloc: std.mem.Allocator, yi: usize, x0: usize, x1: usize) void {
@@ -743,16 +808,33 @@ fn appendNormalizedHeaderAnsi(
     alloc: std.mem.Allocator,
     yi: usize,
     raw_cells: []const pagepkg.Cell,
-    limit: usize,
+    scan_limit: usize,
+    draw_limit: usize,
     badge_fg: vaxis.Color,
+    folded: bool,
+    folded_lines: u32,
 ) void {
-    const lim = @min(limit, raw_cells.len);
+    const slim = @min(scan_limit, raw_cells.len);
+    const dlim = @max(slim, draw_limit);
+    const fold_st: vaxis.Style = .{ .fg = MUTED_CHIP };
+    var fbuf: [24]u8 = undefined;
+    const badge = if (folded) formatFoldBadge(&fbuf, folded_lines) else "";
+    const badge_reserve: usize = if (folded) displayCols(badge) + 3 else 0;
+
     var i: usize = 0;
-    while (i < lim and (raw_cells[i].codepoint() == '-' or raw_cells[i].codepoint() == 0x2500 or raw_cells[i].codepoint() == ' ')) : (i += 1) {}
-    if (i >= lim or raw_cells[i].codepoint() != '[') return;
+    while (i < slim and (raw_cells[i].codepoint() == '-' or raw_cells[i].codepoint() == 0x2500 or raw_cells[i].codepoint() == ' ')) : (i += 1) {}
+    if (i >= slim or raw_cells[i].codepoint() != '[') {
+        if (folded) {
+            const used = usedRowCols(raw_cells, slim);
+            if (used + 2 + displayCols(badge) <= dlim) {
+                appendAnsiStyledText(out, alloc, yi, used + 2, fold_st, badge);
+            }
+        }
+        return;
+    }
 
     var close_idx: ?usize = null;
-    var k: usize = lim;
+    var k: usize = slim;
     while (k > i + 1) {
         k -= 1;
         const cp = raw_cells[k].codepoint();
@@ -760,7 +842,15 @@ fn appendNormalizedHeaderAnsi(
         if (cp == ']') close_idx = k;
         break;
     }
-    const cidx = close_idx orelse return;
+    const cidx = close_idx orelse {
+        if (folded) {
+            const used = usedRowCols(raw_cells, slim);
+            if (used + 2 + displayCols(badge) <= dlim) {
+                appendAnsiStyledText(out, alloc, yi, used + 2, fold_st, badge);
+            }
+        }
+        return;
+    };
 
     var txt_start = i + 1;
     while (txt_start < cidx and raw_cells[txt_start].codepoint() == ' ') : (txt_start += 1) {}
@@ -779,12 +869,12 @@ fn appendNormalizedHeaderAnsi(
         cmd_len += n;
     }
 
-    appendAnsiBlanks(out, alloc, yi, 0, lim);
-    if (lim <= 4) return;
+    appendAnsiBlanks(out, alloc, yi, 0, dlim);
+    if (dlim <= 4) return;
     const dim_st: vaxis.Style = .{ .fg = DIM_BRACKET };
     const cmd_st: vaxis.Style = .{ .fg = badge_fg, .bold = true };
     appendAnsiStyledText(out, alloc, yi, 0, dim_st, "[ ");
-    const max_cols = lim -| 4;
+    const max_cols = dlim -| (4 + badge_reserve);
     const cmd_slice = cmd_buf[0..cmd_len];
     var shown_len: usize = 0;
     var shown_cols: usize = 0;
@@ -797,8 +887,11 @@ fn appendNormalizedHeaderAnsi(
     if (shown_len > 0) {
         appendAnsiStyledText(out, alloc, yi, 2, cmd_st, cmd_slice[0..shown_len]);
     }
-    if (2 + shown_cols + 1 < lim) {
+    if (2 + shown_cols + 1 < dlim) {
         appendAnsiStyledText(out, alloc, yi, 2 + shown_cols, dim_st, " ]");
+    }
+    if (folded and 2 + shown_cols + 4 < dlim) {
+        appendAnsiStyledText(out, alloc, yi, 2 + shown_cols + 4, fold_st, badge);
     }
 }
 
@@ -866,20 +959,22 @@ pub fn appendBlockRowAnsi(
     }
 
     if (info.is_start) {
-        const badge_fg = headerBadgeColor(blocks.findBySeq(info.block_seq), info.kind, blocks_cfg);
+        const rec_opt = blocks.findBySeq(info.block_seq);
+        const badge_fg = headerBadgeColor(rec_opt, info.kind, blocks_cfg);
+        const show_fold = blocks_cfg.fold.enabled and (if (rec_opt) |r| r.canFold() else false);
         if (computeHeaderLayout(raw_cells, cols, yi, is_scrolled, info)) |lay| {
-            appendNormalizedHeaderAnsi(out, alloc, yi, raw_cells, lay.fill_from, badge_fg);
             if (glass_blocks) {
                 appendAnsiBlanks(out, alloc, yi, lay.fill_from, lay.group_x);
             } else {
                 appendAnsiRule(out, alloc, yi, lay.fill_from, lay.group_x, bfg);
             }
-            appendCopyGroupAnsi(out, alloc, yi, lay.group_x, info.kind, info.block_seq, blocks, now_ms, glass_blocks);
+            appendNormalizedHeaderAnsi(out, alloc, yi, raw_cells, lay.fill_from, lay.group_x, badge_fg, info.folded, info.folded_lines);
+            appendCopyGroupAnsi(out, alloc, yi, lay.group_x, info.kind, info.block_seq, info.folded, show_fold, blocks, now_ms, glass_blocks);
             if (lay.target_end < cols and glass_blocks) {
                 appendAnsiBlanks(out, alloc, yi, lay.target_end, cols);
             }
         } else {
-            appendNormalizedHeaderAnsi(out, alloc, yi, raw_cells, cols, badge_fg);
+            appendNormalizedHeaderAnsi(out, alloc, yi, raw_cells, cols, cols, badge_fg, info.folded, info.folded_lines);
         }
     }
 }
@@ -916,7 +1011,7 @@ pub fn appendStickyHeaderAnsi(
     if (after_cmd < lay.group_x) {
         appendAnsiRule(out, alloc, 0, after_cmd, lay.group_x, bfg);
     }
-    appendCopyGroupAnsi(out, alloc, 0, lay.group_x, sticky.kind, sticky.block_seq, blocks, now_ms, false);
+    appendCopyGroupAnsi(out, alloc, 0, lay.group_x, sticky.kind, sticky.block_seq, false, false, blocks, now_ms, false);
 }
 
 pub const ResolvedCardTint = struct {
@@ -1107,9 +1202,9 @@ fn isFreeCapRow(info: RowBlockInfo) bool {
     return info.kind == .none or info.is_top_border or info.is_bottom_border;
 }
 
-fn isFreeCapRowAt(vblocks: *const core.blocks.ViewportBlocks, idx: usize, min_row: usize, max_row_excl: usize) bool {
+fn isFreeCapRowAt(dview: *const core.display_map.DisplayView, idx: usize, min_row: usize, max_row_excl: usize) bool {
     if (idx < min_row or idx >= max_row_excl) return false;
-    return isFreeCapRow(vblocks.rows[idx]);
+    return isFreeCapRow(dview.rows[idx].block);
 }
 
 /// Stage OSC 44200/44600 glass cards (`role=card`) and sticky glass header (`role=header`) for a pane's visible blocks.
@@ -1125,24 +1220,19 @@ pub fn stagePaneBlockLayers(
     has_above_fallback: bool,
 ) void {
     if (pane.vt.inAltScreen() or pane.vt.blocks.count == 0 or pane.width == 0 or pane.height == 0) return;
-    const rs = pane.getRenderState() catch return;
-    const row_slice = rs.row_data.slice();
-    const available_rows = @min(@as(usize, pane.height), row_slice.len);
-    if (available_rows == 0) return;
-
     const now_ms = core.compat.milliTimestamp();
-    const vblocks = pane.vt.getViewportBlocks(row_slice.items(.pin), available_rows, now_ms);
-    if (!vblocks.enabled) return;
+    const dview = pane.getDisplayView(now_ms, blocks_cfg.gap) catch return;
+    if (!dview.blocks_enabled or dview.row_count == 0) return;
 
-    const want_top = vblocks.has_above or has_above_fallback;
+    const want_top = dview.has_above or has_above_fallback;
     const want_bot = pane.isScrolled();
     const min_row: usize = if (want_top) 1 else 0;
-    const max_row_excl: usize = if (want_bot and vblocks.row_count > 0) vblocks.row_count - 1 else vblocks.row_count;
+    const max_row_excl: usize = if (want_bot and dview.row_count > 0) dview.row_count - 1 else dview.row_count;
 
     var card_idx: usize = 0;
     var r: usize = 0;
-    while (r < vblocks.row_count and card_idx < 12) {
-        const info = vblocks.rows[r];
+    while (r < dview.row_count and card_idx < 24) {
+        const info = dview.rows[r].block;
         if ((info.kind != .ok and info.kind != .failed and info.kind != .running) or info.is_top_border or info.is_bottom_border) {
             r += 1;
             continue;
@@ -1151,14 +1241,16 @@ pub fn stagePaneBlockLayers(
         const bseq = info.block_seq;
         const bkind = info.kind;
         var orig_bend = r;
-        while (orig_bend + 1 < vblocks.row_count) {
-            const nxt = vblocks.rows[orig_bend + 1];
-            if ((nxt.kind != .ok and nxt.kind != .failed and nxt.kind != .running) or
-                nxt.is_start or nxt.is_top_border or nxt.is_bottom_border or nxt.block_seq != bseq)
-            {
-                break;
+        if (!info.folded) {
+            while (orig_bend + 1 < dview.row_count) {
+                const nxt = dview.rows[orig_bend + 1].block;
+                if ((nxt.kind != .ok and nxt.kind != .failed and nxt.kind != .running) or
+                    nxt.is_start or nxt.is_top_border or nxt.is_bottom_border or nxt.block_seq != bseq)
+                {
+                    break;
+                }
+                orig_bend += 1;
             }
-            orig_bend += 1;
         }
 
         if (max_row_excl == 0 or orig_bend < min_row or orig_bstart >= max_row_excl) {
@@ -1174,28 +1266,28 @@ pub fn stagePaneBlockLayers(
             r = orig_bend + 1;
             continue;
         }
-        const header_visible = (bstart == orig_bstart) and vblocks.rows[bstart].is_start;
-        const has_divider = header_visible and bend > bstart and vblocks.rows[bstart].has_output;
-        const has_divider_row = has_divider and vblocks.rows[bstart].has_divider_row;
+        const header_visible = (bstart == orig_bstart) and dview.rows[bstart].block.is_start;
+        const has_divider = !info.folded and header_visible and bend > bstart and dview.rows[bstart].block.has_output;
+        const has_divider_row = has_divider and dview.rows[bstart].block.has_divider_row;
 
         var above_free: u8 = 0;
-        if (bstart > min_row and isFreeCapRowAt(vblocks, bstart - 1, min_row, max_row_excl)) {
-            above_free = if (bstart == min_row + 1 or isFreeCapRowAt(vblocks, bstart - 2, min_row, max_row_excl)) 2 else 1;
+        if (bstart > min_row and isFreeCapRowAt(dview, bstart - 1, min_row, max_row_excl)) {
+            above_free = if (bstart == min_row + 1 or isFreeCapRowAt(dview, bstart - 2, min_row, max_row_excl)) 2 else 1;
         }
         var below_free: u8 = 0;
-        if (bend + 1 < max_row_excl and isFreeCapRowAt(vblocks, bend + 1, min_row, max_row_excl)) {
-            below_free = if (bend + 2 >= max_row_excl or isFreeCapRowAt(vblocks, bend + 2, min_row, max_row_excl)) 2 else 1;
+        if (bend + 1 < max_row_excl and isFreeCapRowAt(dview, bend + 1, min_row, max_row_excl)) {
+            below_free = if (bend + 2 >= max_row_excl or isFreeCapRowAt(dview, bend + 2, min_row, max_row_excl)) 2 else 1;
         }
         const top_pct: i16 = if (bstart == 0)
-            (if (!vblocks.rows[0].is_start) 0 else -50)
+            (if (!dview.rows[0].block.is_start) 0 else -50)
         else if (above_free >= 2)
             -50
         else if (above_free == 1)
             -20
         else
             0;
-        const bot_pct: i16 = if (bend + 1 >= vblocks.row_count)
-            (if (!vblocks.rows[bend].is_end) 0 else 50)
+        const bot_pct: i16 = if (bend + 1 >= dview.row_count)
+            (if (!dview.rows[bend].block.is_end) 0 else 50)
         else if (below_free >= 2)
             50
         else if (below_free == 1)
@@ -1230,7 +1322,7 @@ pub fn stagePaneBlockLayers(
     var pstart: ?usize = null;
     var pend: usize = 0;
     for (min_row..max_row_excl) |pr| {
-        const info = vblocks.rows[pr];
+        const info = dview.rows[pr].block;
         if (info.kind == .active_prompt and info.prompt_framed and !info.is_top_border and !info.is_bottom_border) {
             if (pstart == null) pstart = pr;
             pend = pr;
@@ -1256,12 +1348,15 @@ pub fn stagePaneBlockLayers(
     _ = allocator;
 }
 
-fn hitTestGroup(local_x: u16, group_x: usize, block_seq: u32, row_y: u16) ?HitButton {
+fn hitTestGroup(local_x: u16, group_x: usize, block_seq: u32, row_y: u16, fold_enabled: bool) ?HitButton {
     if (local_x >= group_x and local_x < group_x + 3) {
         return .{ .kind = .cmd, .block_seq = block_seq, .row_y = row_y };
     }
-    if (local_x >= group_x + 4 and local_x < group_x + WIDGET_WIDTH) {
+    if (local_x >= group_x + 4 and local_x < group_x + 7) {
         return .{ .kind = .out, .block_seq = block_seq, .row_y = row_y };
+    }
+    if (fold_enabled and local_x >= group_x + 8 and local_x < group_x + WIDGET_WIDTH) {
+        return .{ .kind = .fold, .block_seq = block_seq, .row_y = row_y };
     }
     return null;
 }
@@ -1271,59 +1366,71 @@ pub const BlockHoverHit = struct {
     button: ?HitButton = null,
 };
 
-/// Hit-test both the command block and its copy buttons in a single viewport lookup.
-pub fn hitTestBlockAndButton(pane: *Pane, local_x: u16, local_y: u16, now_ms: i64) BlockHoverHit {
+/// Hit-test both the command block and its copy/fold buttons via DisplayView.
+pub fn hitTestBlockAndButton(
+    pane: *Pane,
+    local_x: u16,
+    local_y: u16,
+    now_ms: i64,
+    blocks_cfg: *const core.config.Config.BlocksConfig,
+) BlockHoverHit {
     if (pane.vt.inAltScreen() or pane.vt.blocks.count == 0) return .{};
     if (local_x >= pane.width or local_y >= pane.height) return .{};
     const rs = pane.getRenderState() catch return .{};
-    const row_slice = rs.row_data.slice();
-    const available_rows = @min(@as(usize, pane.height), row_slice.len);
-    if (local_y >= available_rows) return .{};
-
-    const vblocks = pane.vt.getViewportBlocks(row_slice.items(.pin), available_rows, now_ms);
-    if (!vblocks.enabled) return .{};
+    const dview = pane.getDisplayView(now_ms, blocks_cfg.gap) catch return .{};
+    if (!dview.blocks_enabled or local_y >= dview.row_count) return .{};
 
     const cols = @min(@as(usize, pane.width), @as(usize, rs.cols));
     const is_scrolled = pane.isScrolled();
     var out: BlockHoverHit = .{};
 
     if (local_y == 0) {
-        if (vblocks.sticky) |sticky| {
+        if (dview.sticky) |sticky| {
             out.block_seq = sticky.block_seq;
+            const sticky_fold = blocks_cfg.fold.enabled and (if (pane.vt.blocks.findBySeq(sticky.block_seq)) |r| r.canFold() else false);
             if (computeStickyLayout(cols, is_scrolled)) |lay| {
-                out.button = hitTestGroup(local_x, lay.group_x, sticky.block_seq, 0);
+                out.button = hitTestGroup(local_x, lay.group_x, sticky.block_seq, 0, sticky_fold);
             }
             return out;
         }
     }
 
     const yi: usize = local_y;
-    const info = vblocks.rows[yi];
+    const drow = dview.rows[yi];
+    const info = drow.block;
     if (!info.is_top_border and !info.is_bottom_border and
         (info.kind == .ok or info.kind == .failed or info.kind == .running))
     {
         out.block_seq = info.block_seq;
     }
-    if (info.is_start) {
-        const raw_cells = row_slice.items(.cells)[yi].slice().items(.raw);
+    if (info.is_start and drow.kind == .buffer) {
+        const raw_cells: []const pagepkg.Cell = if (drow.rs_row_idx) |ri| blk: {
+            const rs_rows = rs.row_data.slice();
+            break :blk if (ri < rs_rows.len) rs_rows.items(.cells)[ri].slice().items(.raw) else &.{};
+        } else if (drow.pin) |p| p.cells(.all) else &.{};
+        const can_fold = blocks_cfg.fold.enabled and (if (pane.vt.blocks.findBySeq(info.block_seq)) |r| r.canFold() else false);
+
         if (computeHeaderLayout(raw_cells, cols, yi, is_scrolled, info)) |lay| {
-            out.button = hitTestGroup(local_x, lay.group_x, info.block_seq, local_y);
+            out.button = hitTestGroup(local_x, lay.group_x, info.block_seq, local_y, can_fold);
             if (out.button) |hb| {
                 if (out.block_seq == 0) out.block_seq = hb.block_seq;
             }
+        }
+        if (out.button == null and can_fold and blocks_cfg.fold.click_header and info.block_seq != 0) {
+            out.button = .{ .kind = .fold, .block_seq = info.block_seq, .row_y = local_y };
         }
     }
     return out;
 }
 
 /// Return the `block_seq` of any visible command block row (header or output) under `(local_x, local_y)`.
-pub fn hitTestBlock(pane: *Pane, local_x: u16, local_y: u16, now_ms: i64) u32 {
-    return hitTestBlockAndButton(pane, local_x, local_y, now_ms).block_seq;
+pub fn hitTestBlock(pane: *Pane, local_x: u16, local_y: u16, now_ms: i64, blocks_cfg: *const core.config.Config.BlocksConfig) u32 {
+    return hitTestBlockAndButton(pane, local_x, local_y, now_ms, blocks_cfg).block_seq;
 }
 
-/// Hit-test pane-local coordinates `(local_x, local_y)` against visible `[ 󰆍 | 󰆏 ]` copy buttons.
-pub fn hitTestButton(pane: *Pane, local_x: u16, local_y: u16, now_ms: i64) ?HitButton {
-    return hitTestBlockAndButton(pane, local_x, local_y, now_ms).button;
+/// Hit-test pane-local coordinates `(local_x, local_y)` against visible `[ 󰆍 | 󰆏 | ▾ ]` buttons.
+pub fn hitTestButton(pane: *Pane, local_x: u16, local_y: u16, now_ms: i64, blocks_cfg: *const core.config.Config.BlocksConfig) ?HitButton {
+    return hitTestBlockAndButton(pane, local_x, local_y, now_ms, blocks_cfg).button;
 }
 
 /// Extract the command text for a clicked command-copy button.
@@ -1333,7 +1440,12 @@ pub fn extractBlockCommand(allocator: std.mem.Allocator, pane: *Pane, hit: HitBu
         if (c.len > 0) return allocator.dupe(u8, c);
     }
     const screen = pane.vt.terminal.screens.active;
-    const pin = screen.pages.pin(.{ .viewport = .{ .x = 0, .y = hit.row_y } }) orelse return allocator.dupe(u8, "");
+    const pin = blk: {
+        if (pane.vt.blocks.findBySeq(hit.block_seq)) |rec| {
+            if (rec.validPromptPin()) |pp| break :blk pp;
+        }
+        break :blk screen.pages.pin(.{ .viewport = .{ .x = 0, .y = hit.row_y } }) orelse return allocator.dupe(u8, "");
+    };
     const sel = screen.selectLine(.{ .pin = pin }) orelse return allocator.dupe(u8, "");
     const text_z = try screen.selectionString(allocator, .{ .sel = sel, .trim = true });
     defer allocator.free(text_z);
@@ -1341,10 +1453,18 @@ pub fn extractBlockCommand(allocator: std.mem.Allocator, pane: *Pane, hit: HitBu
     return allocator.dupe(u8, trimmed);
 }
 
-/// Extract the full output text (including scrollback) for a clicked output-copy button.
+/// Extract the full output text (including scrollback and hidden folded output) for a block.
 pub fn extractBlockOutput(allocator: std.mem.Allocator, pane: *Pane, hit: HitButton) ![]u8 {
     const screen = pane.vt.terminal.screens.active;
-    const click_pin = screen.pages.pin(.{ .viewport = .{ .x = 0, .y = hit.row_y } }) orelse return allocator.dupe(u8, "");
+    const click_pin = blk: {
+        if (pane.vt.blocks.findBySeq(hit.block_seq)) |rec| {
+            if (rec.validPromptPin()) |pp| break :blk pp;
+        }
+        if (pane.getDisplayView(core.compat.milliTimestamp(), pane.vt.blocks.gap)) |dv| {
+            if (dv.pinAt(hit.row_y)) |dp| break :blk dp;
+        } else |_| {}
+        break :blk screen.pages.pin(.{ .viewport = .{ .x = 0, .y = hit.row_y } }) orelse return allocator.dupe(u8, "");
+    };
 
     // Locate the first output row: if clicked on the command `.prompt` header, step down below it.
     var probe_pin = click_pin;

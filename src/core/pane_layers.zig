@@ -68,6 +68,8 @@ pub const PaneViewport = struct {
     parent_layer: FixedStr(32) = .{},
     z_underlay_override: ?i16 = null,
     z_overlay_override: ?i16 = null,
+    projected_dy: i32 = 0,
+    hide_cursor_layers: bool = false,
     vt_gen: u64 = 0,
 };
 
@@ -1372,11 +1374,13 @@ pub fn computeOuterPlacement(
     occluders: []const Rect,
 ) ?OuterPlacement {
     if (!layer.active or !layer.vis or vp.w == 0 or vp.h == 0) return null;
+    if (vp.hide_cursor_layers) return null;
 
-    const local_y: i64 = if (layer.has_anchor_srow and !layer.pin)
+    const base_y: i64 = if (layer.has_anchor_srow and !layer.pin)
         layer.anchor_srow - vp.viewport_top
     else
         @as(i64, layer.ry);
+    const local_y: i64 = base_y + vp.projected_dy;
     const local_x: i64 = @as(i64, layer.rx);
     const raw_w: i64 = if (layer.rw > 0) @as(i64, layer.rw) else @as(i64, vp.w);
     const raw_h: i64 = @max(@as(i64, 1), @as(i64, layer.rh));

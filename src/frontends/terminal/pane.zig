@@ -482,8 +482,93 @@ pub const Pane = struct {
         return self.vt.getRenderState();
     }
 
+    /// Return the canonical DisplayView for this pane (folding + visual scroll aware).
+    pub fn getDisplayView(self: *Pane, now_ms: i64, block_gap: u8) !*const core.display_map.DisplayView {
+        const rs = try self.vt.getRenderState();
+        const rows = rs.row_data.slice();
+        const available = @min(@as(usize, self.height), rows.len);
+        return self.vt.getDisplayView(rows.items(.pin), available, now_ms, block_gap);
+    }
+
+    fn syncGhosttyScrollIntoVisual(self: *Pane) void {
+        if (self.vt.inAltScreen()) return;
+        const screen = self.vt.terminal.screens.active;
+        if (screen.viewportIsBottom()) return;
+        // Count buffer rows below Ghostty's current viewport bottom before resetting viewport.
+        const rs = self.vt.getRenderState() catch {
+            self.vt.terminal.scrollViewport(.bottom);
+            return;
+        };
+        const rows = rs.row_data.slice();
+        if (rows.len > 0) {
+            var below: usize = 0;
+            var it = rows.items(.pin)[rows.len - 1].rowIterator(.right_down, null);
+            _ = it.next();
+            while (it.next()) |_| below += 1;
+            self.vt.visual_scroll_offset = below;
+        }
+        self.vt.terminal.scrollViewport(.bottom);
+    }
+
+    pub fn toggleBlockFold(self: *Pane, seq: u32) bool {
+        if (self.vt.inAltScreen()) return false;
+        const rec = self.vt.blocks.findBySeq(seq) orelse return false;
+        if (!rec.canFold()) return false;
+        self.syncGhosttyScrollIntoVisual();
+        if (!self.vt.blocks.toggleFold(seq)) return false;
+        if (!self.vt.blocks.hasAnyFolded()) {
+            self.vt.visual_scroll_offset = 0;
+        } else if (self.vt.visual_scroll_offset > 0) {
+            self.vt.invalidateDisplayView();
+            if (self.getDisplayView(core.compat.milliTimestamp(), self.vt.blocks.gap)) |dv| {
+                if (self.vt.visual_scroll_offset > dv.max_scroll_offset) {
+                    self.vt.visual_scroll_offset = dv.max_scroll_offset;
+                }
+            } else |_| {}
+        }
+        self.vt.invalidateDisplayView();
+        self.vt.invalidateRenderState();
+        self.vt_gen +%= 1;
+        return true;
+    }
+
+    pub fn foldAllBlocks(self: *Pane) bool {
+        if (self.vt.inAltScreen()) return false;
+        if (!self.vt.blocks.foldAll()) return false;
+        self.syncGhosttyScrollIntoVisual();
+        if (self.vt.visual_scroll_offset > 0) {
+            self.vt.invalidateDisplayView();
+            if (self.getDisplayView(core.compat.milliTimestamp(), self.vt.blocks.gap)) |dv| {
+                if (self.vt.visual_scroll_offset > dv.max_scroll_offset) {
+                    self.vt.visual_scroll_offset = dv.max_scroll_offset;
+                }
+            } else |_| {}
+        }
+        self.vt.invalidateDisplayView();
+        self.vt.invalidateRenderState();
+        self.vt_gen +%= 1;
+        return true;
+    }
+
+    pub fn unfoldAllBlocks(self: *Pane) bool {
+        if (self.vt.inAltScreen()) return false;
+        if (!self.vt.blocks.unfoldAll()) return false;
+        self.vt.visual_scroll_offset = 0;
+        self.vt.invalidateDisplayView();
+        self.vt.invalidateRenderState();
+        self.vt_gen +%= 1;
+        return true;
+    }
+
     /// Get cursor position relative to screen
     pub fn getCursorPos(self: *Pane) struct { x: u16, y: u16 } {
+        if (!self.vt.inAltScreen() and (self.vt.blocks.hasAnyFolded() or self.vt.visual_scroll_offset > 0)) {
+            if (self.getDisplayView(core.compat.milliTimestamp(), self.vt.blocks.gap)) |dv| {
+                if (dv.cursor_display_y) |dy| {
+                    return .{ .x = self.x + dv.cursor_x, .y = self.y + dy };
+                }
+            } else |_| {}
+        }
         const cursor = self.vt.getCursor();
         return .{ .x = self.x + cursor.x, .y = self.y + cursor.y };
     }
@@ -494,7 +579,13 @@ pub const Pane = struct {
     }
 
     pub fn isCursorVisible(self: *Pane) bool {
-        return self.vt.isCursorVisible();
+        if (!self.vt.isCursorVisible()) return false;
+        if (!self.vt.inAltScreen() and (self.vt.blocks.hasAnyFolded() or self.vt.visual_scroll_offset > 0)) {
+            if (self.getDisplayView(core.compat.milliTimestamp(), self.vt.blocks.gap)) |dv| {
+                if (dv.cursor_display_y == null) return false;
+            } else |_| {}
+        }
+        return true;
     }
 
     /// Get current working directory (from OSC 7)
@@ -519,34 +610,73 @@ pub const Pane = struct {
 
     /// Scroll up by given number of lines
     pub fn scrollUp(self: *Pane, lines: u32) void {
+        if (!self.vt.inAltScreen() and (self.vt.blocks.hasAnyFolded() or self.vt.visual_scroll_offset > 0)) {
+            self.syncGhosttyScrollIntoVisual();
+            self.vt.visual_scroll_offset +|= @as(usize, lines);
+            self.vt.invalidateDisplayView();
+            if (self.getDisplayView(core.compat.milliTimestamp(), self.vt.blocks.gap)) |dv| {
+                if (self.vt.visual_scroll_offset > dv.max_scroll_offset) {
+                    self.vt.visual_scroll_offset = dv.max_scroll_offset;
+                    self.vt.invalidateDisplayView();
+                }
+            } else |_| {}
+            self.vt.invalidateRenderState();
+            self.vt_gen +%= 1;
+            return;
+        }
         self.vt.terminal.scrollViewport(.{ .delta = -@as(isize, @intCast(lines)) });
+        self.vt.invalidateDisplayView();
         self.vt.invalidateRenderState();
         self.vt_gen +%= 1;
     }
 
     /// Scroll down by given number of lines
     pub fn scrollDown(self: *Pane, lines: u32) void {
+        if (!self.vt.inAltScreen() and (self.vt.blocks.hasAnyFolded() or self.vt.visual_scroll_offset > 0)) {
+            self.vt.visual_scroll_offset -|= @as(usize, lines);
+            self.vt.invalidateDisplayView();
+            self.vt.invalidateRenderState();
+            self.vt_gen +%= 1;
+            return;
+        }
         self.vt.terminal.scrollViewport(.{ .delta = @as(isize, @intCast(lines)) });
+        self.vt.invalidateDisplayView();
         self.vt.invalidateRenderState();
         self.vt_gen +%= 1;
     }
 
     /// Scroll to top of history
     pub fn scrollToTop(self: *Pane) void {
+        if (!self.vt.inAltScreen() and self.vt.blocks.hasAnyFolded()) {
+            self.syncGhosttyScrollIntoVisual();
+            self.vt.visual_scroll_offset = 100_000;
+            self.vt.invalidateDisplayView();
+            if (self.getDisplayView(core.compat.milliTimestamp(), self.vt.blocks.gap)) |dv| {
+                self.vt.visual_scroll_offset = dv.max_scroll_offset;
+                self.vt.invalidateDisplayView();
+            } else |_| {}
+            self.vt.invalidateRenderState();
+            self.vt_gen +%= 1;
+            return;
+        }
         self.vt.terminal.scrollViewport(.top);
+        self.vt.invalidateDisplayView();
         self.vt.invalidateRenderState();
         self.vt_gen +%= 1;
     }
 
     /// Scroll to bottom (current output)
     pub fn scrollToBottom(self: *Pane) void {
+        self.vt.visual_scroll_offset = 0;
         self.vt.terminal.scrollViewport(.bottom);
+        self.vt.invalidateDisplayView();
         self.vt.invalidateRenderState();
         self.vt_gen +%= 1;
     }
 
     /// Check if we're scrolled (not at bottom)
     pub fn isScrolled(self: *Pane) bool {
+        if (self.vt.visual_scroll_offset > 0) return true;
         return !self.vt.terminal.screens.active.viewportIsBottom();
     }
 

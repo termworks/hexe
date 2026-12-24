@@ -9,6 +9,7 @@ pub const CopyButtonKind = enum(u8) {
     none,
     cmd,
     out,
+    fold,
 };
 
 /// Metadata for one OSC 133 command block.
@@ -20,11 +21,25 @@ pub const BlockRecord = struct {
     running: bool = false,
     finished: bool = false,
     framed: bool = false,
+    folded: bool = false,
+    fold_hint: bool = false,
+    prompt_pin: ?*ghostty.PageList.Pin = null,
+    output_lines: u32 = 0,
     cmd_buf: [MAX_CMD_BYTES]u8 = undefined,
     cmd_len: u16 = 0,
 
     pub fn cmd(self: *const BlockRecord) []const u8 {
         return self.cmd_buf[0..self.cmd_len];
+    }
+
+    pub fn validPromptPin(self: *const BlockRecord) ?ghostty.PageList.Pin {
+        const tp = self.prompt_pin orelse return null;
+        if (tp.garbage) return null;
+        return tp.*;
+    }
+
+    pub fn canFold(self: *const BlockRecord) bool {
+        return self.running or (self.finished and self.output_lines > 0);
     }
 
     pub fn durationMs(self: *const BlockRecord, now_ms: i64) i64 {
@@ -52,12 +67,53 @@ pub const BlockTracker = struct {
     copied_btn: CopyButtonKind = .none,
     copied_until_ms: i64 = 0,
     pending_prompt_frame: bool = false,
+    pending_fold_hint: bool = false,
+    respect_fold_hint: bool = true,
+    auto_fold_lines: u32 = 0,
+    gap: u8 = 1,
+    fold_gen: u64 = 0,
+    clear_floor_pin: ?*ghostty.PageList.Pin = null,
     osc_state: Osc133ScanState = .ground,
     osc_buf: [128]u8 = undefined,
     osc_len: u8 = 0,
     osc_overflow: bool = false,
 
+    pub fn untrackAllPins(self: *BlockTracker, screen: ?*ghostty.Screen) void {
+        const limit = @min(self.count, MAX_BLOCKS);
+        for (0..limit) |i| {
+            untrackSlotPin(&self.ring[i], screen);
+        }
+        if (self.clear_floor_pin) |cp| {
+            if (screen) |sc| sc.pages.untrackPin(cp);
+            self.clear_floor_pin = null;
+        }
+    }
+
+    pub fn markClearFloor(self: *BlockTracker, screen: ?*ghostty.Screen) void {
+        const sc = screen orelse return;
+        if (self.clear_floor_pin) |old| {
+            sc.pages.untrackPin(old);
+            self.clear_floor_pin = null;
+        }
+        const p = sc.pages.pin(.{ .active = .{ .x = 0, .y = 0 } }) orelse return;
+        self.clear_floor_pin = sc.pages.trackPin(p) catch null;
+        self.fold_gen +%= 1;
+    }
+
+    pub fn validClearFloorPin(self: *const BlockTracker) ?ghostty.PageList.Pin {
+        const tp = self.clear_floor_pin orelse return null;
+        if (tp.garbage) return null;
+        return tp.*;
+    }
+
+    pub fn resetWithScreen(self: *BlockTracker, screen: ?*ghostty.Screen) void {
+        self.untrackAllPins(screen);
+        self.reset();
+    }
+
     pub fn reset(self: *BlockTracker) void {
+        for (&self.ring) |*slot| slot.prompt_pin = null;
+        self.clear_floor_pin = null;
         self.count = 0;
         self.hover_block_seq = 0;
         self.hover_seq = 0;
@@ -66,13 +122,28 @@ pub const BlockTracker = struct {
         self.copied_btn = .none;
         self.copied_until_ms = 0;
         self.pending_prompt_frame = false;
+        self.pending_fold_hint = false;
+        self.fold_gen +%= 1;
         self.osc_state = .ground;
         self.osc_len = 0;
         self.osc_overflow = false;
     }
 
-    /// Scan raw PTY bytes for `OSC 133;A` `frame=1` prompt-framing hints.
-    pub fn scanOsc133A(self: *BlockTracker, data: []const u8) void {
+    fn untrackSlotPin(slot: *BlockRecord, screen: ?*ghostty.Screen) void {
+        if (slot.prompt_pin) |tp| {
+            if (screen) |sc| sc.pages.untrackPin(tp);
+            slot.prompt_pin = null;
+        }
+    }
+
+    fn trackCursorRowPin(screen: ?*ghostty.Screen) ?*ghostty.PageList.Pin {
+        const sc = screen orelse return null;
+        const p = sc.pages.pin(.{ .active = .{ .x = 0, .y = sc.cursor.y } }) orelse return null;
+        return sc.pages.trackPin(p) catch null;
+    }
+
+    /// Scan raw PTY bytes for `OSC 133;A` / `OSC 133;C` `frame=1` and `fold=1` hints.
+    pub fn scanOsc133(self: *BlockTracker, data: []const u8) void {
         for (data) |b| {
             switch (self.osc_state) {
                 .ground => {
@@ -118,71 +189,252 @@ pub const BlockTracker = struct {
         }
     }
 
+    pub fn scanOsc133A(self: *BlockTracker, data: []const u8) void {
+        self.scanOsc133(data);
+    }
+
     fn finishOsc133Scan(self: *BlockTracker) void {
         const body = self.osc_buf[0..self.osc_len];
-        if (!std.mem.startsWith(u8, body, "133;A")) return;
-        if (body.len > 5 and body[5] != ';') return;
-        var has_frame = false;
-        var is_secondary = false;
-        if (body.len > 6) {
-            var it = std.mem.splitScalar(u8, body[6..], ';');
-            while (it.next()) |tok| {
-                if (std.mem.eql(u8, tok, "frame=1")) has_frame = true;
-                if (std.mem.eql(u8, tok, "k=s")) is_secondary = true;
+        if (std.mem.startsWith(u8, body, "133;A") and (body.len == 5 or body[5] == ';')) {
+            var has_frame = false;
+            var has_fold = false;
+            var is_secondary = false;
+            if (body.len > 6) {
+                var it = std.mem.splitScalar(u8, body[6..], ';');
+                while (it.next()) |tok| {
+                    if (std.mem.eql(u8, tok, "frame=1")) has_frame = true;
+                    if (std.mem.eql(u8, tok, "fold=1")) has_fold = true;
+                    if (std.mem.eql(u8, tok, "k=s")) is_secondary = true;
+                }
             }
+            if (!is_secondary) {
+                self.pending_prompt_frame = has_frame;
+                self.pending_fold_hint = has_fold;
+            }
+            return;
         }
-        if (!is_secondary) {
-            self.pending_prompt_frame = has_frame;
+        if (std.mem.startsWith(u8, body, "133;C") and (body.len == 5 or body[5] == ';')) {
+            if (body.len > 6) {
+                var it = std.mem.splitScalar(u8, body[6..], ';');
+                while (it.next()) |tok| {
+                    if (std.mem.eql(u8, tok, "fold=1")) {
+                        self.pending_fold_hint = true;
+                        break;
+                    }
+                }
+            }
         }
     }
 
-    pub fn onPromptStart(self: *BlockTracker, seq: u32) void {
+    pub fn onPromptStart(self: *BlockTracker, seq: u32, primary_screen: ?*ghostty.Screen) void {
         if (self.count > 0) {
             const prev = self.newestMut().?;
             if (!prev.running and !prev.finished) {
                 prev.seq = seq;
                 prev.framed = self.pending_prompt_frame;
+                prev.fold_hint = self.pending_fold_hint;
+                self.pending_fold_hint = false;
+                untrackSlotPin(prev, primary_screen);
+                prev.prompt_pin = trackCursorRowPin(primary_screen);
                 return;
+            }
+            if (prev.running) {
+                prev.running = false;
+                prev.finished = true;
+                if (primary_screen) |sc| {
+                    const next_pin = sc.pages.pin(.{ .active = .{ .x = 0, .y = sc.cursor.y } });
+                    prev.output_lines = countOutputLines(prev, next_pin, sc);
+                }
             }
         }
         const slot = &self.ring[self.count % MAX_BLOCKS];
-        slot.* = .{ .seq = seq, .framed = self.pending_prompt_frame };
+        untrackSlotPin(slot, primary_screen);
+        slot.* = .{
+            .seq = seq,
+            .framed = self.pending_prompt_frame,
+            .fold_hint = self.pending_fold_hint,
+            .prompt_pin = trackCursorRowPin(primary_screen),
+        };
+        self.pending_fold_hint = false;
         self.count += 1;
     }
 
-    pub fn onOutputStart(self: *BlockTracker, command: []const u8, now_ms: i64) void {
+    pub fn onOutputStart(self: *BlockTracker, command: []const u8, now_ms: i64, primary_screen: ?*ghostty.Screen) void {
         if (self.count == 0) {
             const slot = &self.ring[0];
-            slot.* = .{};
+            untrackSlotPin(slot, primary_screen);
+            slot.* = .{
+                .seq = 1,
+                .prompt_pin = trackCursorRowPin(primary_screen),
+            };
             self.count = 1;
         }
         const cur = self.newestMut().?;
         if (cur.finished) {
+            const next_seq = cur.seq +% 1;
             const slot = &self.ring[self.count % MAX_BLOCKS];
-            slot.* = .{};
+            untrackSlotPin(slot, primary_screen);
+            slot.* = .{
+                .seq = if (next_seq == 0) 1 else next_seq,
+                .prompt_pin = trackCursorRowPin(primary_screen),
+            };
             self.count += 1;
         }
         const active = self.newestMut().?;
+        if (active.prompt_pin == null) {
+            active.prompt_pin = trackCursorRowPin(primary_screen);
+        }
+        if (self.pending_fold_hint) {
+            active.fold_hint = true;
+            self.pending_fold_hint = false;
+        }
+        if (active.fold_hint and self.respect_fold_hint and !active.folded) {
+            active.folded = true;
+            self.fold_gen +%= 1;
+        }
         active.running = true;
         active.finished = false;
         active.started_ms = now_ms;
+        active.output_lines = 0;
         const n = @min(command.len, active.cmd_buf.len);
         if (n > 0) @memcpy(active.cmd_buf[0..n], command[0..n]);
         active.cmd_len = @intCast(n);
     }
 
-    pub fn onCommandEnd(self: *BlockTracker, exit_code: ?i32, now_ms: i64) void {
+    pub fn onCommandEnd(self: *BlockTracker, exit_code: ?i32, now_ms: i64, primary_screen: ?*ghostty.Screen) void {
         if (self.count == 0) return;
         const cur = self.newestMut().?;
         cur.running = false;
         cur.finished = true;
         cur.ended_ms = now_ms;
         cur.exit_code = exit_code;
+        if (primary_screen) |sc| {
+            cur.output_lines = countOutputLines(cur, null, sc);
+        }
+        if (self.auto_fold_lines > 0 and cur.output_lines >= self.auto_fold_lines and !cur.folded) {
+            cur.folded = true;
+            self.fold_gen +%= 1;
+        }
+    }
+
+    pub fn recomputeOutputLines(self: *BlockTracker, primary_screen: *ghostty.Screen) void {
+        const limit = @min(self.count, MAX_BLOCKS);
+        var next_prompt: ?ghostty.PageList.Pin = null;
+        for (0..limit) |i| {
+            const pos = (self.count - 1 - i) % MAX_BLOCKS;
+            const rec = &self.ring[pos];
+            if (rec.running or rec.finished) {
+                rec.output_lines = countOutputLines(rec, next_prompt, primary_screen);
+            }
+            if (rec.validPromptPin()) |pp| {
+                next_prompt = pp;
+            }
+        }
+    }
+
+    pub fn refreshRunningOutputLines(self: *BlockTracker, primary_screen: *ghostty.Screen) void {
+        const cur = self.newestMut() orelse return;
+        if (!cur.running) return;
+        const new_lines = countOutputLines(cur, null, primary_screen);
+        if (new_lines != cur.output_lines) {
+            cur.output_lines = new_lines;
+        }
+    }
+
+    pub fn toggleFold(self: *BlockTracker, seq: u32) bool {
+        const rec = self.findMutBySeq(seq) orelse return false;
+        if (!rec.canFold()) return false;
+        rec.folded = !rec.folded;
+        self.fold_gen +%= 1;
+        return true;
+    }
+
+    pub fn setFold(self: *BlockTracker, seq: u32, folded: bool) bool {
+        const rec = self.findMutBySeq(seq) orelse return false;
+        if (!rec.canFold()) return false;
+        if (rec.folded == folded) return false;
+        rec.folded = folded;
+        self.fold_gen +%= 1;
+        return true;
+    }
+
+    pub fn foldAll(self: *BlockTracker) bool {
+        const limit = @min(self.count, MAX_BLOCKS);
+        var changed = false;
+        for (0..limit) |i| {
+            const pos = (self.count - 1 - i) % MAX_BLOCKS;
+            const rec = &self.ring[pos];
+            if (!rec.canFold()) continue;
+            if (rec.output_lines == 0) continue;
+            if (!rec.folded) {
+                rec.folded = true;
+                changed = true;
+            }
+        }
+        if (changed) self.fold_gen +%= 1;
+        return changed;
+    }
+
+    pub fn unfoldAll(self: *BlockTracker) bool {
+        const limit = @min(self.count, MAX_BLOCKS);
+        var changed = false;
+        for (0..limit) |i| {
+            const pos = (self.count - 1 - i) % MAX_BLOCKS;
+            const rec = &self.ring[pos];
+            if (rec.folded) {
+                rec.folded = false;
+                changed = true;
+            }
+        }
+        if (changed) self.fold_gen +%= 1;
+        return changed;
+    }
+
+    pub fn hasAnyFolded(self: *const BlockTracker) bool {
+        const limit = @min(self.count, MAX_BLOCKS);
+        for (0..limit) |i| {
+            if (self.fromNewest(i)) |rec| {
+                if (rec.folded) return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn newestFoldableSeq(self: *const BlockTracker) u32 {
+        const limit = @min(self.count, MAX_BLOCKS);
+        for (0..limit) |i| {
+            if (self.fromNewest(i)) |rec| {
+                if (rec.canFold()) return rec.seq;
+            }
+        }
+        return 0;
+    }
+
+    pub fn findByPromptPin(self: *const BlockTracker, pin: ghostty.PageList.Pin) ?*const BlockRecord {
+        const limit = @min(self.count, MAX_BLOCKS);
+        for (0..limit) |i| {
+            if (self.fromNewest(i)) |rec| {
+                if (rec.validPromptPin()) |pp| {
+                    if (pp.node == pin.node and pp.y == pin.y) return rec;
+                }
+            }
+        }
+        return null;
     }
 
     fn newestMut(self: *BlockTracker) ?*BlockRecord {
         if (self.count == 0) return null;
         return &self.ring[(self.count - 1) % MAX_BLOCKS];
+    }
+
+    pub fn findMutBySeq(self: *BlockTracker, seq: u32) ?*BlockRecord {
+        if (seq == 0) return null;
+        const limit = @min(self.count, MAX_BLOCKS);
+        for (0..limit) |i| {
+            const pos = (self.count - 1 - i) % MAX_BLOCKS;
+            if (self.ring[pos].seq == seq) return &self.ring[pos];
+        }
+        return null;
     }
 
     /// Return the `idx_from_newest`-th block (`0` = newest), or null if evicted/absent.
@@ -323,6 +575,8 @@ pub const RowBlockInfo = struct {
     has_bottom_row: bool = false,
     is_bottom_border: bool = false,
     prompt_framed: bool = false,
+    folded: bool = false,
+    folded_lines: u32 = 0,
     exit_code: ?i32 = null,
     duration_ms: i64 = 0,
 };
@@ -358,6 +612,43 @@ pub fn rowIsBlank(pin: ghostty.PageList.Pin) bool {
         return false;
     }
     return true;
+}
+
+/// Count non-trailing-blank output rows strictly below `rec`'s prompt header.
+pub fn countOutputLines(
+    rec: *const BlockRecord,
+    stop_prompt: ?ghostty.PageList.Pin,
+    primary: *ghostty.Screen,
+) u32 {
+    const start_pin = rec.validPromptPin() orelse return rec.output_lines;
+    const cursor_pin = primary.pages.pin(.{ .active = .{ .x = 0, .y = primary.cursor.y } });
+    var it = start_pin.rowIterator(.right_down, null);
+    _ = it.next(); // skip header row itself
+
+    var seen_rows: u32 = 0;
+    var last_nonblank: u32 = 0;
+    var first_nonblank: u32 = 0;
+    var steps: u32 = 0;
+    while (it.next()) |pin| {
+        if (stop_prompt) |sp| {
+            if (pin.node == sp.node and pin.y == sp.y) break;
+        }
+        if (pin.rowAndCell().row.semantic_prompt == .prompt) break;
+        seen_rows += 1;
+        if (!rowIsBlank(pin)) {
+            if (first_nonblank == 0) first_nonblank = seen_rows;
+            last_nonblank = seen_rows;
+        }
+        if (stop_prompt == null and !rec.finished) {
+            if (cursor_pin) |cp| {
+                if (pin.node == cp.node and pin.y == cp.y) break;
+            }
+        }
+        steps += 1;
+        if (steps >= 100_000) break;
+    }
+    if (last_nonblank == 0) return 0;
+    return last_nonblank - first_nonblank + 1;
 }
 
 fn isBlockKind(kind: RowKind) bool {
@@ -664,13 +955,13 @@ pub fn formatBadge(buf: *[48]u8, kind: RowKind, exit_code: ?i32, duration_ms: i6
 
 test "block tracker records OSC 133 lifecycle and badges" {
     var tracker: BlockTracker = .{};
-    tracker.onPromptStart(1);
-    tracker.onOutputStart("echo hi", 1000);
-    tracker.onCommandEnd(0, 1042);
-    tracker.onPromptStart(2);
-    tracker.onOutputStart("false", 2000);
-    tracker.onCommandEnd(1, 2005);
-    tracker.onPromptStart(3);
+    tracker.onPromptStart(1, null);
+    tracker.onOutputStart("echo hi", 1000, null);
+    tracker.onCommandEnd(0, 1042, null);
+    tracker.onPromptStart(2, null);
+    tracker.onOutputStart("false", 2000, null);
+    tracker.onCommandEnd(1, 2005, null);
+    tracker.onPromptStart(3, null);
 
     const active = tracker.fromNewest(0).?;
     try std.testing.expect(!active.running and !active.finished);
@@ -682,6 +973,20 @@ test "block tracker records OSC 133 lifecycle and badges" {
     try std.testing.expectEqual(@as(i64, 42), ok_blk.durationMs(3000));
     try std.testing.expect(tracker.findBySeq(1) != null);
     try std.testing.expectEqualStrings("echo hi", unwrapTranscriptBrackets("---[ echo hi ]---[ 12:00:00 ]---"));
+
+    try std.testing.expect(!tracker.toggleFold(3)); // active prompt cannot fold
+    try std.testing.expect(!tracker.toggleFold(2)); // 0-output finished block cannot fold
+    tracker.findMutBySeq(1).?.output_lines = 4;
+    try std.testing.expect(tracker.toggleFold(1));
+    try std.testing.expect(tracker.hasAnyFolded());
+    try std.testing.expect(tracker.unfoldAll());
+    try std.testing.expect(!tracker.hasAnyFolded());
+
+    // OSC 133;C;fold=1 starts block folded.
+    tracker.scanOsc133("\x1b]133;C;fold=1\x07");
+    tracker.onOutputStart("magi tool", 3000, null);
+    try std.testing.expect(tracker.fromNewest(0).?.folded);
+    try std.testing.expect(tracker.fromNewest(0).?.fold_hint);
 
     var buf: [48]u8 = undefined;
     try std.testing.expectEqualStrings(" ✓ 42ms ", formatBadge(&buf, .ok, 0, 42));

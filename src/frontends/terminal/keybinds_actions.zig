@@ -660,6 +660,37 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
             state.needs_render = true;
             return true;
         },
+        .block_fold_toggle => {
+            const pane = focusedPane(state) orelse return true;
+            const seq = if (pane.vt.blocks.hover_block_seq != 0)
+                pane.vt.blocks.hover_block_seq
+            else
+                pane.vt.blocks.newestFoldableSeq();
+            if (seq != 0 and pane.toggleBlockFold(seq)) {
+                state.renderer.invalidate();
+                state.force_full_render = true;
+                state.needs_render = true;
+            }
+            return true;
+        },
+        .block_fold_all => {
+            const pane = focusedPane(state) orelse return true;
+            if (pane.foldAllBlocks()) {
+                state.renderer.invalidate();
+                state.force_full_render = true;
+                state.needs_render = true;
+            }
+            return true;
+        },
+        .block_unfold_all => {
+            const pane = focusedPane(state) orelse return true;
+            if (pane.unfoldAllBlocks()) {
+                state.renderer.invalidate();
+                state.force_full_render = true;
+                state.needs_render = true;
+            }
+            return true;
+        },
         .sprite_toggle => {
             // Toggle sprite on the focused pane - use the pane's actual Pokemon name!
             if (state.activeFloatingIndex()) |idx| {

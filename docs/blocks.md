@@ -2,10 +2,13 @@
 
 Every shell command that emits standard `OSC 133` marks is rendered as a clean tinted card with
 zero right-side clutter when idle, a thin horizontal divider between the header and output (omitted
-on 1-row no-output commands), and generous left/right internal padding. Hovering anywhere over a
-block reveals two minimal Nerd Font copy buttons (`󰆍  󰆏`) on the right of its header — one to copy
-the command, one to copy the full output. When a long command scrolls past the top of the pane, row 0
-pins a matching sticky header (`▴ <cmd>`) so you can still see and copy it.
+on 1-row no-output or folded commands), and generous left/right internal padding. Hovering anywhere
+over a block reveals three minimal controls (`󰆍  󰆏  ▾`) on the right of its header — copy command,
+copy full output, and fold/unfold. Folding a block collapses its body out of the viewport so earlier
+scrollback pulls down to fill the freed rows while showing a compact `▸ <N>L` badge on the 1-row
+header (and copying a folded block via `󰆏` still copies all hidden output lines). When a long
+command scrolls past the top of the pane, row 0 pins a matching sticky header (`▴ <cmd>`) so you
+can still see and copy it.
 
 Blocks render in two tiers automatically:
 
@@ -48,30 +51,31 @@ pixy ──(ANSI + region JSON)──► oslo ──(standard OSC 133 A/B/C/D)�
   cycle into a 256-entry ring buffer per pane (`BlockTracker`). If `OSC 133;C` carries `cmdline_url`,
   that exact command string is stored (up to 1024 bytes); otherwise `extractCommandFromScreen`
   recovers the `.input` cells from the VT and unwraps any leading `---[ <cmd> ]---` transcript rule.
-- **Viewport analysis** (`analyzeViewport`) walks the visible rows in `ghostty-vt`, maps each row to
-  its owning `BlockRecord`, trims trailing blank rows, detects whether a blank row directly below a
-  finished block can hold the bottom border (`╰───╯`), and populates `StickyHeader` when a block's
-  `.prompt` row is scrolled above row 0.
-- **Glass & ANSI rendering** (`src/frontends/terminal/block_render.zig`, `status_layers.zig`):
-  - In **`OSC 44200` glass mode**, clears transcript rule hyphens (`---`) and trailing clocks on the
-    header row, stages `hexe.blk.*` (`role=prompt`, `decor=none`, `pad_y=0`, `pad_x=16` on full-width
-    panes, pixel-gapped vertically so adjacent cards never overlap) plus `hexe.sticky.*`
-    (`role=header`, `backdrop_blur=16`) via `OSC 44200`/`44600`, and draws a thin divider between
-    header and output (centered `─` row or `OSC 44103;hline` fallback).
-  - In **plain-ANSI fallback**, paints the semantic card background across each block row and into
-    `left_margin`/`right_margin`, caps top/bottom blank rows with `▄`/`▀`, draws the centered `─`
-    divider under headers with output, and reveals `󰆍  󰆏` only while hovered or flashing `✓`.
-- **Active `modern` prompt frame (`OSC 133;A;...;frame=1`):** when a shell emits `frame=1` on its
-  primary `OSC 133;A` mark (such as `oslo.prompt.style = "modern"`), `hexe` also wraps the active
-  prompt composer in a padded rounded box border (`╭───╮`, 1-column left/right margin padding,
-  `╰───╯`) using palette index `1`, while leaving `classic` 1-line prompts unframed.
-- **Mouse hover and click-to-copy** (`src/frontends/terminal/loop_mouse.zig`):
-  - Hovering either icon switches the cursor to `.pointer` and brightens that icon in the accent
+- **Buffer-anchored tracking & `DisplayMap` projection** (`src/core/blocks.zig`, `src/core/display_map.zig`):
+  each `BlockRecord` anchors to its exact header row in `ghostty-vt` via a `PageList.TrackedPin`
+  (surviving scrollback pushes, reflow, and LZ4 page compression) and tracks its folded state and
+  `output_lines` count. When no blocks are folded and visual scroll is at 0, `DisplayView` is a
+  1:1 fast pass-through; when any block is folded or visually scrolled, `buildDisplayView` walks the
+  Ghostty `PageList` bottom-up, skips hidden body rows of folded blocks in `O(1)` via `prompt_pin`,
+  pulls earlier scrollback down, inserts clean virtual inter-block gaps (`mux.blocks.gap`), and maps
+  rendering, glass cards, Kitty placements, hit-testing, selection, and cursor position through the
+  same projection.
+- **App fold hints (`OSC 133;A;...;fold=1` / `OSC 133;C;...;fold=1`):** CLI tools (such as `magi`
+  in main-screen mode) can include `fold=1` on `OSC 133;A` or `OSC 133;C` so a block starts folded
+  by default (when `mux.blocks.fold.respect_hint = true`), showing only its header and `▸ <N>L`
+  badge until unfolded.
+- **Mouse hover, click-to-copy, and folding** (`src/frontends/terminal/loop_mouse.zig`):
+  - Hovering any header chip switches the cursor to `.pointer` and brightens that icon in the accent
     colour (`index 1` for ok, rose for failed).
   - Left-clicking `󰆍` copies the stored command; left-clicking `󰆏` extracts the block's full output
-    (including scrolled lines) via Ghostty's `selectOutput` + `selectionString` with a pin-walk
-    fallback. Both write to the host clipboard via flushed `OSC 52`, flash the clicked icon to `✓`
-    for 1.2 s, and show a `"Copied command"` / `"Copied output"` notification.
+    (including scrolled or hidden folded lines) via `prompt_pin` + Ghostty's `selectOutput` /
+    pin-walk fallback. Both write to the host clipboard via flushed `OSC 52`, flash the clicked icon
+    to `✓` for 1.2 s, and show a `"Copied command"` / `"Copied output"` notification.
+  - Left-clicking `▾` / `▸` (or clicking anywhere on a block header when `fold.click_header = true`)
+    toggles that block's folded state.
+  - Keybind actions: `block.fold_toggle` (toggles the hovered or newest foldable block),
+    `block.fold_all`, and `block.unfold_all` (available in Lua as `hexe.action.block.fold_toggle`,
+    `fold_all`, `unfold_all`, and via `hexe api act`).
 
 ## What makes it different
 
@@ -95,6 +99,13 @@ hexe.mux = {
     cancelled = { bg = "p3", alpha = 8 },
     running = { bg = "p3", alpha = 7 },
     normal = { bg = "", alpha = 46 },
+    gap = 1, -- virtual rows between adjacent folded blocks (0..2)
+    fold = {
+      enabled = true,        -- show fold chip & allow folding
+      click_header = false,  -- toggle fold when clicking anywhere on header row
+      respect_hint = true,   -- honor OSC 133;A/C fold=1 hints
+      auto_fold_lines = 0,   -- auto-fold finished blocks with >= N output lines (0 = off)
+    },
     no_bg = { "agy", "psql" },
     rules = {
       { command = "git,gh", bg = "p5", alpha = 9 },
@@ -142,7 +153,8 @@ vertical box walls and pane text (`╭─` / `│ ` / `╰─`). When `margin.x 
 
 | path | what |
 |---|---|
-| `src/core/blocks.zig` | `BlockRecord`, `BlockTracker`, `analyzeViewport`, `extractCommandFromScreen` |
+| `src/core/blocks.zig` | `BlockRecord`, `BlockTracker`, `TrackedPin` lifecycle, `OSC 133` `fold=1` scanner, `analyzeViewport` |
+| `src/core/display_map.zig` | `DisplayView`, `snapshotRow`, bottom-anchored fold projection and visual scroll |
 | `src/core/vt.zig` | `onSemanticPrompt` feeding `OSC 133;A/B/C/D` into `BlockTracker` |
 | `src/frontends/terminal/block_render.zig` | ANSI box walls & glass card staging, faded `[ 󰆍 \| 󰆏 ]`, sticky header, hit-testing, command/output extraction |
 | `src/frontends/terminal/status_layers.zig` | `hexe.blk.*` (`role=card`) and `hexe.sticky.*` (`role=header`) `OSC 44200`/`44600` layer staging |

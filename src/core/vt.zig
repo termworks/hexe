@@ -6,6 +6,7 @@ const blend_mod = @import("blend.zig");
 const stretch_mod = @import("stretch.zig");
 const sized_text_mod = @import("sized_text.zig");
 const blocks_mod = @import("blocks.zig");
+const display_map_mod = @import("display_map.zig");
 const logging = @import("logging.zig");
 const image_import = @import("image_import.zig");
 
@@ -136,9 +137,22 @@ pub const VT = struct {
     vblocks_cache_rows: usize = 0,
     vblocks_cache_blocks_count: usize = 0,
     vblocks_cache_last_seq: u32 = 0,
+    vblocks_cache_fold_gen: u64 = 0,
     vblocks_cache_alt: bool = false,
     vblocks_cache_running: bool = false,
     vblocks_cache_dur_bucket: i64 = -1,
+    dview_cache: display_map_mod.DisplayView = .{},
+    dview_cache_gen: u64 = 0,
+    dview_cache_rows: usize = 0,
+    dview_cache_blocks_count: usize = 0,
+    dview_cache_last_seq: u32 = 0,
+    dview_cache_fold_gen: u64 = 0,
+    dview_cache_scroll: usize = 0,
+    dview_cache_gap: u8 = 0,
+    dview_cache_alt: bool = false,
+    dview_cache_running: bool = false,
+    dview_cache_dur_bucket: i64 = -1,
+    visual_scroll_offset: usize = 0,
 
     /// Per-pane palette namespaces (PLAN.md M1). Slot 0 is the pane's ordinary
     /// palette and passes indices through untouched, so this is inert until a
@@ -402,6 +416,10 @@ pub const VT = struct {
         self.pushVtEvent(.bell);
     }
 
+    fn primaryScreen(self: *VT) ?*ghostty.Screen {
+        return self.terminal.screens.get(.primary);
+    }
+
     fn onReset(handler: *ReadonlyStream.Handler) void {
         const self = vtFromHandler(handler);
         self.command_running = false;
@@ -410,17 +428,20 @@ pub const VT = struct {
         self.blend_state = .{};
         self.stretch = .{};
         self.sized_text = .{};
-        self.blocks.reset();
+        self.visual_scroll_offset = 0;
+        self.blocks.resetWithScreen(self.primaryScreen());
         self.pushVtEvent(.reset);
     }
 
     fn onSemanticPrompt(handler: *ReadonlyStream.Handler, sp: ghostty.SemanticPrompt) void {
         const self = vtFromHandler(handler);
+        const on_primary = !self.inAltScreen();
+        const pri = self.primaryScreen();
         switch (sp.kind) {
             .prompt_start => {
                 self.command_running = false;
                 self.prompt_seq +%= 1;
-                self.blocks.onPromptStart(self.prompt_seq);
+                if (on_primary) self.blocks.onPromptStart(self.prompt_seq, pri);
                 self.pushVtEvent(.prompt_start);
             },
             .input_start => {
@@ -431,9 +452,11 @@ pub const VT = struct {
                 var cmd_tmp: [blocks_mod.MAX_CMD_BYTES]u8 = undefined;
                 const cmd_slice = if (sp.command.len > 0)
                     sp.command
+                else if (on_primary)
+                    blocks_mod.extractCommandFromScreen(self, &cmd_tmp)
                 else
-                    blocks_mod.extractCommandFromScreen(self, &cmd_tmp);
-                self.blocks.onOutputStart(cmd_slice, compat.milliTimestamp());
+                    "";
+                if (on_primary) self.blocks.onOutputStart(cmd_slice, compat.milliTimestamp(), pri);
                 var ev: VtEvent = .{ .output_start = .{} };
                 const n = @min(cmd_slice.len, ev.output_start.cmd_buf.len);
                 if (n > 0) @memcpy(ev.output_start.cmd_buf[0..n], cmd_slice[0..n]);
@@ -446,7 +469,7 @@ pub const VT = struct {
                 if (sp.exit_code) |code| self.last_exit_code = code;
                 self.recent_exit_codes[self.recent_exit_count % self.recent_exit_codes.len] = sp.exit_code;
                 self.recent_exit_count += 1;
-                self.blocks.onCommandEnd(sp.exit_code, compat.milliTimestamp());
+                if (on_primary) self.blocks.onCommandEnd(sp.exit_code, compat.milliTimestamp(), pri);
                 self.pushVtEvent(.{ .command_end = .{ .exit_code = sp.exit_code } });
             },
             .invalid => {},
@@ -548,6 +571,7 @@ pub const VT = struct {
         });
         new_terminal.modes.set(.cursor_blinking, true);
 
+        self.blocks.untrackAllPins(self.primaryScreen());
         self.dnd_drop_payload.deinit(alloc);
         self.clipboard_writes.deinit(alloc);
         self.image_responses.deinit(alloc);
@@ -574,6 +598,7 @@ pub const VT = struct {
     }
 
     pub fn deinit(self: *VT) void {
+        self.blocks.untrackAllPins(self.primaryScreen());
         self.dnd_drop_payload.deinit(self.allocator);
         self.clipboard_writes.deinit(self.allocator);
         self.image_responses.deinit(self.allocator);
@@ -592,11 +617,50 @@ pub const VT = struct {
     /// state for sequences that arrive split across PTY reads.
     pub fn feed(self: *VT, data: []const u8) !void {
         self.render_state_dirty = true;
-        self.blocks.scanOsc133A(data);
-        // Not straight to the stream: sixel has to be lifted out and decoded
-        // here, because ghostty's VT drops DCS. Output carrying none reaches
-        // the stream as the same slices it arrived in.
-        try self.images.feed(self, data);
+        const had_clear = std.mem.indexOf(u8, data, "\x1b[2J") != null or
+            std.mem.indexOf(u8, data, "\x1b[3J") != null;
+        if (self.blocks.osc_state == .ground and std.mem.indexOf(u8, data, "]133;") == null) {
+            self.blocks.scanOsc133(data);
+            try self.images.feed(self, data);
+            if (had_clear and !self.inAltScreen() and self.blocks.count > 0) {
+                self.visual_scroll_offset = 0;
+                self.blocks.markClearFloor(self.primaryScreen());
+            }
+            return;
+        }
+        var pos: usize = 0;
+        while (pos < data.len) {
+            var search_from = pos;
+            if (self.blocks.osc_state == .ground) {
+                const hit = std.mem.indexOfPos(u8, data, pos, "]133;") orelse {
+                    self.blocks.scanOsc133(data[pos..]);
+                    try self.images.feed(self, data[pos..]);
+                    break;
+                };
+                search_from = hit + 5;
+            }
+            var end: usize = data.len;
+            var k: usize = search_from;
+            while (k < data.len) : (k += 1) {
+                if (data[k] == 0x07) {
+                    end = k + 1;
+                    break;
+                }
+                if (data[k] == 0x1b and k + 1 < data.len and data[k + 1] == '\\') {
+                    end = k + 2;
+                    break;
+                }
+            }
+            const chunk = data[pos..end];
+            const chunk_clear = had_clear and (std.mem.indexOf(u8, chunk, "\x1b[2J") != null or std.mem.indexOf(u8, chunk, "\x1b[3J") != null);
+            self.blocks.scanOsc133(chunk);
+            try self.images.feed(self, chunk);
+            if (chunk_clear and !self.inAltScreen() and self.blocks.count > 0) {
+                self.visual_scroll_offset = 0;
+                self.blocks.markClearFloor(self.primaryScreen());
+            }
+            pos = end;
+        }
     }
 
     /// Kitty graphics replies this pane owes its program, or an empty slice.
@@ -639,6 +703,7 @@ pub const VT = struct {
             self.vblocks_cache_rows == available_rows and
             self.vblocks_cache_blocks_count == self.blocks.count and
             self.vblocks_cache_last_seq == latest_seq and
+            self.vblocks_cache_fold_gen == self.blocks.fold_gen and
             self.vblocks_cache_alt == alt and
             self.vblocks_cache_running == self.command_running and
             self.vblocks_cache_dur_bucket == dur_bucket)
@@ -650,10 +715,55 @@ pub const VT = struct {
         self.vblocks_cache_rows = available_rows;
         self.vblocks_cache_blocks_count = self.blocks.count;
         self.vblocks_cache_last_seq = latest_seq;
+        self.vblocks_cache_fold_gen = self.blocks.fold_gen;
         self.vblocks_cache_alt = alt;
         self.vblocks_cache_running = self.command_running;
         self.vblocks_cache_dur_bucket = dur_bucket;
         return &self.vblocks_cache;
+    }
+
+    /// Return cached DisplayView projecting Ghostty rows with folded blocks and visual scroll.
+    pub fn getDisplayView(
+        self: *VT,
+        row_pins: []const ghostty.PageList.Pin,
+        available_rows: usize,
+        now_ms: i64,
+        block_gap: u8,
+    ) *const display_map_mod.DisplayView {
+        const alt = self.inAltScreen();
+        const latest_seq: u32 = if (self.blocks.fromNewest(0)) |r| r.seq else 0;
+        const dur_bucket: i64 = if (self.command_running) @divTrunc(now_ms, 100) else 0;
+        if (self.dview_cache_gen != 0 and
+            self.dview_cache_gen == self.render_state_gen and
+            self.dview_cache_rows == available_rows and
+            self.dview_cache_blocks_count == self.blocks.count and
+            self.dview_cache_last_seq == latest_seq and
+            self.dview_cache_fold_gen == self.blocks.fold_gen and
+            self.dview_cache_scroll == self.visual_scroll_offset and
+            self.dview_cache_gap == block_gap and
+            self.dview_cache_alt == alt and
+            self.dview_cache_running == self.command_running and
+            self.dview_cache_dur_bucket == dur_bucket)
+        {
+            return &self.dview_cache;
+        }
+        self.dview_cache = display_map_mod.buildDisplayView(self, row_pins, available_rows, now_ms, block_gap);
+        self.dview_cache_gen = self.render_state_gen;
+        self.dview_cache_rows = available_rows;
+        self.dview_cache_blocks_count = self.blocks.count;
+        self.dview_cache_last_seq = latest_seq;
+        self.dview_cache_fold_gen = self.blocks.fold_gen;
+        self.dview_cache_scroll = self.visual_scroll_offset;
+        self.dview_cache_gap = block_gap;
+        self.dview_cache_alt = alt;
+        self.dview_cache_running = self.command_running;
+        self.dview_cache_dur_bucket = dur_bucket;
+        return &self.dview_cache;
+    }
+
+    pub fn invalidateDisplayView(self: *VT) void {
+        self.dview_cache_gen = 0;
+        self.vblocks_cache_gen = 0;
     }
 
     /// Mark the VT as needing a fresh render snapshot.
@@ -687,6 +797,11 @@ pub const VT = struct {
         }
         self.width = width;
         self.height = height;
+        if (self.blocks.count > 0) {
+            if (self.primaryScreen()) |pri| {
+                self.blocks.recomputeOutputLines(pri);
+            }
+        }
     }
 
     /// Get cursor position
@@ -975,6 +1090,8 @@ pub const VT = struct {
         const was_effects = self.stream_effects_enabled;
         const had_write_pty = self.stream.handler.effects.write_pty != null;
 
+        self.blocks.resetWithScreen(self.primaryScreen());
+        self.visual_scroll_offset = 0;
         self.stream.deinit();
         self.terminal.deinit(self.allocator);
         self.terminal = decoded.toOwned();

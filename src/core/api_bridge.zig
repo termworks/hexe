@@ -302,6 +302,9 @@ fn parseSimpleAction(action_str: []const u8) ?config.Config.BindAction {
     if (std.mem.eql(u8, action_str, "prompt.previous")) return .prompt_previous;
     if (std.mem.eql(u8, action_str, "prompt.next")) return .prompt_next;
     if (std.mem.eql(u8, action_str, "prompt.copy_output")) return .prompt_copy_output;
+    if (std.mem.eql(u8, action_str, "block.fold_toggle")) return .block_fold_toggle;
+    if (std.mem.eql(u8, action_str, "block.fold_all")) return .block_fold_all;
+    if (std.mem.eql(u8, action_str, "block.unfold_all")) return .block_unfold_all;
     if (std.mem.eql(u8, action_str, "clipboard.copy")) return .clipboard_copy;
     if (std.mem.eql(u8, action_str, "clipboard.request")) return .clipboard_request;
     if (std.mem.eql(u8, action_str, "system.notify")) return .system_notify;

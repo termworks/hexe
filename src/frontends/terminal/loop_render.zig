@@ -241,15 +241,16 @@ fn drawPaneRenderState(
         .height = height,
     });
     const has_side_pad = glass_blocks or left_margin > 0 or right_margin > 0;
+    pane.vt.blocks.respect_fold_hint = blocks_cfg.fold.respect_hint;
+    pane.vt.blocks.auto_fold_lines = blocks_cfg.fold.auto_fold_lines;
+    pane.vt.blocks.gap = blocks_cfg.gap;
     vt_bridge.drawRenderState(win, state, width, height, renderer.frame_arena.allocator(), &pane.vt, host_colors, &renderer.vx, stdout, occluders, glass_blocks, has_side_pad, blocks_cfg);
     {
-        const row_slice = state.row_data.slice();
-        const available_rows = @min(@as(usize, height), row_slice.len);
-        const vblocks = core.blocks.analyzeViewport(&pane.vt, row_slice.items(.pin), available_rows, core.compat.milliTimestamp());
-        const want_top = !pane.vt.inAltScreen() and (if (vblocks.enabled) vblocks.has_above else paneHasScrollbackAbove(pane));
+        const dview = pane.getDisplayView(core.compat.milliTimestamp(), blocks_cfg.gap) catch return;
+        const want_top = !pane.vt.inAltScreen() and (if (dview.blocks_enabled or dview.projected) dview.has_above else paneHasScrollbackAbove(pane));
         const want_bot = !pane.vt.inAltScreen() and pane.isScrolled();
         if (!glass_blocks and (left_margin > 0 or right_margin > 0)) {
-            @import("block_render.zig").drawBlockFrameVaxis(root, x, y, width, height, left_margin, right_margin, vblocks, &pane.vt.blocks, blocks_cfg, want_top, want_bot, occluders);
+            @import("block_render.zig").drawBlockFrameVaxis(root, x, y, width, height, left_margin, right_margin, dview, &pane.vt.blocks, blocks_cfg, want_top, want_bot, occluders);
         }
         if (want_top or want_bot) {
             const rule_x = x -| left_margin;
@@ -466,6 +467,8 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             z0_h.update(std.mem.asBytes(&p.width));
             z0_h.update(std.mem.asBytes(&p.height));
             z0_h.update(std.mem.asBytes(&p.vt_gen));
+            z0_h.update(std.mem.asBytes(&p.vt.blocks.fold_gen));
+            z0_h.update(std.mem.asBytes(&p.vt.visual_scroll_offset));
             z0_h.update(std.mem.asBytes(&p.vt.blocks.hover_block_seq));
             z0_h.update(std.mem.asBytes(&p.vt.blocks.hover_seq));
             const hbtn_b: u8 = @intFromEnum(p.vt.blocks.hover_btn);
@@ -517,7 +520,13 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             @import("block_render.zig").stagePaneBlockLayers(&state.status_layers, state.allocator, pane.*, &state.config.blocks, "", -12, 16, card_pad_x, paneHasScrollbackAbove(pane.*));
         }
 
-        if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane.*)) |range| {
+        if (!pane.*.vt.inAltScreen() and (pane.*.vt.blocks.hasAnyFolded() or pane.*.vt.visual_scroll_offset > 0)) {
+            if (state.mouse_selection.bufRangeForPane(state.activeTabIndex(), pane.*)) |br| {
+                if (pane.*.getDisplayView(core.compat.milliTimestamp(), state.config.blocks.gap)) |dv| {
+                    mouse_selection.applyOverlayDisplayView(renderer, pane.*, dv, br, state.config.selection_color);
+                } else |_| {}
+            }
+        } else if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane.*)) |range| {
             mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.*.x, pane.*.y, pane.*.width, pane.*.height, range, state.config.selection_color);
         }
 
@@ -653,7 +662,13 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             const fl_right_m: u16 = @min((state.paneBorderX(pane) + state.paneBorderW(pane) -| 1) -| (pane.x + pane.width), 2);
             drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, above, fl_left_m, fl_right_m, false, &state.config.blocks);
 
-            if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |range| {
+            if (!pane.vt.inAltScreen() and (pane.vt.blocks.hasAnyFolded() or pane.vt.visual_scroll_offset > 0)) {
+                if (state.mouse_selection.bufRangeForPane(state.activeTabIndex(), pane)) |br| {
+                    if (pane.getDisplayView(core.compat.milliTimestamp(), state.config.blocks.gap)) |dv| {
+                        mouse_selection.applyOverlayDisplayView(renderer, pane, dv, br, state.config.selection_color);
+                    } else |_| {}
+                }
+            } else if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |range| {
                 mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.x, pane.y, pane.width, pane.height, range, state.config.selection_color);
             }
 
@@ -736,7 +751,13 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
                     const afl_right_m: u16 = @min((state.paneBorderX(pane) + state.paneBorderW(pane) -| 1) -| (pane.x + pane.width), 2);
                     drawPaneRenderState(renderer, &state.host_colors, pane, render_state, pane.x, pane.y, pane.width, pane.height, stdout, &.{}, afl_left_m, afl_right_m, false, &state.config.blocks);
 
-                    if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |range| {
+                    if (!pane.vt.inAltScreen() and (pane.vt.blocks.hasAnyFolded() or pane.vt.visual_scroll_offset > 0)) {
+                        if (state.mouse_selection.bufRangeForPane(state.activeTabIndex(), pane)) |br| {
+                            if (pane.getDisplayView(core.compat.milliTimestamp(), state.config.blocks.gap)) |dv| {
+                                mouse_selection.applyOverlayDisplayView(renderer, pane, dv, br, state.config.selection_color);
+                            } else |_| {}
+                        }
+                    } else if (state.mouse_selection.rangeForPane(state.activeTabIndex(), pane)) |range| {
                         mouse_selection.applyOverlayTrimmed(renderer, render_state, pane.x, pane.y, pane.width, pane.height, range, state.config.selection_color);
                     }
                 } else |_| {}
@@ -1073,6 +1094,9 @@ fn stageGlassFloatOverlay(
 
     var diff_res: vt_bridge.FloatDiffResult = .{};
     if (need_encode) {
+        pane.vt.blocks.respect_fold_hint = state.config.blocks.fold.respect_hint;
+        pane.vt.blocks.auto_fold_lines = state.config.blocks.fold.auto_fold_lines;
+        pane.vt.blocks.gap = state.config.blocks.gap;
         if (pane.getRenderState()) |render_state| {
             diff_res = vt_bridge.encodeRenderStateDiffToLayerAnsi(
                 &state.status_layers.float_ansi_scratch,
@@ -1392,6 +1416,19 @@ fn syncPaneLayers(
     else
         sb_rows;
     const multi_split = is_split and state.zoomed_pane_uuid == null and state.currentLayout().splitCount() > 1;
+    var projected_dy: i32 = 0;
+    var hide_cursor_layers = false;
+    if (!pane.vt.inAltScreen() and (pane.vt.blocks.hasAnyFolded() or pane.vt.visual_scroll_offset > 0)) {
+        if (pane.getDisplayView(core.compat.milliTimestamp(), state.config.blocks.gap)) |dv| {
+            if (dv.projected) {
+                if (dv.cursor_display_y) |dy| {
+                    projected_dy = @as(i32, dy) - @as(i32, screen.cursor.y);
+                } else {
+                    hide_cursor_layers = true;
+                }
+            }
+        } else |_| {}
+    }
     var vp = core.pane_layers.PaneViewport{
         .uuid = pane.uuid,
         .x = pane.x,
@@ -1407,6 +1444,8 @@ fn syncPaneLayers(
         .has_bottom_split = multi_split and (pane.y + pane.height) < (state.layout_y + state.layout_height),
         .z_underlay_override = z_underlay_override,
         .z_overlay_override = z_overlay_override,
+        .projected_dy = projected_dy,
+        .hide_cursor_layers = hide_cursor_layers,
         .vt_gen = pane.vt_gen,
     };
     vp.parent_layer.set(parent_layer);

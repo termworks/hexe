@@ -157,7 +157,6 @@ pub fn drawRenderState(
     const available_rows = @min(rows, row_slice.len);
     if (available_rows == 0) return;
 
-    const row_cells = row_slice.items(.cells);
     const row_pins = row_slice.items(.pin);
 
     vt.applyCellPixels();
@@ -166,58 +165,61 @@ pub fn drawRenderState(
     const ns_table = &vt.ns_table;
     const may_stretch = vt.stretch.count > 0;
     const reverse_screen = vt.terminal.modes.get(.reverse_colors);
-    const is_scrolled = !vt.terminal.screens.active.viewportIsBottom();
+    const is_scrolled = vt.visual_scroll_offset > 0 or !vt.terminal.screens.active.viewportIsBottom();
     const now_ms = core.compat.milliTimestamp();
-    const vblocks = vt.getViewportBlocks(row_pins, available_rows, now_ms);
+    const dview = vt.getDisplayView(row_pins, available_rows, now_ms, blocks_cfg.gap);
 
-    for (0..available_rows) |yi| {
+    for (0..dview.row_count) |yi| {
         const y: u16 = @intCast(yi);
         if (y >= win.height) break;
 
-        const binfo: core.blocks.RowBlockInfo = if (vblocks.enabled and yi < vblocks.row_count)
-            vblocks.rows[yi]
-        else
-            .{};
+        const drow = dview.rows[yi];
+        const binfo: core.blocks.RowBlockInfo = if (dview.blocks_enabled) drow.block else .{};
         const block_bg = block_render.bgForRow(binfo, &vt.blocks, blocks_cfg, glass_blocks);
 
-        const cells_slice = row_cells[yi].slice();
-        const row: RowCtx = .{
-            .win = win,
-            .y = y,
-            .cols = @min(cols, win.width),
-            .raw_cells = cells_slice.items(.raw),
-            .graphemes = cells_slice.items(.grapheme),
-            .styles = cells_slice.items(.style),
-            .pin = row_pins[yi],
-            .arena = arena,
-            .ns_table = ns_table,
-            .host_colors = host_colors,
-            .reverse_screen = reverse_screen,
-            .vt = vt,
-            .occluders = occluders,
-            .block_bg = block_bg,
-        };
+        if (drow.kind == .buffer) {
+            const rc = core.display_map.snapshotRow(arena, drow, state, cols);
+            const row: RowCtx = .{
+                .win = win,
+                .y = y,
+                .cols = @min(cols, win.width),
+                .raw_cells = rc.raw,
+                .graphemes = rc.graphemes,
+                .styles = rc.styles,
+                .pin = drow.pin.?,
+                .arena = arena,
+                .ns_table = ns_table,
+                .host_colors = host_colors,
+                .reverse_screen = reverse_screen,
+                .vt = vt,
+                .occluders = occluders,
+                .block_bg = block_bg,
+            };
 
-        if (may_stretch) {
-            if (stretchInfo(row.raw_cells, row.cols)) |info| {
-                drawStretchRow(row, &vt.stretch, info);
-                block_render.drawBlockRowVaxis(win, y, row.cols, is_scrolled, glass_blocks, has_side_pad, row.raw_cells, binfo, &vt.blocks, blocks_cfg, now_ms, arena);
-                continue;
+            if (may_stretch and rc.raw.len > 0) {
+                if (stretchInfo(row.raw_cells, row.cols)) |info| {
+                    drawStretchRow(row, &vt.stretch, info);
+                    block_render.drawBlockRowVaxis(win, y, row.cols, is_scrolled, glass_blocks, has_side_pad, row.raw_cells, binfo, &vt.blocks, blocks_cfg, now_ms, arena);
+                    continue;
+                }
             }
-        }
 
-        var col: usize = 0;
-        while (col < row.cols) col += drawCell(row, col, col);
-        block_render.drawBlockRowVaxis(win, y, row.cols, is_scrolled, glass_blocks, has_side_pad, row.raw_cells, binfo, &vt.blocks, blocks_cfg, now_ms, arena);
+            var col: usize = 0;
+            const limit_c = @min(row.cols, rc.raw.len);
+            while (col < limit_c) col += drawCell(row, col, col);
+            block_render.drawBlockRowVaxis(win, y, row.cols, is_scrolled, glass_blocks, has_side_pad, row.raw_cells, binfo, &vt.blocks, blocks_cfg, now_ms, arena);
+        } else {
+            block_render.drawBlockRowVaxis(win, y, @min(cols, win.width), is_scrolled, glass_blocks, has_side_pad, &.{}, binfo, &vt.blocks, blocks_cfg, now_ms, arena);
+        }
     }
 
     if (!glass_blocks) {
-        if (vblocks.sticky) |sticky| {
+        if (dview.sticky) |sticky| {
             block_render.drawStickyHeaderVaxis(win, @min(cols, win.width), is_scrolled, sticky, &vt.blocks, blocks_cfg, now_ms, arena);
         }
     }
 
-    drawKittyPlacements(win, state, vt, vx.caps.kitty_graphics, occluders);
+    drawKittyPlacements(win, state, vt, vx.caps.kitty_graphics, occluders, dview, row_pins);
 }
 
 pub const LayerSelection = struct {
@@ -757,19 +759,19 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     const available_rows = @min(rows, row_slice.len);
     if (cols == 0 or height == 0) return .{ .changed = full_repaint, .full_clear = full_repaint };
 
-    const row_cells = row_slice.items(.cells);
     const row_pins = row_slice.items(.pin);
     const may_stretch = vt.stretch.count > 0;
     const reverse_screen = vt.terminal.modes.get(.reverse_colors);
     const now_ms = core.compat.milliTimestamp();
-    const vblocks = vt.getViewportBlocks(row_pins, available_rows, now_ms);
-    const want_top = !vt.inAltScreen() and (if (vblocks.enabled) vblocks.has_above else has_above_fallback);
+    const dview = vt.getDisplayView(row_pins, available_rows, now_ms, blocks_cfg.gap);
+    const want_top = !vt.inAltScreen() and (if (dview.blocks_enabled or dview.projected) dview.has_above else has_above_fallback);
     const want_bot = !vt.inAltScreen() and scrolled;
     const hc_gen: u64 = if (host_colors) |hc| hc.generation else 0;
     const total_rows: usize = @intCast(height);
-    const can_fast_hash = !may_stretch and !vblocks.enabled and selection == null and total_rows <= prev_row_hashes.len and total_rows <= 256;
+    const can_fast_hash = !may_stretch and !dview.blocks_enabled and !dview.projected and selection == null and total_rows <= prev_row_hashes.len and total_rows <= 256;
 
     if (can_fast_hash) {
+        const row_cells = row_slice.items(.cells);
         var new_hashes: [256]u64 = undefined;
         for (0..total_rows) |yi| {
             var rh = std.hash.Wyhash.init(0x70c510 ^ hc_gen);
@@ -954,31 +956,31 @@ pub fn encodeRenderStateDiffToLayerAnsi(
             block_render.appendContinuationRuleAnsi(row_scratch, alloc, yi, cols);
         } else if (total_rows > 0 and yi == total_rows - 1 and want_bot) {
             block_render.appendContinuationRuleAnsi(row_scratch, alloc, yi, cols);
-        } else if (yi == 0 and vblocks.sticky != null) {
+        } else if (yi == 0 and dview.sticky != null) {
             // Frosted glass sticky header (`hexe.sticky.*`) owns row 0 in glass floats.
-        } else if (yi < available_rows) {
-            const binfo: core.blocks.RowBlockInfo = if (vblocks.enabled and yi < vblocks.row_count)
-                vblocks.rows[yi]
-            else
-                .{};
-            const cells_slice = row_cells[yi].slice();
-            encodeRowToLayerAnsi(
-                row_scratch,
-                alloc,
-                arena,
-                yi,
-                cells_slice.items(.raw),
-                cells_slice.items(.grapheme),
-                cells_slice.items(.style),
-                cols,
-                vt,
-                host_colors,
-                selection,
-                may_stretch,
-                reverse_screen,
-                null,
-            );
-            block_render.appendBlockRowAnsi(row_scratch, alloc, yi, cols, scrolled, true, cells_slice.items(.raw), binfo, &vt.blocks, blocks_cfg, now_ms);
+        } else if (yi < dview.row_count) {
+            const drow = dview.rows[yi];
+            const binfo: core.blocks.RowBlockInfo = if (dview.blocks_enabled) drow.block else .{};
+            const rc = core.display_map.snapshotRow(arena, drow, state, cols);
+            if (drow.kind == .buffer and rc.raw.len > 0) {
+                encodeRowToLayerAnsi(
+                    row_scratch,
+                    alloc,
+                    arena,
+                    yi,
+                    rc.raw,
+                    rc.graphemes,
+                    rc.styles,
+                    cols,
+                    vt,
+                    host_colors,
+                    selection,
+                    may_stretch,
+                    reverse_screen,
+                    null,
+                );
+            }
+            block_render.appendBlockRowAnsi(row_scratch, alloc, yi, cols, scrolled, true, rc.raw, binfo, &vt.blocks, blocks_cfg, now_ms);
         }
         if (yi == 0 and scrolled and width >= 10) {
             var sbuf: [64]u8 = undefined;
@@ -1482,6 +1484,8 @@ fn drawKittyPlacements(
     vt: *core.VT,
     graphics: bool,
     occluders: []const Rect,
+    dview: *const core.display_map.DisplayView,
+    row_pins: []const ghostty.PageList.Pin,
 ) void {
     const Storage = @TypeOf(vt.terminal.screens.active.kitty_images);
     if (comptime !@hasDecl(Storage, "imageById")) return;
@@ -1491,14 +1495,20 @@ fn drawKittyPlacements(
     var it = state.imagePlacementIterator();
     while (it.next()) |placement| {
         if (placement.cols == 0 or placement.rows == 0) continue;
-        if (placement.x >= @as(i32, win.width) or placement.y >= @as(i32, win.height)) continue;
+        var draw_y: i32 = placement.y;
+        if (dview.projected) {
+            if (placement.y < 0 or @as(usize, @intCast(placement.y)) >= row_pins.len) continue;
+            const mapped = dview.displayYForPin(row_pins[@intCast(placement.y)]) orelse continue;
+            draw_y = @intCast(mapped);
+        }
+        if (placement.x >= @as(i32, win.width) or draw_y >= @as(i32, win.height)) continue;
 
         const hidden_left: u32 = if (placement.x < 0) @intCast(-placement.x) else 0;
-        const hidden_top: u32 = if (placement.y < 0) @intCast(-placement.y) else 0;
+        const hidden_top: u32 = if (draw_y < 0) @intCast(-draw_y) else 0;
         if (hidden_left >= placement.cols or hidden_top >= placement.rows) continue;
 
         const col: u16 = if (placement.x < 0) 0 else @intCast(placement.x);
-        const row: u16 = if (placement.y < 0) 0 else @intCast(placement.y);
+        const row: u16 = if (draw_y < 0) 0 else @intCast(draw_y);
         const size_cols: u16 = @intCast(@min(placement.cols - hidden_left, std.math.maxInt(u16)));
         const size_rows: u16 = @intCast(@min(placement.rows - hidden_top, std.math.maxInt(u16)));
         if (size_cols == 0 or size_rows == 0) continue;

@@ -817,6 +817,9 @@ pub const Config = struct {
         prompt_previous,
         prompt_next,
         prompt_copy_output,
+        block_fold_toggle,
+        block_fold_all,
+        block_unfold_all,
         layer_push,
         layer_pop,
         layer_clear,
@@ -880,6 +883,9 @@ pub const Config = struct {
         prompt_previous,
         prompt_next,
         prompt_copy_output,
+        block_fold_toggle,
+        block_fold_all,
+        block_unfold_all,
         layer_push: LayerPushArgs,
         layer_pop,
         layer_clear,
@@ -1178,8 +1184,17 @@ pub const Config = struct {
         alpha: u8 = 8,
     };
 
+    pub const BlockFoldConfig = struct {
+        enabled: bool = true,
+        click_header: bool = false,
+        respect_hint: bool = true,
+        auto_fold_lines: u32 = 0,
+    };
+
     pub const BlocksConfig = struct {
         defaults: bool = true,
+        fold: BlockFoldConfig = .{},
+        gap: u8 = 1,
         normal: BlockTint = .{ .bg = .{}, .alpha = 46 },
         running: BlockTint = .{ .bg = BlockText.fromSlice("p3"), .alpha = 7 },
         failed: BlockTint = .{ .bg = BlockText.fromSlice("p1"), .alpha = 8 },
@@ -1407,6 +1422,9 @@ fn parseAction(runtime: *LuaRuntime, action_type: []const u8) ?Config.BindAction
     if (std.mem.eql(u8, action_type, "prompt.previous")) return .prompt_previous;
     if (std.mem.eql(u8, action_type, "prompt.next")) return .prompt_next;
     if (std.mem.eql(u8, action_type, "prompt.copy_output")) return .prompt_copy_output;
+    if (std.mem.eql(u8, action_type, "block.fold_toggle")) return .block_fold_toggle;
+    if (std.mem.eql(u8, action_type, "block.fold_all")) return .block_fold_all;
+    if (std.mem.eql(u8, action_type, "block.unfold_all")) return .block_unfold_all;
     if (std.mem.eql(u8, action_type, "pane.select_mode")) return .pane_select_mode;
     if (std.mem.eql(u8, action_type, "clipboard.copy")) return .clipboard_copy;
     if (std.mem.eql(u8, action_type, "clipboard.request")) return .clipboard_request;
@@ -1485,6 +1503,9 @@ fn parseSimpleAction(action: []const u8) ?Config.BindAction {
     if (std.mem.eql(u8, action, "prompt.previous")) return .prompt_previous;
     if (std.mem.eql(u8, action, "prompt.next")) return .prompt_next;
     if (std.mem.eql(u8, action, "prompt.copy_output")) return .prompt_copy_output;
+    if (std.mem.eql(u8, action, "block.fold_toggle")) return .block_fold_toggle;
+    if (std.mem.eql(u8, action, "block.fold_all")) return .block_fold_all;
+    if (std.mem.eql(u8, action, "block.unfold_all")) return .block_unfold_all;
     if (std.mem.eql(u8, action, "pane.select_mode")) return .pane_select_mode;
     if (std.mem.eql(u8, action, "clipboard.copy")) return .clipboard_copy;
     if (std.mem.eql(u8, action, "clipboard.request")) return .clipboard_request;
