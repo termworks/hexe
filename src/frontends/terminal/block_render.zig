@@ -1224,7 +1224,7 @@ pub fn stagePaneBlockLayers(
     const dview = pane.getDisplayView(now_ms, blocks_cfg.gap) catch return;
     if (!dview.blocks_enabled or dview.row_count == 0) return;
 
-    const want_top = dview.has_above or has_above_fallback;
+    const want_top = if (dview.blocks_enabled or dview.projected) dview.has_above else has_above_fallback;
     const want_bot = pane.isScrolled();
     const min_row: usize = if (want_top) 1 else 0;
     const max_row_excl: usize = if (want_bot and dview.row_count > 0) dview.row_count - 1 else dview.row_count;
