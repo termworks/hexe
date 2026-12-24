@@ -191,9 +191,21 @@ pub fn buildDisplayView(
     if (active_rows == 0) return out;
     const cur_y: usize = @min(@as(usize, screen.cursor.y), active_rows - 1);
 
-    // Find lowest meaningful row on the active screen so empty bottom rows
-    // after `clear` do not push real content off the top when blocks fold.
-    var bottom_y: usize = cur_y;
+    const clear_floor_y: ?u32 = blk: {
+        const fp = vt.blocks.validClearFloorPin() orelse break :blk null;
+        const pt = screen.pages.pointFromPin(.screen, fp) orelse break :blk null;
+        break :blk pt.screen.y;
+    };
+    const active_top_y: u32 = blk: {
+        const tp = screen.pages.pin(.{ .active = .{ .x = 0, .y = 0 } }) orelse break :blk 0;
+        const pt = screen.pages.pointFromPin(.screen, tp) orelse break :blk 0;
+        break :blk pt.screen.y;
+    };
+    const has_live_scrollback = active_top_y > 0 and (clear_floor_y == null or clear_floor_y.? < active_top_y);
+
+    // Match Ghostty's exact viewport bottom on full screens (zero vertical shift
+    // on fold/unfold); on partial/cleared screens stop at the lowest live row.
+    var bottom_y: usize = if (has_live_scrollback) active_rows - 1 else cur_y;
     if (bottom_y + 1 < active_rows) {
         if (vt.blocks.fromNewest(0)) |newest| {
             if (!newest.running and !newest.finished and newest.framed) {
@@ -225,11 +237,10 @@ pub fn buildDisplayView(
     }
 
     const gap_rows: usize = @min(@as(usize, block_gap), 2);
-    const clear_floor_y: ?u32 = blk: {
-        const fp = vt.blocks.validClearFloorPin() orelse break :blk null;
-        const pt = screen.pages.pointFromPin(.screen, fp) orelse break :blk null;
-        break :blk pt.screen.y;
-    };
+    // 1 visual row of separation between cards requires 2 blank buffer rows:
+    // 1 for the upper card's bottom half-cap (+50% / ▀▀▀) and 1 for the lower
+    // card's top half-cap (-50% / ▄▄▄), matching unfolded OSC 133 blocks 1:1.
+    const spacer_rows: usize = if (gap_rows == 0) 0 else gap_rows + 1;
 
     var skip_count: usize = vt.visual_scroll_offset;
     var collected: [MAX_DISPLAY_ROWS]DisplayRow = @splat(.{});
@@ -269,7 +280,7 @@ pub fn buildDisplayView(
         var cur_pin: ?ghostty.PageList.Pin = start_pin;
         var idx_from_newest: usize = prompts_below;
         var last_emitted_seq: u32 = 0;
-        var last_emitted_was_spacer = false;
+        var trailing_blanks: usize = 0;
         var guard_steps: usize = 0;
         const max_steps: usize = 100_000;
 
@@ -326,11 +337,12 @@ pub fn buildDisplayView(
                                 break :blk pt_pp.screen.y < pt_cur.screen.y;
                             };
                             if (pp_above) {
-                                if (gap_rows > 0 and last_emitted_seq != 0 and last_emitted_seq != rec.seq and !last_emitted_was_spacer) {
-                                    for (0..gap_rows) |_| {
+                                if (spacer_rows > trailing_blanks and last_emitted_seq != 0 and last_emitted_seq != rec.seq) {
+                                    const need = spacer_rows - trailing_blanks;
+                                    for (0..need) |_| {
                                         emitRow(.{ .kind = .virtual_spacer }, skip_count, height, &emitted_total, &collected, &collected_len, &saw_content_above);
                                     }
-                                    last_emitted_was_spacer = true;
+                                    trailing_blanks = spacer_rows;
                                 }
                                 cur_pin = pp;
                                 continue;
@@ -362,26 +374,28 @@ pub fn buildDisplayView(
                     .duration_ms = dur,
                 };
 
-                if (is_folded_hdr and gap_rows > 0 and last_emitted_seq != 0 and last_emitted_seq != rec.seq and !last_emitted_was_spacer) {
-                    for (0..gap_rows) |_| {
+                if (is_folded_hdr and spacer_rows > trailing_blanks and last_emitted_seq != 0 and last_emitted_seq != rec.seq) {
+                    const need = spacer_rows - trailing_blanks;
+                    for (0..need) |_| {
                         emitRow(.{ .kind = .virtual_spacer }, skip_count, height, &emitted_total, &collected, &collected_len, &saw_content_above);
                     }
-                    last_emitted_was_spacer = true;
+                    trailing_blanks = spacer_rows;
                 }
             }
 
             const blank_row = blocks_mod.rowIsBlank(pin);
-            const skip_dup_blank = blank_row and last_emitted_was_spacer and info.kind != .active_prompt and !is_prompt;
-            if (!skip_dup_blank) {
-                emitRow(.{
-                    .kind = .buffer,
-                    .pin = pin,
-                    .block = info,
-                    .rs_row_idx = findRenderStateRow(row_pins, pin),
-                }, skip_count, height, &emitted_total, &collected, &collected_len, &saw_content_above);
-                last_emitted_was_spacer = blank_row and info.kind == .none;
-                if (info.block_seq != 0) last_emitted_seq = info.block_seq;
+            emitRow(.{
+                .kind = .buffer,
+                .pin = pin,
+                .block = info,
+                .rs_row_idx = findRenderStateRow(row_pins, pin),
+            }, skip_count, height, &emitted_total, &collected, &collected_len, &saw_content_above);
+            if (blank_row and !is_prompt and info.kind != .active_prompt) {
+                trailing_blanks += 1;
+            } else {
+                trailing_blanks = 0;
             }
+            if (info.block_seq != 0) last_emitted_seq = info.block_seq;
 
             if (is_prompt) {
                 idx_from_newest += 1;
@@ -982,6 +996,70 @@ test "DisplayView: 0-output finished blocks cannot fold and gap 0..2 controls sp
         if (dv_gap2.rows[i].kind == .virtual_spacer) spacers2 += 1;
     }
     try std.testing.expect(spacers2 >= 2);
+}
+
+test "DisplayView: folded blocks keep symmetric top+bottom caps and zero 1-row shift" {
+    const alloc = std.testing.allocator;
+    var vt: vt_mod.VT = undefined;
+    try vt.init(alloc, 80, 30);
+    defer vt.deinit();
+    vt.enableSemanticTracking();
+
+    // Two leading blank rows before first block (matching fresh oslo pane).
+    try vt.feed("\r\n\r\n");
+    try testEmitBlock(&vt, "first_blk", 3, "A", "", "", 0);
+    try vt.feed("\r\n\r\n");
+    try testEmitBlock(&vt, "second_blk", 3, "B", "", "", 0);
+    try vt.feed("\r\n\r\n\x1b]133;A\x1b\\prompt> \x1b]133;B\x1b\\");
+
+    const rs1 = try vt.getRenderState();
+    const dv1 = vt.getDisplayView(rs1.row_data.slice().items(.pin), 30, 1000, 1);
+    const first_seq = vt.blocks.fromNewest(2).?.seq;
+    const second_seq = vt.blocks.fromNewest(1).?.seq;
+
+    var y_first_unfolded: ?usize = null;
+    for (0..dv1.row_count) |i| {
+        if (dv1.rows[i].block.is_start and dv1.rows[i].block.block_seq == first_seq) {
+            y_first_unfolded = i;
+            break;
+        }
+    }
+    try std.testing.expectEqual(@as(?usize, 2), y_first_unfolded);
+
+    // Fold second_blk: first_blk must remain at exact same row (zero 1-row shift),
+    // and folded second_blk must have symmetric top + bottom cap rows!
+    try std.testing.expect(vt.blocks.toggleFold(second_seq));
+    vt.invalidateDisplayView();
+
+    const rs2 = try vt.getRenderState();
+    const dv2 = vt.getDisplayView(rs2.row_data.slice().items(.pin), 30, 1000, 1);
+    var y_first_folded: ?usize = null;
+    var second_hdr_info: ?blocks_mod.RowBlockInfo = null;
+    for (0..dv2.row_count) |i| {
+        const b = dv2.rows[i].block;
+        if (b.is_start and b.block_seq == first_seq) y_first_folded = i;
+        if (b.is_start and b.block_seq == second_seq) second_hdr_info = b;
+    }
+    try std.testing.expectEqual(y_first_unfolded, y_first_folded);
+    try std.testing.expect(second_hdr_info != null);
+    try std.testing.expect(second_hdr_info.?.folded);
+    try std.testing.expect(second_hdr_info.?.has_top_row);
+    try std.testing.expect(second_hdr_info.?.has_bottom_row);
+
+    // Fold all: BOTH first_blk and second_blk must have symmetric top + bottom caps!
+    try std.testing.expect(vt.blocks.foldAll());
+    vt.invalidateDisplayView();
+    const rs3 = try vt.getRenderState();
+    const dv3 = vt.getDisplayView(rs3.row_data.slice().items(.pin), 30, 1000, 1);
+    var first_all: ?blocks_mod.RowBlockInfo = null;
+    var second_all: ?blocks_mod.RowBlockInfo = null;
+    for (0..dv3.row_count) |i| {
+        const b = dv3.rows[i].block;
+        if (b.is_start and b.block_seq == first_seq) first_all = b;
+        if (b.is_start and b.block_seq == second_seq) second_all = b;
+    }
+    try std.testing.expect(first_all.?.has_top_row and first_all.?.has_bottom_row);
+    try std.testing.expect(second_all.?.has_top_row and second_all.?.has_bottom_row);
 }
 
 test "DisplayView: deterministic chaos fuzz across folds, resizes, compress, clear, and RIS" {

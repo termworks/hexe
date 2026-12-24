@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.1] - 2026-12-24
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Symmetric fold caps and zero shift
+
 ## [0.10.0] - 2026-12-24
 
 ### <!-- 0 -->⛰️  Features
