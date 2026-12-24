@@ -35,6 +35,9 @@ pub const HostSurfaceAction = enum {
     prompt_previous,
     prompt_next,
     prompt_copy_output,
+    block_fold_toggle,
+    block_fold_all,
+    block_unfold_all,
 };
 
 /// Frontend-neutral action request distilled from a config keybinding.
@@ -196,6 +199,9 @@ pub fn actionRequestFromBindAction(action: BindAction) ActionRequest {
         .prompt_previous => .{ .host_surface = .prompt_previous },
         .prompt_next => .{ .host_surface = .prompt_next },
         .prompt_copy_output => .{ .host_surface = .prompt_copy_output },
+        .block_fold_toggle => .{ .host_surface = .block_fold_toggle },
+        .block_fold_all => .{ .host_surface = .block_fold_all },
+        .block_unfold_all => .{ .host_surface = .block_unfold_all },
         .split_h => .split_h,
         .split_v => .split_v,
         .split_resize => |dir| if (directionFromBindKeyKind(dir)) |value|

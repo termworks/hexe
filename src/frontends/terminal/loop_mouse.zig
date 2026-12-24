@@ -774,7 +774,7 @@ fn desiredMouseShape(state: *State, ev: MouseEvent, override_active: bool) vaxis
     const in_content = ev.x >= target.pane.x and ev.x < target.pane.x + target.pane.width and ev.y >= target.pane.y and ev.y < target.pane.y + target.pane.height;
     if (in_content and !override_active) {
         const local = toLocalClamped(target.pane, ev.x, ev.y);
-        if (block_render.hitTestButton(target.pane, local.x, local.y, core.compat.milliTimestamp()) != null) {
+        if (block_render.hitTestButton(target.pane, local.x, local.y, core.compat.milliTimestamp(), &state.config.blocks) != null) {
             return .pointer;
         }
         if (mapGhosttyMouseShape(target.pane.vt.terminal.mouse_shape)) |pane_shape| {
@@ -1028,7 +1028,7 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
         var hover_btn: core.blocks.CopyButtonKind = .none;
         if (hit_pane) |hp| {
             const local = toLocalClamped(hp, ev.x, ev.y);
-            const hit = block_render.hitTestBlockAndButton(hp, local.x, local.y, now_ms);
+            const hit = block_render.hitTestBlockAndButton(hp, local.x, local.y, now_ms, &state.config.blocks);
             hover_block_seq = hit.block_seq;
             if (hit.button) |hb| {
                 hover_seq = hb.block_seq;
@@ -1159,11 +1159,19 @@ pub fn handle(state: *State, mouse: vaxis.Mouse) bool {
             if (in_content and !override_active) {
                 const local = toLocalClamped(t.pane, ev.x, ev.y);
                 const now_ms = core.compat.milliTimestamp();
-                if (block_render.hitTestButton(t.pane, local.x, local.y, now_ms)) |hit| {
+                if (block_render.hitTestButton(t.pane, local.x, local.y, now_ms, &state.config.blocks)) |hit| {
+                    if (hit.kind == .fold) {
+                        if (t.pane.toggleBlockFold(hit.block_seq)) {
+                            state.renderer.invalidate();
+                            state.force_full_render = true;
+                            state.needs_render = true;
+                        }
+                        return true;
+                    }
                     const bytes = switch (hit.kind) {
                         .cmd => block_render.extractBlockCommand(state.allocator, t.pane, hit) catch null,
                         .out => block_render.extractBlockOutput(state.allocator, t.pane, hit) catch null,
-                        .none => null,
+                        .fold, .none => null,
                     };
                     if (bytes) |b| {
                         defer state.allocator.free(b);

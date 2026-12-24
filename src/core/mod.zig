@@ -33,6 +33,7 @@ pub const outer_caps = @import("outer_caps.zig");
 pub const pane_layers = @import("pane_layers.zig");
 pub const prompt_marks = @import("prompt_marks.zig");
 pub const blocks = @import("blocks.zig");
+pub const display_map = @import("display_map.zig");
 pub const regions = @import("regions.zig");
 pub const pod_protocol = @import("pod_protocol.zig");
 pub const pod_meta = @import("pod_meta.zig");
@@ -131,6 +132,7 @@ test {
     _ = @import("pane_status.zig");
     _ = @import("prompt_marks.zig");
     _ = @import("blocks.zig");
+    _ = @import("display_map.zig");
     _ = @import("config.zig");
     _ = @import("logging.zig");
     _ = @import("config_v2.zig");

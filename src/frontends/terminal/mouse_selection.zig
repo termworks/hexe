@@ -118,6 +118,45 @@ pub const MouseSelection = struct {
         self.applyTrackedSelection(pane, ghostty.Selection.init(start_pin, end_pin, range.rectangle));
     }
 
+/// Resolve pane-local `(local_x, local_y)` to a Ghostty Pin, honoring folded DisplayView projection.
+fn pinForLocal(pane: *Pane, src_x: u16, local_y: u16) ?ghostty.PageList.Pin {
+    const screen = pane.vt.terminal.screens.active;
+    if (!pane.vt.inAltScreen() and (pane.vt.blocks.hasAnyFolded() or pane.vt.visual_scroll_offset > 0)) {
+        if (pane.getDisplayView(core.compat.milliTimestamp(), pane.vt.blocks.gap)) |dv| {
+            if (dv.row_count > 0) {
+                const yi: usize = @min(@as(usize, local_y), dv.row_count - 1);
+                var found: ?ghostty.PageList.Pin = dv.pinAt(yi);
+                if (found == null) {
+                    var up = yi;
+                    while (up > 0) {
+                        up -= 1;
+                        if (dv.pinAt(up)) |p| {
+                            found = p;
+                            break;
+                        }
+                    }
+                }
+                if (found == null) {
+                    var dn = yi + 1;
+                    while (dn < dv.row_count) : (dn += 1) {
+                        if (dv.pinAt(dn)) |p| {
+                            found = p;
+                            break;
+                        }
+                    }
+                }
+                if (found) |p_in| {
+                    var p = p_in;
+                    const max_x = p.node.cols() -| 1;
+                    p.x = @intCast(@min(src_x, max_x));
+                    return p;
+                }
+            }
+        } else |_| {}
+    }
+    return screen.pages.pin(.{ .viewport = .{ .x = @intCast(src_x), .y = local_y } });
+}
+
     pub fn begin(self: *MouseSelection, tab_idx: usize, pane_uuid: [32]u8, pane: *Pane, local_x: u16, local_y: u16) void {
         const is_alt = pane.vt.inAltScreen();
         self.tab = tab_idx;
@@ -133,6 +172,14 @@ pub const MouseSelection = struct {
         const src_x = sourceColumn(pane, local_x, local_y);
         if (is_alt) {
             self.anchor = .{ .x = src_x, .y = local_y };
+        } else if (pinForLocal(pane, src_x, local_y)) |pin| {
+            const screen = pane.vt.terminal.screens.active;
+            if (screen.pages.pointFromPin(.screen, pin)) |pt| {
+                self.anchor = .{ .x = src_x, .y = pt.screen.y };
+            } else {
+                const viewport_top = getViewportTopScreenY(pane);
+                self.anchor = .{ .x = src_x, .y = viewport_top + local_y };
+            }
         } else {
             const viewport_top = getViewportTopScreenY(pane);
             self.anchor = .{ .x = src_x, .y = viewport_top + local_y };
@@ -158,7 +205,7 @@ pub const MouseSelection = struct {
         self.rectangle = rectangle;
         const screen = pane.vt.terminal.screens.active;
         const src_x = sourceColumn(pane, local_x, local_y);
-        const pin = screen.pages.pin(.{ .viewport = .{ .x = @intCast(src_x), .y = local_y } }) orelse return null;
+        const pin = pinForLocal(pane, src_x, local_y) orelse return null;
 
         const now_ts: ?std.Io.Timestamp = std.Io.Clock.awake.now(core.compat.io());
         const cw: f64 = @floatFromInt(@max(core.vt.cell_px.w, 1));
@@ -193,8 +240,7 @@ pub const MouseSelection = struct {
         const src_x = sourceColumn(pane, local_x, local_y);
 
         if (self.using_gesture) {
-            const screen = pane.vt.terminal.screens.active;
-            if (screen.pages.pin(.{ .viewport = .{ .x = @intCast(src_x), .y = local_y } })) |pin| {
+            if (pinForLocal(pane, src_x, local_y)) |pin| {
                 const cw_u: u32 = @max(core.vt.cell_px.w, 1);
                 const ch_u: u32 = @max(core.vt.cell_px.h, 1);
                 const cw: f64 = @floatFromInt(cw_u);
@@ -221,7 +267,14 @@ pub const MouseSelection = struct {
 
         const next: BufPos = if (self.alt_screen_mode)
             .{ .x = src_x, .y = local_y }
-        else blk: {
+        else if (pinForLocal(pane, src_x, local_y)) |pin| blk: {
+            const screen = pane.vt.terminal.screens.active;
+            if (screen.pages.pointFromPin(.screen, pin)) |pt| {
+                break :blk .{ .x = src_x, .y = pt.screen.y };
+            }
+            const viewport_top = getViewportTopScreenY(pane);
+            break :blk .{ .x = src_x, .y = viewport_top + local_y };
+        } else blk: {
             const viewport_top = getViewportTopScreenY(pane);
             break :blk .{ .x = src_x, .y = viewport_top + local_y };
         };
@@ -237,7 +290,7 @@ pub const MouseSelection = struct {
     pub fn releaseGesture(self: *MouseSelection, pane: *Pane, local_x: u16, local_y: u16) bool {
         if (!self.using_gesture) return self.dragging;
         const src_x = sourceColumn(pane, local_x, local_y);
-        const pin = pane.vt.terminal.screens.active.pages.pin(.{ .viewport = .{ .x = @intCast(src_x), .y = local_y } });
+        const pin = pinForLocal(pane, src_x, local_y);
         pane.selection_gesture.release(&pane.vt.terminal, .{ .pin = pin });
         return self.dragging or pane.selection_gesture.left_click_dragged;
     }
@@ -311,6 +364,40 @@ pub const MouseSelection = struct {
             };
         }
 
+        // Projected DisplayView mode (folded blocks or visual scroll): find first/last
+        // visible DisplayView row whose buffer screen-y falls inside `[norm.start.y, norm.end.y]`.
+        if (!pane.vt.inAltScreen() and (pane.vt.blocks.hasAnyFolded() or pane.vt.visual_scroll_offset > 0)) {
+            if (pane.getDisplayView(core.compat.milliTimestamp(), 1)) |dv| {
+                const screen = pane.vt.terminal.screens.active;
+                var first_y: ?u16 = null;
+                var last_y: ?u16 = null;
+                var first_x: u16 = 0;
+                var last_x: u16 = pane.width -| 1;
+                for (0..dv.row_count) |yi| {
+                    if (dv.rows[yi].kind != .buffer) continue;
+                    const pin = dv.rows[yi].pin orelse continue;
+                    const pt = screen.pages.pointFromPin(.screen, pin) orelse continue;
+                    const sy = pt.screen.y;
+                    if (sy < norm.start.y or sy > norm.end.y) continue;
+                    const y16: u16 = @intCast(yi);
+                    if (first_y == null) {
+                        first_y = y16;
+                        first_x = if (sy == norm.start.y) @intCast(@min(norm.start.x, pane.width -| 1)) else 0;
+                    }
+                    last_y = y16;
+                    last_x = if (sy == norm.end.y) @intCast(@min(norm.end.x, pane.width -| 1)) else pane.width -| 1;
+                }
+                if (first_y) |fy| {
+                    return .{
+                        .a = .{ .x = if (br.rectangle) @intCast(@min(norm.start.x, pane.width -| 1)) else first_x, .y = fy },
+                        .b = .{ .x = if (br.rectangle) @intCast(@min(norm.end.x, pane.width -| 1)) else last_x, .y = last_y.? },
+                        .rectangle = br.rectangle,
+                    };
+                }
+                return null;
+            } else |_| {}
+        }
+
         // Normal mode: convert from buffer coordinates to viewport-local.
         const viewport_top = getViewportTopScreenY(pane);
         const viewport_bottom: u32 = viewport_top + @as(u32, @intCast(@max(pane.height, 1) - 1));
@@ -379,6 +466,70 @@ pub fn applyOverlay(renderer: *Renderer, pane_x: u16, pane_y: u16, pane_w: u16, 
 /// "middle lines" case), the default overlay would invert all remaining cells
 /// to the right margin. This function trims the overlay to the last non-space
 /// cell on each visible row.
+/// Apply a selection overlay across a projected DisplayView (handles non-contiguous folded rows).
+pub fn applyOverlayDisplayView(
+    renderer: *Renderer,
+    pane: *Pane,
+    dview: *const core.display_map.DisplayView,
+    buf_range: BufRange,
+    selection_color: u8,
+) void {
+    if (pane.width == 0 or pane.height == 0 or dview.row_count == 0) return;
+    const screen = pane.vt.terminal.screens.active;
+    const norm = normalizeBufRange(buf_range);
+    const cols_max: u16 = pane.width;
+
+    for (0..@min(dview.row_count, @as(usize, pane.height))) |yi| {
+        const drow = dview.rows[yi];
+        if (drow.kind != .buffer) continue;
+        const pin = drow.pin orelse continue;
+        const pt = screen.pages.pointFromPin(.screen, pin) orelse continue;
+        const sy = pt.screen.y;
+        if (sy < norm.start.y or sy > norm.end.y) continue;
+
+        const start_x: u16 = if (buf_range.rectangle)
+            @min(buf_range.a.x, buf_range.b.x)
+        else if (sy == norm.start.y)
+            norm.start.x
+        else
+            0;
+        var end_x: u16 = if (buf_range.rectangle)
+            @max(buf_range.a.x, buf_range.b.x)
+        else if (sy == norm.end.y)
+            norm.end.x
+        else
+            cols_max - 1;
+
+        if (start_x >= cols_max) continue;
+        if (end_x >= cols_max) end_x = cols_max - 1;
+
+        if (end_x == cols_max - 1) {
+            const raw_cells = pin.cells(.all);
+            const limit = @min(@as(usize, cols_max), raw_cells.len);
+            if (limit > 0) {
+                var idx: i32 = @intCast(limit - 1);
+                const min_idx: i32 = @intCast(start_x);
+                var found: ?u16 = null;
+                while (idx >= min_idx) : (idx -= 1) {
+                    const cp = raw_cells[@intCast(idx)].codepoint();
+                    if (cp != 0 and cp != ' ') {
+                        found = @intCast(idx);
+                        break;
+                    }
+                }
+                end_x = found orelse continue;
+            }
+        }
+
+        var x: u16 = start_x;
+        while (x <= end_x) : (x += 1) {
+            var cell = renderer.getVaxisCell(pane.x + x, pane.y + @as(u16, @intCast(yi))) orelse continue;
+            cell.style.bg = .{ .index = selection_color };
+            renderer.setVaxisCell(pane.x + x, pane.y + @as(u16, @intCast(yi)), cell);
+        }
+    }
+}
+
 pub fn applyOverlayTrimmed(renderer: *Renderer, render_state: *const ghostty.RenderState, pane_x: u16, pane_y: u16, pane_w: u16, pane_h: u16, range: Range, selection_color: u8) void {
     if (pane_w == 0 or pane_h == 0) return;
 
@@ -489,8 +640,7 @@ const word_separators = [_]u21{
 /// Select the word under the given viewport-local coordinate.
 pub fn selectWordRange(pane: *Pane, local_x: u16, local_y: u16) ?BufRange {
     const screen = pane.vt.terminal.screens.active;
-    const pages = &screen.pages;
-    const pin = pages.pin(.{ .viewport = .{ .x = @intCast(local_x), .y = local_y } }) orelse return null;
+    const pin = MouseSelection.pinForLocal(pane, sourceColumn(pane, local_x, local_y), local_y) orelse return null;
     const sel = screen.selectWord(pin, &word_separators) orelse return null;
     return bufRangeFromSelection(screen, sel);
 }
@@ -500,8 +650,7 @@ pub fn selectWordRange(pane: *Pane, local_x: u16, local_y: u16) ?BufRange {
 pub fn selectWordWithSeparatorsRange(pane: *Pane, local_x: u16, local_y: u16) ?BufRange {
     const whitespace_only = [_]u21{ ' ', '\t', '\n', '\r' };
     const screen = pane.vt.terminal.screens.active;
-    const pages = &screen.pages;
-    const pin = pages.pin(.{ .viewport = .{ .x = @intCast(local_x), .y = local_y } }) orelse return null;
+    const pin = MouseSelection.pinForLocal(pane, sourceColumn(pane, local_x, local_y), local_y) orelse return null;
     const sel = screen.selectWord(pin, &whitespace_only) orelse return null;
     return bufRangeFromSelection(screen, sel);
 }
@@ -509,8 +658,7 @@ pub fn selectWordWithSeparatorsRange(pane: *Pane, local_x: u16, local_y: u16) ?B
 /// Select the logical line under the given viewport-local coordinate.
 pub fn selectLineRange(pane: *Pane, local_x: u16, local_y: u16) ?BufRange {
     const screen = pane.vt.terminal.screens.active;
-    const pages = &screen.pages;
-    const pin = pages.pin(.{ .viewport = .{ .x = @intCast(local_x), .y = local_y } }) orelse return null;
+    const pin = MouseSelection.pinForLocal(pane, sourceColumn(pane, local_x, local_y), local_y) orelse return null;
     const sel = screen.selectLine(.{ .pin = pin }) orelse return null;
     return bufRangeFromSelection(screen, sel);
 }
@@ -518,8 +666,7 @@ pub fn selectLineRange(pane: *Pane, local_x: u16, local_y: u16) ?BufRange {
 /// Select the OSC 133 command output block at the given viewport coordinate.
 pub fn selectOutputRange(pane: *Pane, local_x: u16, local_y: u16) ?BufRange {
     const screen = pane.vt.terminal.screens.active;
-    const pages = &screen.pages;
-    const pin = pages.pin(.{ .viewport = .{ .x = @intCast(local_x), .y = local_y } }) orelse return null;
+    const pin = MouseSelection.pinForLocal(pane, sourceColumn(pane, local_x, local_y), local_y) orelse return null;
     const sel = screen.selectOutput(pin) orelse return null;
     return bufRangeFromSelection(screen, sel);
 }
