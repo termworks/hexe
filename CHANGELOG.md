@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.0] - 2026-12-24
+
+### <!-- 0 -->⛰️  Features
+
+- Add foldable command blocks
+
 ## [0.9.36] - 2026-12-23
 
 ### <!-- 0 -->⛰️  Features
