@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.3] - 2026-12-25
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Render kitty images in glass floats
+
 ## [0.10.2] - 2026-12-25
 
 ### <!-- 1 -->🐛 Bug Fixes
