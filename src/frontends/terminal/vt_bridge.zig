@@ -726,7 +726,170 @@ pub const FloatDiffResult = struct {
     changed: bool = false,
     scroll_dy: i16 = 0,
     full_clear: bool = false,
+    has_kitty: bool = false,
 };
+
+const LayerKittyPlacement = struct {
+    host_id: u32,
+    col: u16,
+    row: u16,
+    cols: u16,
+    rows: u16,
+    src_x: u32,
+    src_y: u32,
+    src_w: u32,
+    src_h: u32,
+    off_x: u16,
+    off_y: u16,
+    z: i32,
+};
+
+const LayerKittyCollection = struct {
+    count: usize = 0,
+    hash: u64 = 0,
+};
+
+fn collectLayerKittyPlacements(
+    buf: []LayerKittyPlacement,
+    state: *const RenderState,
+    vt: *core.VT,
+    width: u16,
+    height: u16,
+    dview: *const core.display_map.DisplayView,
+    row_pins: []const ghostty.PageList.Pin,
+) LayerKittyCollection {
+    const Storage = @TypeOf(vt.terminal.screens.active.kitty_images);
+    if (comptime !@hasDecl(Storage, "imageById")) return .{ .count = 0, .hash = 0 };
+
+    const storage = &vt.terminal.screens.active.kitty_images;
+    var count: usize = 0;
+    var h = std.hash.Wyhash.init(0x617710);
+
+    var it = state.imagePlacementIterator();
+    while (it.next()) |placement| {
+        if (placement.cols == 0 or placement.rows == 0) continue;
+        var draw_y: i32 = placement.y;
+        if (dview.projected) {
+            if (placement.y < 0 or @as(usize, @intCast(placement.y)) >= row_pins.len) continue;
+            const mapped = dview.displayYForPin(row_pins[@intCast(placement.y)]) orelse continue;
+            draw_y = @intCast(mapped);
+        }
+        if (placement.x >= @as(i32, width) or draw_y >= @as(i32, height)) continue;
+
+        const hidden_left: u32 = if (placement.x < 0) @intCast(-placement.x) else 0;
+        const hidden_top: u32 = if (draw_y < 0) @intCast(-draw_y) else 0;
+        if (hidden_left >= placement.cols or hidden_top >= placement.rows) continue;
+
+        const col: u16 = if (placement.x < 0) 0 else @intCast(placement.x);
+        const row: u16 = if (draw_y < 0) 0 else @intCast(draw_y);
+        const avail_cols: u32 = @as(u32, width) - col;
+        const avail_rows: u32 = @as(u32, height) - row;
+        const raw_cols: u32 = placement.cols - hidden_left;
+        const raw_rows: u32 = placement.rows - hidden_top;
+        const vis_cols: u16 = @intCast(@min(@min(raw_cols, avail_cols), std.math.maxInt(u16)));
+        const vis_rows: u16 = @intCast(@min(@min(raw_rows, avail_rows), std.math.maxInt(u16)));
+        if (vis_cols == 0 or vis_rows == 0) continue;
+
+        const image = storage.imageById(placement.image_id);
+        const full_w: u32 = if (placement.source_width != 0)
+            placement.source_width
+        else if (image) |img|
+            img.width
+        else
+            continue;
+        const full_h: u32 = if (placement.source_height != 0)
+            placement.source_height
+        else if (image) |img|
+            img.height
+        else
+            continue;
+        if (full_w == 0 or full_h == 0) continue;
+
+        const cached = vt.kitty_image_cache.get(placement.image_id) orelse continue;
+        const skip_x: u32 = @intCast(@as(u64, full_w) * hidden_left / placement.cols);
+        const skip_y: u32 = @intCast(@as(u64, full_h) * hidden_top / placement.rows);
+        const src_x = placement.source_x + skip_x;
+        const src_y = placement.source_y + skip_y;
+        const remain_w = @max(1, full_w -| skip_x);
+        const remain_h = @max(1, full_h -| skip_y);
+        const src_w: u32 = if (vis_cols < raw_cols)
+            @max(1, @as(u32, @intCast(@as(u64, remain_w) * vis_cols / raw_cols)))
+        else
+            remain_w;
+        const src_h: u32 = if (vis_rows < raw_rows)
+            @max(1, @as(u32, @intCast(@as(u64, remain_h) * vis_rows / raw_rows)))
+        else
+            remain_h;
+        const off_x: u16 = if (hidden_left == 0) @intCast(@min(placement.offset_x, std.math.maxInt(u16))) else 0;
+        const off_y: u16 = if (hidden_top == 0) @intCast(@min(placement.offset_y, std.math.maxInt(u16))) else 0;
+
+        const item: LayerKittyPlacement = .{
+            .host_id = cached.host_id,
+            .col = col,
+            .row = row,
+            .cols = vis_cols,
+            .rows = vis_rows,
+            .src_x = src_x,
+            .src_y = src_y,
+            .src_w = src_w,
+            .src_h = src_h,
+            .off_x = off_x,
+            .off_y = off_y,
+            .z = placement.z,
+        };
+        if (count < buf.len) {
+            buf[count] = item;
+            count += 1;
+        }
+        h.update(std.mem.asBytes(&item.host_id));
+        h.update(std.mem.asBytes(&item.col));
+        h.update(std.mem.asBytes(&item.row));
+        h.update(std.mem.asBytes(&item.cols));
+        h.update(std.mem.asBytes(&item.rows));
+        h.update(std.mem.asBytes(&item.src_x));
+        h.update(std.mem.asBytes(&item.src_y));
+        h.update(std.mem.asBytes(&item.src_w));
+        h.update(std.mem.asBytes(&item.src_h));
+        h.update(std.mem.asBytes(&item.off_x));
+        h.update(std.mem.asBytes(&item.off_y));
+        h.update(std.mem.asBytes(&item.z));
+    }
+
+    if (count == 0) return .{ .count = 0, .hash = 0 };
+    const sig = h.final();
+    return .{ .count = count, .hash = if (sig == 0) 1 else sig };
+}
+
+fn appendLayerKittyAnsi(
+    out: *std.ArrayList(u8),
+    alloc: std.mem.Allocator,
+    items: []const LayerKittyPlacement,
+    clear_existing: bool,
+) void {
+    if (clear_existing) {
+        out.appendSlice(alloc, "\x1b_Ga=d,d=a,q=2;\x1b\\") catch return;
+    }
+    for (items) |p| {
+        var buf: [192]u8 = undefined;
+        var w = std.Io.Writer.fixed(&buf);
+        w.print("\x1b[{d};{d}H\x1b_Ga=p,i={d},c={d},r={d},x={d},y={d},w={d},h={d}", .{
+            p.row + 1,
+            p.col + 1,
+            p.host_id,
+            p.cols,
+            p.rows,
+            p.src_x,
+            p.src_y,
+            p.src_w,
+            p.src_h,
+        }) catch continue;
+        if (p.off_x > 0) w.print(",X={d}", .{p.off_x}) catch continue;
+        if (p.off_y > 0) w.print(",Y={d}", .{p.off_y}) catch continue;
+        if (p.z != 0) w.print(",z={d}", .{p.z}) catch continue;
+        w.writeAll(",C=1,q=2;\x1b\\") catch continue;
+        out.appendSlice(alloc, w.buffered()) catch return;
+    }
+}
 
 /// Row-differential encoder for OSC 44200 overlay float layers with scroll-delta and bulk-clear fast paths.
 pub fn encodeRenderStateDiffToLayerAnsi(
@@ -735,6 +898,8 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     alloc: std.mem.Allocator,
     arena: std.mem.Allocator,
     prev_row_hashes: []u64,
+    prev_kitty_hash: *u64,
+    kitty_graphics: bool,
     full_repaint: bool,
     state: *const RenderState,
     width: u16,
@@ -764,6 +929,14 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     const reverse_screen = vt.terminal.modes.get(.reverse_colors);
     const now_ms = core.compat.milliTimestamp();
     const dview = vt.getDisplayView(row_pins, available_rows, now_ms, blocks_cfg.gap);
+    var kitty_buf: [64]LayerKittyPlacement = undefined;
+    const kitty_res: LayerKittyCollection = if (kitty_graphics)
+        collectLayerKittyPlacements(&kitty_buf, state, vt, width, height, dview, row_pins)
+    else
+        .{};
+    const had_kitty = prev_kitty_hash.* != 0;
+    const has_kitty = kitty_res.count > 0;
+    const kitty_changed = kitty_res.hash != prev_kitty_hash.*;
     const want_top = !vt.inAltScreen() and (if (dview.blocks_enabled or dview.projected) dview.has_above else has_above_fallback);
     const want_bot = !vt.inAltScreen() and scrolled;
     const hc_gen: u64 = if (host_colors) |hc| hc.generation else 0;
@@ -815,8 +988,8 @@ pub fn encodeRenderStateDiffToLayerAnsi(
             for (0..total_rows) |yi| {
                 if (new_hashes[yi] == prev_row_hashes[yi]) direct_matches += 1;
             }
-            if (direct_matches == total_rows) {
-                return .{ .changed = false };
+            if (direct_matches == total_rows and !kitty_changed) {
+                return .{ .changed = false, .has_kitty = has_kitty };
             }
         }
 
@@ -850,7 +1023,7 @@ pub fn encodeRenderStateDiffToLayerAnsi(
         const use_bulk_clear = full_repaint or (scroll_up == 0 and changed_rows * 2 > total_rows);
 
         var dirty_rows: [256]bool = @splat(false);
-        var any_changed = use_bulk_clear or scroll_up > 0;
+        var any_changed = use_bulk_clear or scroll_up > 0 or kitty_changed;
         for (0..total_rows) |yi| {
             const same = !use_bulk_clear and prev_row_hashes[yi] == new_hashes[yi];
             if (!same) {
@@ -894,7 +1067,7 @@ pub fn encodeRenderStateDiffToLayerAnsi(
                 if (!already_cleared_by_scroll) {
                     var ebuf: [24]u8 = undefined;
                     if (std.fmt.bufPrint(&ebuf, "\x1b[{d};1H\x1b[2K", .{yi + 1})) |es| {
-                        out.appendSlice(alloc, es) catch return .{ .changed = true, .scroll_dy = -@as(i16, @intCast(scroll_up)) };
+                        out.appendSlice(alloc, es) catch return .{ .changed = true, .scroll_dy = -@as(i16, @intCast(scroll_up)), .has_kitty = has_kitty };
                     } else |_| {}
                 }
             }
@@ -939,17 +1112,25 @@ pub fn encodeRenderStateDiffToLayerAnsi(
                     .changed = true,
                     .scroll_dy = -@as(i16, @intCast(scroll_up)),
                     .full_clear = use_bulk_clear,
+                    .has_kitty = has_kitty,
                 };
             }
         }
+        const need_kitty_emit = (use_bulk_clear and has_kitty) or
+            (!use_bulk_clear and (kitty_changed or (scroll_up > 0 and (had_kitty or has_kitty))));
+        if (need_kitty_emit) {
+            appendLayerKittyAnsi(out, alloc, kitty_buf[0..kitty_res.count], !use_bulk_clear and had_kitty);
+        }
+        prev_kitty_hash.* = kitty_res.hash;
         return .{
             .changed = any_changed,
             .scroll_dy = -@as(i16, @intCast(scroll_up)),
             .full_clear = use_bulk_clear,
+            .has_kitty = has_kitty,
         };
     }
 
-    var any_changed = full_repaint;
+    var any_changed = full_repaint or kitty_changed;
     for (0..total_rows) |yi| {
         row_scratch.clearRetainingCapacity();
         if (yi == 0 and want_top) {
@@ -994,7 +1175,7 @@ pub fn encodeRenderStateDiffToLayerAnsi(
         if (full_repaint) {
             if (yi < prev_row_hashes.len) prev_row_hashes[yi] = row_hash;
             if (row_scratch.items.len > 0) {
-                out.appendSlice(alloc, row_scratch.items) catch return .{ .changed = true, .full_clear = true };
+                out.appendSlice(alloc, row_scratch.items) catch return .{ .changed = true, .full_clear = true, .has_kitty = has_kitty };
             }
         } else {
             const same = (yi < prev_row_hashes.len and prev_row_hashes[yi] == row_hash);
@@ -1002,17 +1183,22 @@ pub fn encodeRenderStateDiffToLayerAnsi(
                 if (yi < prev_row_hashes.len) prev_row_hashes[yi] = row_hash;
                 var ebuf: [24]u8 = undefined;
                 if (std.fmt.bufPrint(&ebuf, "\x1b[{d};1H\x1b[2K", .{yi + 1})) |es| {
-                    out.appendSlice(alloc, es) catch return .{ .changed = true };
+                    out.appendSlice(alloc, es) catch return .{ .changed = true, .has_kitty = has_kitty };
                 } else |_| {}
                 if (row_scratch.items.len > 0) {
-                    out.appendSlice(alloc, row_scratch.items) catch return .{ .changed = true };
+                    out.appendSlice(alloc, row_scratch.items) catch return .{ .changed = true, .has_kitty = has_kitty };
                 }
                 any_changed = true;
             }
         }
     }
 
-    return .{ .changed = any_changed, .full_clear = full_repaint };
+    if ((full_repaint and has_kitty) or (!full_repaint and kitty_changed)) {
+        appendLayerKittyAnsi(out, alloc, kitty_buf[0..kitty_res.count], !full_repaint and had_kitty);
+    }
+    prev_kitty_hash.* = kitty_res.hash;
+
+    return .{ .changed = any_changed, .full_clear = full_repaint, .has_kitty = has_kitty };
 }
 
 const PendingSizedDraw = struct {
@@ -1407,7 +1593,7 @@ pub fn flushDeferredKittyFrees(vx: *vaxis.Vaxis, writer: *std.Io.Writer) void {
     deferred_kitty_free_count = 0;
 }
 
-fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.Io.File, arena: std.mem.Allocator) void {
+pub fn syncKittyImages(vt: *core.VT, vx: *vaxis.Vaxis, stdout: std.Io.File, arena: std.mem.Allocator) void {
     const Storage = @TypeOf(vt.terminal.screens.active.kitty_images);
     if (comptime !@hasField(Storage, "images")) return;
 
@@ -1940,4 +2126,102 @@ test "deferred Kitty frees flush in order after render" {
         "\x1b_Ga=d,d=I,i=11,q=2;\x1b\\\x1b_Ga=d,d=I,i=22,q=2;\x1b\\",
         w.buffered(),
     );
+}
+
+test "encodeRenderStateDiffToLayerAnsi emits, diffs, and clears layer Kitty placements" {
+    const alloc = testing.allocator;
+    var vt: core.VT = undefined;
+    try vt.init(alloc, 40, 12);
+    defer vt.deinit();
+
+    // Feed a 2x2 RGBA Kitty image (id=7, placed at col=2, row=1, 6x3 cells).
+    try vt.feed("\x1b[2;3H\x1b_Ga=T,f=32,s=2,v=2,i=7,c=6,r=3,m=0;/////////////////////w==\x1b\\");
+    try vt.kitty_image_cache.put(7, .{ .host_id = 42, .generation = 1 });
+
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(alloc);
+    var scratch: std.ArrayList(u8) = .empty;
+    defer scratch.deinit(alloc);
+    var row_hashes: [32]u64 = @splat(0);
+    var kitty_hash: u64 = 0;
+    const blocks_cfg: core.config.Config.BlocksConfig = .{};
+
+    const rs1 = try vt.getRenderState();
+    const r1 = encodeRenderStateDiffToLayerAnsi(
+        &out,
+        &scratch,
+        alloc,
+        arena_state.allocator(),
+        &row_hashes,
+        &kitty_hash,
+        true,
+        true,
+        rs1,
+        40,
+        12,
+        &vt,
+        null,
+        null,
+        false,
+        false,
+        &blocks_cfg,
+    );
+    try testing.expect(r1.changed);
+    try testing.expect(r1.has_kitty);
+    try testing.expect(kitty_hash != 0);
+    try testing.expect(std.mem.indexOf(u8, out.items, "\x1b[2;3H\x1b_Ga=p,i=42,c=6,r=3,x=0,y=0,w=2,h=2,C=1,q=2;\x1b\\") != null);
+
+    // Identical frame emits nothing.
+    const r2 = encodeRenderStateDiffToLayerAnsi(
+        &out,
+        &scratch,
+        alloc,
+        arena_state.allocator(),
+        &row_hashes,
+        &kitty_hash,
+        true,
+        false,
+        rs1,
+        40,
+        12,
+        &vt,
+        null,
+        null,
+        false,
+        false,
+        &blocks_cfg,
+    );
+    try testing.expect(!r2.changed);
+    try testing.expect(r2.has_kitty);
+    try testing.expectEqual(@as(usize, 0), out.items.len);
+
+    // Deleting the placement emits layer-scoped d=a on delta update without cell changes.
+    try vt.feed("\x1b_Ga=d,d=a;\x1b\\");
+    const rs3 = try vt.getRenderState();
+    const r3 = encodeRenderStateDiffToLayerAnsi(
+        &out,
+        &scratch,
+        alloc,
+        arena_state.allocator(),
+        &row_hashes,
+        &kitty_hash,
+        true,
+        false,
+        rs3,
+        40,
+        12,
+        &vt,
+        null,
+        null,
+        false,
+        false,
+        &blocks_cfg,
+    );
+    try testing.expect(r3.changed);
+    try testing.expect(!r3.has_kitty);
+    try testing.expectEqual(@as(u64, 0), kitty_hash);
+    try testing.expect(std.mem.indexOf(u8, out.items, "\x1b_Ga=d,d=a,q=2;\x1b\\") != null);
+    try testing.expect(std.mem.indexOf(u8, out.items, "a=p") == null);
 }

@@ -158,6 +158,11 @@ pub const StatusLayerState = struct {
         last_hash: u64 = 0,
         last_vt_gen: u64 = 0,
         last_hc_gen: u64 = 0,
+        last_kitty_gen: u64 = 0,
+        last_kitty_hash: u64 = 0,
+        last_kitty_caps: bool = false,
+        has_kitty_on_layer: bool = false,
+        pending_kitty: bool = false,
         had_selection: bool = false,
         was_scrolled: bool = false,
         was_overflow_top: bool = false,
@@ -270,6 +275,11 @@ pub const StatusLayerState = struct {
                 slot.has_divider_row = false;
                 slot.was_overflow_top = false;
                 slot.last_hash = 0;
+                slot.last_kitty_gen = 0;
+                slot.last_kitty_hash = 0;
+                slot.last_kitty_caps = false;
+                slot.has_kitty_on_layer = false;
+                slot.pending_kitty = false;
                 return slot;
             }
         }
@@ -1425,6 +1435,9 @@ pub const StatusLayerState = struct {
                 if (slot.has_divider and slot.has_divider_row and caps.has_44104) {
                     try writer.print("\x1b]44104;clear;layer={s}\x1b\\", .{slot.name.slice()});
                 }
+                if (slot.has_kitty_on_layer) {
+                    try writer.print("\x1b]44201;use;layer={s}\x1b\\\x1b_Ga=d,d=a,q=2;\x1b\\\x1b]44201;end\x1b\\", .{slot.name.slice()});
+                }
                 try writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()});
                 slot.active = false;
                 slot.has_divider = false;
@@ -1433,6 +1446,11 @@ pub const StatusLayerState = struct {
                 slot.last_hash = 0;
                 slot.last_vt_gen = 0;
                 slot.last_hc_gen = 0;
+                slot.last_kitty_gen = 0;
+                slot.last_kitty_hash = 0;
+                slot.last_kitty_caps = false;
+                slot.has_kitty_on_layer = false;
+                slot.pending_kitty = false;
                 slot.had_selection = false;
                 slot.was_scrolled = false;
                 slot.was_overflow_top = false;
@@ -1471,6 +1489,10 @@ pub const StatusLayerState = struct {
 
         if (slot.has_cells) {
             if (slot.cells_dirty and !slot.delta_cells) {
+                if (slot.has_kitty_on_layer) {
+                    try writer.print("\x1b]44201;use;layer={s}\x1b\\\x1b_Ga=d,d=a,q=2;\x1b\\\x1b]44201;end\x1b\\", .{name});
+                    slot.has_kitty_on_layer = false;
+                }
                 try writer.print("\x1b]44200;clear;layer={s}\x1b\\", .{name});
             }
             if (slot.cfg_dirty) {
@@ -1694,6 +1716,7 @@ pub const StatusLayerState = struct {
                 }
                 try writer.writeAll("\x1b[0m\x1b]44201;end\x1b\\");
             }
+            slot.has_kitty_on_layer = slot.pending_kitty;
         }
 
         if (caps.has_44205 and c.shader_path.len > 0) {
@@ -2072,4 +2095,43 @@ test "StatusLayerState stack_ctx parents float children and supports MRU float Z
     const pos_fl = std.mem.indexOf(u8, w, "alloc;name=hexe.float.333333").?;
     const pos_fc = std.mem.indexOf(u8, w, "alloc;name=hexe.fcells.333333").?;
     try std.testing.expect(pos_fl < pos_fc);
+}
+
+test "StatusLayerState clears layer Kitty placements with d=a before layer clear and free" {
+    const alloc = std.testing.allocator;
+    var st = StatusLayerState.init(alloc);
+    defer st.deinit();
+    const caps: core.outer_caps.OuterExtOscCaps = .{ .has_44200 = true };
+    const uuid = "ffffffffffffffffffffffffffffffff".*;
+
+    // Frame 1: initial paint with a Kitty placement.
+    st.beginFrame();
+    const p1 = st.prepareFloatCells(uuid, 4, 2, 30, 10).?;
+    p1.slot.pending_kitty = true;
+    st.commitFloatCellsEx(p1, 4, 2, 30, 10, true, "\x1b[1;1H\x1b_Ga=p,i=9,c=4,r=2,C=1,q=2;\x1b\\", true, 0, true, false, 0, 0, 0);
+    var out1: std.Io.Writer.Allocating = .init(alloc);
+    defer out1.deinit();
+    try st.flush(&out1.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, out1.written(), "a=p,i=9") != null);
+
+    // Frame 2: full clear emits d=a before 44200;clear so named images stay alive.
+    st.beginFrame();
+    const p2 = st.prepareFloatCells(uuid, 4, 2, 30, 10).?;
+    p2.slot.pending_kitty = true;
+    st.commitFloatCellsEx(p2, 4, 2, 30, 10, true, "\x1b[1;1H\x1b_Ga=p,i=9,c=4,r=2,C=1,q=2;\x1b\\", true, 0, true, false, 0, 0, 0);
+    var out2: std.Io.Writer.Allocating = .init(alloc);
+    defer out2.deinit();
+    try st.flush(&out2.writer, caps);
+    const da2 = std.mem.indexOf(u8, out2.written(), "\x1b_Ga=d,d=a,q=2;\x1b\\").?;
+    const clr2 = std.mem.indexOf(u8, out2.written(), "44200;clear;layer=hexe.fcells.ffffff").?;
+    try std.testing.expect(da2 < clr2);
+
+    // Frame 3: hiding the float emits d=a before 44200;free.
+    st.beginFrame();
+    var out3: std.Io.Writer.Allocating = .init(alloc);
+    defer out3.deinit();
+    try st.flush(&out3.writer, caps);
+    const da3 = std.mem.indexOf(u8, out3.written(), "\x1b_Ga=d,d=a,q=2;\x1b\\").?;
+    const free3 = std.mem.indexOf(u8, out3.written(), "44200;free;layer=hexe.fcells.ffffff").?;
+    try std.testing.expect(da3 < free3);
 }
