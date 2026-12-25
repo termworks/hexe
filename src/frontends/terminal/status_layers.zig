@@ -164,7 +164,9 @@ pub const StatusLayerState = struct {
         name: regions.FixedStr = .{},
         parent_name: regions.FixedStr = .{},
         parent_44200: bool = false,
+        prev_parent_44200: bool = false,
         isolate: bool = false,
+        prev_isolate: bool = false,
         parent_local_x: u16 = 0,
         parent_local_y: u16 = 0,
         x: u16 = 0,
@@ -255,7 +257,9 @@ pub const StatusLayerState = struct {
                 slot.name = regions.FixedStr.fromSlice(name);
                 slot.parent_name = .{};
                 slot.parent_44200 = false;
+                slot.prev_parent_44200 = false;
                 slot.isolate = false;
+                slot.prev_isolate = false;
                 slot.parent_local_x = 0;
                 slot.parent_local_y = 0;
                 slot.y_px_off = 0;
@@ -1432,6 +1436,8 @@ pub const StatusLayerState = struct {
                 slot.had_selection = false;
                 slot.was_scrolled = false;
                 slot.was_overflow_top = false;
+                slot.prev_parent_44200 = false;
+                slot.prev_isolate = false;
                 slot.name = .{};
             }
         }
@@ -1458,6 +1464,8 @@ pub const StatusLayerState = struct {
         }
 
         const use_parent_geom = slot.parent_44200 and slot.parent_name.len > 0;
+        const clear_parent = slot.prev_parent_44200 and !use_parent_geom;
+        const clear_isolate = slot.prev_isolate and !slot.isolate;
         const gx: u16 = if (use_parent_geom) slot.parent_local_x else slot.x;
         const gy: u16 = if (use_parent_geom) slot.parent_local_y else slot.y;
 
@@ -1469,10 +1477,16 @@ pub const StatusLayerState = struct {
                 try writer.print("\x1b]44200;cfg;layer={s};z={d};pin=1", .{ name, c.z });
                 if (use_parent_geom) {
                     try writer.print(";parent={s}", .{slot.parent_name.slice()});
+                } else if (clear_parent) {
+                    try writer.writeAll(";parent=0");
                 }
                 if (slot.isolate) {
                     try writer.writeAll(";isolate=1");
+                } else if (clear_isolate) {
+                    try writer.writeAll(";isolate=0");
                 }
+                slot.prev_parent_44200 = use_parent_geom;
+                slot.prev_isolate = slot.isolate;
                 try writer.print(";rx={d}c", .{gx});
                 if (slot.y_px_off > 0) {
                     try writer.print(";ry={d}c+{d}px", .{ gy, slot.y_px_off });
@@ -1551,10 +1565,16 @@ pub const StatusLayerState = struct {
             try writer.print("\x1b]44200;cfg;layer={s};z={d};pin=1", .{ name, c.z });
             if (use_parent_geom) {
                 try writer.print(";parent={s}", .{slot.parent_name.slice()});
+            } else if (clear_parent) {
+                try writer.writeAll(";parent=0");
             }
             if (slot.isolate) {
                 try writer.writeAll(";isolate=1");
+            } else if (clear_isolate) {
+                try writer.writeAll(";isolate=0");
             }
+            slot.prev_parent_44200 = use_parent_geom;
+            slot.prev_isolate = slot.isolate;
             const y_unit: []const u8 = if (slot.y_off_is_pct) "%" else "px";
             try writer.print(";rx={d}c", .{gx});
             if (slot.y_px_off > 0) {

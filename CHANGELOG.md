@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.2] - 2026-12-25
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Reset parent/isolate and realloc
+
 ## [0.10.1] - 2026-12-24
 
 ### <!-- 1 -->🐛 Bug Fixes
