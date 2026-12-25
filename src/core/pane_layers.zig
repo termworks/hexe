@@ -1453,6 +1453,8 @@ const ActiveOuterSlot = struct {
     active: bool = false,
     seen: bool = false,
     outer_name: FixedStr(32) = .{},
+    parent_name: FixedStr(32) = .{},
+    was_isolated: bool = false,
     cfg_hash: u64 = 0,
     content_hash: u64 = 0,
     shader_hash: u64 = 0,
@@ -1837,8 +1839,17 @@ pub const PaneLayerProxy = struct {
                 else
                     clampPaneZ(l.z);
 
-                if (found.created) {
-                    const iso: []const u8 = if (caps.has_stack_ctx and l.isolate) ";isolate=1" else "";
+                const prev_parent = slot.parent_name.slice();
+                const detached_from_fcells = !found.created and
+                    std.mem.startsWith(u8, prev_parent, "hexe.fcells.") and
+                    !std.mem.eql(u8, prev_parent, eff_parent);
+                const need_alloc = found.created or detached_from_fcells;
+                const want_isolate = caps.has_stack_ctx and l.isolate;
+                const clear_parent = !need_alloc and prev_parent.len > 0 and eff_parent.len == 0;
+                const clear_isolate = !need_alloc and slot.was_isolated and !want_isolate;
+
+                if (need_alloc) {
+                    const iso: []const u8 = if (want_isolate) ";isolate=1" else "";
                     try appendFmt(&self.pending, allocator, "\x1b]44200;alloc;name={s};z={d};pin=1{s};quiet=1\x1b\\", .{ outer_name, eff_z, iso });
                     slot.cfg_hash = 0;
                     slot.content_hash = 0;
@@ -1853,8 +1864,18 @@ pub const PaneLayerProxy = struct {
                 var cfg_buf: [512]u8 = undefined;
                 var cw = std.Io.Writer.fixed(&cfg_buf);
                 try cw.print("layer={s};z={d};pin=1;vis=1", .{ outer_name, eff_z });
-                if (eff_parent.len > 0) try cw.print(";parent={s}", .{eff_parent});
-                if (caps.has_stack_ctx and l.isolate) try cw.writeAll(";isolate=1");
+                if (eff_parent.len > 0) {
+                    try cw.print(";parent={s}", .{eff_parent});
+                } else if (clear_parent) {
+                    try cw.writeAll(";parent=0");
+                }
+                if (want_isolate) {
+                    try cw.writeAll(";isolate=1");
+                } else if (clear_isolate) {
+                    try cw.writeAll(";isolate=0");
+                }
+                slot.parent_name.set(eff_parent);
+                slot.was_isolated = want_isolate;
                 if (l.local_coords or l.content_len > 0) try cw.writeAll(";local=1;clip=1");
                 try writeCoordPx(&cw, "rx", out_x, l.rx_px);
                 try writeCoordPx(&cw, "ry", out_y, l.ry_px);
@@ -1996,8 +2017,12 @@ pub const PaneLayerProxy = struct {
                 ss.* = .{};
             }
         }
-        for (&self.slots) |*s| {
-            if (s.active and !s.seen) {
+        for (0..2) |phase| {
+            const want_ctr = phase == 1;
+            for (&self.slots) |*s| {
+                if (!(s.active and !s.seen)) continue;
+                const is_ctr = std.mem.startsWith(u8, s.outer_name.slice(), "hexe.pane.");
+                if (is_ctr != want_ctr) continue;
                 var i: u8 = 0;
                 while (i < s.pill_count) : (i += 1) {
                     try writer.print("\x1b]44300;del;id={s}_{d}\x1b\\", .{ s.outer_name.slice(), i });
@@ -2305,4 +2330,48 @@ test "PaneLayerProxy proxies OSC 44104 slices for split panes with occlusion and
     const s3 = w3.buffered();
     try std.testing.expect(std.mem.indexOf(u8, s3, "44104;del;layer=0;x=10;y=5;len=60;rows=20") != null);
     try std.testing.expect(std.mem.indexOf(u8, s3, "44104;span;layer=hexe.fcells.112233;x=2;y=1;len=40;pos=bottom;h=50;bg=idx:237") != null);
+}
+
+test "PaneLayerProxy reallocates prompt layers cleanly on float-to-tiled adopt" {
+    const allocator = std.testing.allocator;
+    var store = PaneLayerStore{};
+    defer store.deinit();
+
+    _ = store.applyOsc44200("alloc;name=oslo.prompt;z=-18;pin=0;quiet=1", false, 0, 2, 0, 60, 20);
+    _ = store.applyOsc44200("cfg;layer=oslo.prompt;rx=0c;ry=cur-0c;rw=60c;rh=1c;vis=1", false, 0, 2, 0, 60, 20);
+    _ = store.applyOsc44200("alloc;name=oslo.prompt.right;z=15;pin=0;quiet=1", false, 0, 2, 0, 60, 20);
+    _ = store.applyOsc44200("cfg;layer=oslo.prompt.right;rx=40c;ry=cur-0c;rw=20c;rh=1c;local=1;clip=1;vis=1", false, 0, 2, 0, 60, 20);
+    store.applyOsc44201("use;layer=oslo.prompt.right", false);
+    try std.testing.expect(store.captureOverlayBytes("right", false));
+    store.applyOsc44201("end", false);
+
+    var proxy = PaneLayerProxy{};
+    defer proxy.deinit(allocator);
+    const caps = outer_caps_mod.OuterExtOscCaps{ .has_44200 = true, .has_44600 = true, .has_stack_ctx = true };
+    const uuid = "fedcba0123456789fedcba0123456789".*;
+
+    // Frame 1: pane rendered inside a glass float parented to `hexe.fcells.fedcba`.
+    var float_vp = PaneViewport{ .uuid = uuid, .x = 10, .y = 4, .w = 60, .h = 20 };
+    float_vp.parent_layer.set("hexe.fcells.fedcba");
+    proxy.beginFrame();
+    try proxy.syncPane(allocator, &store, float_vp, &.{}, caps);
+    var b1: [4096]u8 = undefined;
+    var w1 = std.Io.Writer.fixed(&b1);
+    try proxy.endFrameAndFlush(&w1);
+    const s1 = w1.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, s1, "layer=p.fedcba.oslo.prompt;z=-18;pin=1;vis=1;parent=hexe.fcells.fedcba;") != null);
+
+    // Frame 2: pane adopted into a tiled split (parent cleared); proxy must re-alloc because fcells was freed.
+    const tiled_vp = PaneViewport{ .uuid = uuid, .x = 2, .y = 1, .w = 60, .h = 20 };
+    proxy.beginFrame();
+    try proxy.syncPane(allocator, &store, tiled_vp, &.{}, caps);
+    var b2: [4096]u8 = undefined;
+    var w2 = std.Io.Writer.fixed(&b2);
+    try proxy.endFrameAndFlush(&w2);
+    const s2 = w2.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, s2, "44200;alloc;name=p.fedcba.oslo.prompt;z=-18;pin=1;quiet=1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s2, "44200;alloc;name=p.fedcba.oslo.prompt.right;z=15;pin=1;quiet=1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s2, "layer=p.fedcba.oslo.prompt;z=-18;pin=1;vis=1;rx=2c;ry=3c;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, s2, "parent=hexe.fcells.fedcba") == null);
+    try std.testing.expect(std.mem.indexOf(u8, s2, "parent=hexe.pane.fedcba") != null);
 }

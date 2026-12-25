@@ -1861,11 +1861,13 @@ fn consumeOuterExtOscReplies(state: *State, raw_inp: []const u8) OscConsumeResul
                 } else {
                     const prev = state.outer_ext_caps;
                     if (state.outer_ext_caps.applyOscReply(body)) {
-                        const changed = prev.has_44200 != state.outer_ext_caps.has_44200 or
+                        const changed = prev.has_44104 != state.outer_ext_caps.has_44104 or
+                            prev.has_44200 != state.outer_ext_caps.has_44200 or
                             prev.has_44300 != state.outer_ext_caps.has_44300 or
                             prev.has_44205 != state.outer_ext_caps.has_44205 or
                             prev.has_44600 != state.outer_ext_caps.has_44600 or
                             prev.has_44700 != state.outer_ext_caps.has_44700 or
+                            prev.has_stack_ctx != state.outer_ext_caps.has_stack_ctx or
                             prev.window_pad != state.outer_ext_caps.window_pad;
                         if (prev.has_44700 != state.outer_ext_caps.has_44700 and state.outer_ext_caps.has_44700) {
                             state.gesture_sync.markDirty();
