@@ -968,6 +968,13 @@ pub const VT = struct {
         return self.ns_table.currentSlot();
     }
 
+    /// Return the current Kitty graphics storage generation on the active screen.
+    pub fn kittyStorageGen(self: *const VT) u64 {
+        const Storage = @TypeOf(self.terminal.screens.active.kitty_images);
+        if (comptime !@hasField(Storage, "generation")) return 0;
+        return self.terminal.screens.active.kitty_images.generation;
+    }
+
     /// Advance any active Kitty image animations on the active screen.
     /// Returns true if an image frame changed and the viewport needs redraw.
     pub fn tickAnimations(self: *VT, now_ms: u64) bool {

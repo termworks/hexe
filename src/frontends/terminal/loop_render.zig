@@ -467,6 +467,8 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
             z0_h.update(std.mem.asBytes(&p.width));
             z0_h.update(std.mem.asBytes(&p.height));
             z0_h.update(std.mem.asBytes(&p.vt_gen));
+            const kgen = p.vt.kittyStorageGen();
+            z0_h.update(std.mem.asBytes(&kgen));
             z0_h.update(std.mem.asBytes(&p.vt.blocks.fold_gen));
             z0_h.update(std.mem.asBytes(&p.vt.visual_scroll_offset));
             z0_h.update(std.mem.asBytes(&p.vt.blocks.hover_block_seq));
@@ -633,7 +635,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         if (float_glass) {
             const float_z: ?i32 = if (state.outer_ext_caps.has_stack_ctx) @min(@as(i32, 37), 20 + float_stack_idx) else null;
             float_stack_idx += 1;
-            stageGlassFloatOverlay(state, renderer, pane, float_label, header.family, false, float_z);
+            stageGlassFloatOverlay(state, renderer, pane, stdout, float_label, header.family, false, float_z);
             if (pane.hasActiveNotification()) {
                 var nbuf: [28]u8 = undefined;
                 const nname = std.fmt.bufPrint(&nbuf, "hexe.pnotif.{s}", .{pane.uuid[0..6]}) catch "hexe.pnotif";
@@ -725,7 +727,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
 
             if (active_float_glass) {
                 const active_float_z: ?i32 = if (state.outer_ext_caps.has_stack_ctx) @min(@as(i32, 37), 20 + float_stack_idx) else null;
-                stageGlassFloatOverlay(state, renderer, pane, active_float_label, active_header.family, true, active_float_z);
+                stageGlassFloatOverlay(state, renderer, pane, stdout, active_float_label, active_header.family, true, active_float_z);
                 if (pane.hasActiveNotification()) {
                     var nbuf: [28]u8 = undefined;
                     const nname = std.fmt.bufPrint(&nbuf, "hexe.pnotif.{s}", .{pane.uuid[0..6]}) catch "hexe.pnotif";
@@ -1040,6 +1042,7 @@ fn stageGlassFloatOverlay(
     state: *State,
     renderer: *Renderer,
     pane: *Pane,
+    stdout: std.Io.File,
     label: []const u8,
     family: borders.FloatFamilyChips,
     focused: bool,
@@ -1085,15 +1088,21 @@ fn stageGlassFloatOverlay(
     const has_above_fb = !pane.vt.inAltScreen() and paneHasScrollbackAbove(pane);
     const has_sel = sel_opt != null;
     const hc_gen = state.host_colors.generation;
+    const kitty_gen = pane.vt.kittyStorageGen();
+    const kitty_caps = renderer.vx.caps.kitty_graphics;
     const need_encode = prep.full_repaint or
         prep.slot.last_vt_gen != pane.vt_gen or
         prep.slot.last_hc_gen != hc_gen or
+        prep.slot.last_kitty_gen != kitty_gen or
+        prep.slot.last_kitty_caps != kitty_caps or
         has_sel or prep.slot.had_selection or
         is_scrolled != prep.slot.was_scrolled or
         has_above_fb != prep.slot.was_overflow_top;
 
-    var diff_res: vt_bridge.FloatDiffResult = .{};
+    var diff_res: vt_bridge.FloatDiffResult = .{ .has_kitty = prep.slot.pending_kitty };
     if (need_encode) {
+        pane.vt.applyCellPixels();
+        vt_bridge.syncKittyImages(&pane.vt, &renderer.vx, stdout, renderer.frame_arena.allocator());
         pane.vt.blocks.respect_fold_hint = state.config.blocks.fold.respect_hint;
         pane.vt.blocks.auto_fold_lines = state.config.blocks.fold.auto_fold_lines;
         pane.vt.blocks.gap = state.config.blocks.gap;
@@ -1104,6 +1113,8 @@ fn stageGlassFloatOverlay(
                 state.allocator,
                 renderer.frame_arena.allocator(),
                 &prep.slot.row_hashes,
+                &prep.slot.last_kitty_hash,
+                kitty_caps,
                 prep.full_repaint,
                 render_state,
                 pane.width,
@@ -1117,6 +1128,9 @@ fn stageGlassFloatOverlay(
             );
             prep.slot.last_vt_gen = pane.vt_gen;
             prep.slot.last_hc_gen = hc_gen;
+            prep.slot.last_kitty_gen = kitty_gen;
+            prep.slot.last_kitty_caps = kitty_caps;
+            prep.slot.pending_kitty = diff_res.has_kitty;
             prep.slot.had_selection = has_sel;
             prep.slot.was_scrolled = is_scrolled;
             prep.slot.was_overflow_top = has_above_fb;

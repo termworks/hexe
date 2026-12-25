@@ -171,12 +171,18 @@ fn tickPaneAnimations(state: *State, now_ms: i64) void {
     if (state.view.tab_views.items.len > 0) {
         var split_it = state.currentLayout().splitIterator();
         while (split_it.next()) |pane| {
-            if (pane.*.vt.tickAnimations(now_u64)) changed = true;
+            if (pane.*.vt.tickAnimations(now_u64)) {
+                pane.*.vt_gen +%= 1;
+                changed = true;
+            }
         }
         const active_tab = state.activeTabIndex();
         for (state.view.float_views.items) |pane| {
             if (!float_util.isFloatRenderableOnTab(state, pane, active_tab)) continue;
-            if (pane.vt.tickAnimations(now_u64)) changed = true;
+            if (pane.vt.tickAnimations(now_u64)) {
+                pane.vt_gen +%= 1;
+                changed = true;
+            }
         }
     }
     if (state.search_mode.active and !state.search_mode.complete) {
