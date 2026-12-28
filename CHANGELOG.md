@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.7] - 2026-12-28
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Stop progress loop and show copy error
+
 ## [0.10.6] - 2026-12-28
 
 ### <!-- 0 -->⛰️  Features
