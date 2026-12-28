@@ -244,7 +244,7 @@ fn drawPaneRenderState(
     pane.vt.blocks.respect_fold_hint = blocks_cfg.fold.respect_hint;
     pane.vt.blocks.auto_fold_lines = blocks_cfg.fold.auto_fold_lines;
     pane.vt.blocks.gap = blocks_cfg.gap;
-    vt_bridge.drawRenderState(win, state, width, height, renderer.frame_arena.allocator(), &pane.vt, host_colors, &renderer.vx, stdout, occluders, glass_blocks, has_side_pad, blocks_cfg);
+    vt_bridge.drawRenderState(win, state, width, height, renderer.frame_arena.allocator(), &pane.vt, host_colors, &renderer.vx, stdout, occluders, glass_blocks, has_side_pad, blocks_cfg, pane.knot_sessions.active());
     {
         const dview = pane.getDisplayView(core.compat.milliTimestamp(), blocks_cfg.gap) catch return;
         const want_top = !pane.vt.inAltScreen() and (if (dview.blocks_enabled or dview.projected) dview.has_above else paneHasScrollbackAbove(pane));
@@ -1125,6 +1125,7 @@ fn stageGlassFloatOverlay(
                 is_scrolled,
                 has_above_fb,
                 &state.config.blocks,
+                pane.knot_sessions.active(),
             );
             prep.slot.last_vt_gen = pane.vt_gen;
             prep.slot.last_hc_gen = hc_gen;

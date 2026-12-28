@@ -287,7 +287,7 @@ fn focusTarget(state: *State, target: FocusTarget) void {
 
 const isFloatRenderableOnTab = float_util.isFloatRenderableOnTab;
 
-fn findFocusableAt(state: *State, x: u16, y: u16) ?FocusTarget {
+pub fn findFocusableAt(state: *State, x: u16, y: u16) ?FocusTarget {
     // Floats are topmost - check active first, then others in reverse.
     if (state.activeFloatingIndex()) |afi| {
         if (afi < state.view.float_views.items.len) {

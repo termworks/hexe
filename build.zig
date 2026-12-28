@@ -757,6 +757,35 @@ pub fn build(b: *std.Build) void {
     });
     const run_gesture_sync_tests = b.addRunArtifact(gesture_sync_tests);
 
+    const dnd_drop_test_module = b.createModule(.{
+        .root_source_file = b.path("src/frontends/terminal/dnd_drop.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    dnd_drop_test_module.addIncludePath(b.path("src/frontends/terminal"));
+    dnd_drop_test_module.addImport("core", core_module);
+    dnd_drop_test_module.addImport("frontend_core", frontend_core_module);
+    dnd_drop_test_module.addImport("xev", xev_mod);
+    dnd_drop_test_module.addImport("shp", shp_module);
+    dnd_drop_test_module.addImport("pop", pop_module);
+    dnd_drop_test_module.addImport("vaxis", vaxis_mod);
+    if (ghostty_vt_mod) |vt| {
+        dnd_drop_test_module.addImport("ghostty-vt", vt);
+    }
+    if (ziglua_dep) |dep| {
+        dnd_drop_test_module.addImport("zlua", dep.module("zlua"));
+    }
+    const dnd_drop_tests = b.addTest(.{
+        .root_module = dnd_drop_test_module,
+    });
+    const run_dnd_drop_tests = b.addRunArtifact(dnd_drop_tests);
+    const dnd_test_step = b.step("test-dnd", "Run cross-host DnD unit tests");
+    dnd_test_step.dependOn(&run_dnd_drop_tests.step);
+    dnd_test_step.dependOn(&run_vt_tests.step);
+    dnd_test_step.dependOn(&run_vt_bridge_tests.step);
+    dnd_test_step.dependOn(&run_pane_output_tests.step);
+
     // Frontend-core host boundary tests.
     const frontend_core_test_module = b.createModule(.{
         .root_source_file = b.path("src/frontends/core/mod.zig"),
@@ -873,6 +902,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_reattach_reconcile_tests.step);
     test_step.dependOn(&run_overlay_engine_tests.step);
     test_step.dependOn(&run_gesture_sync_tests.step);
+    test_step.dependOn(&run_dnd_drop_tests.step);
     const pop_tests = b.addTest(.{
         .root_module = pop_module,
     });

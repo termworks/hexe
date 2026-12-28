@@ -390,10 +390,12 @@ fn finishOsc(self: *Pane) void {
         return;
     }
     if (code == 7 or code == 72) {
-        const had_dnd_payload = code == 72 and self.vt.dnd_drop_payload.items.len > 0;
         feedVtOutput(self, self.osc_buf.items, cur.x, cur.y);
-        if (had_dnd_payload and osc72Kind(self.osc_buf.items) == 'r') {
-            return;
+        if (code == 72) {
+            const k72 = osc72Kind(self.osc_buf.items);
+            if (k72 != 'o' and k72 != 'p' and k72 != 'P' and k72 != 'e' and k72 != 'E') {
+                return;
+            }
         }
     }
     if (!shouldPassthroughOsc(self.osc_buf.items)) {
@@ -410,7 +412,7 @@ fn finishOsc(self: *Pane) void {
         self.osc_expected_responses +|= 1;
     }
     if (hostColorInvalidation(self.osc_buf.items, code)) |invalidation| self.host_color_invalidation.merge(invalidation);
-    if (code == 72 and self.focused and shared_outer_ext_caps.has_44401 and osc72Kind(self.osc_buf.items) == 'o') {
+    if (code == 72 and shared_outer_ext_caps.has_44401 and osc72Kind(self.osc_buf.items) == 'o') {
         if (self.knot_sessions.formatOscReplace(self.allocator)) |kosc| {
             defer self.allocator.free(kosc);
             core.compat.stdoutWriteAll(kosc) catch {};

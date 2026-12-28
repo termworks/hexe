@@ -442,6 +442,7 @@ pub const TerminalHost = struct {
         syncHostMargin(self.state, &tty_init.interface);
         try self.state.renderer.vx.setBracketedPaste(&tty_init.interface, true);
         try self.state.renderer.vx.setMouseMode(&tty_init.interface, true);
+        tty_init.interface.writeAll("\x1b]72;t=a;application/x-remote-uri-list application/x-knot-uri-list text/uri-list\x1b\\") catch {};
 
         // Probe outer terminal OSC 44000/44200/44600/44700 capabilities in-band (works over SSH).
         if (!core.outer_caps.OuterExtOscCaps.isDisabled()) {
@@ -487,6 +488,7 @@ pub const TerminalHost = struct {
         }
         // Ensure in-band resize mode is reset even if vaxis internal state
         // tracking missed setting it during capability query setup.
+        tty_restore.interface.writeAll("\x1b]72;t=A\x1b\\") catch {};
         tty_restore.interface.writeAll("\x1b[?2048l") catch |err| {
             core.logging.logError("terminal", "failed to disable in-band resize mode on restore", err);
         };
