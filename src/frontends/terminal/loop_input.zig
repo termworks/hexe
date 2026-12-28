@@ -17,6 +17,7 @@ const keypad = @import("keypad.zig");
 const loop_input_keys = @import("loop_input_keys.zig");
 const loop_mouse = @import("loop_mouse.zig");
 const dnd_drop = @import("dnd_drop.zig");
+const popup_render = @import("popup_render.zig");
 
 const tab_switch = @import("tab_switch.zig");
 const startup_chooser = @import("startup_chooser.zig");
@@ -408,10 +409,48 @@ fn syncPaneBackendSizes(state: *State) void {
 
 fn handleBlockedPopupInput(popups: anytype, parsed_event: ?vaxis.Event) bool {
     if (parsed_event) |ev| {
-        // Reuse already parsed event and avoid reparsing raw bytes.
         return input.handlePopupEvent(popups, ev);
     }
     return false;
+}
+
+fn handleBlockedPopupInputInBounds(
+    popups: anytype,
+    parsed_event: ?vaxis.Event,
+    cfg: anytype,
+    bounds_x: u16,
+    bounds_y: u16,
+    bounds_w: u16,
+    bounds_h: u16,
+) bool {
+    const ev = parsed_event orelse return false;
+    if (ev == .mouse) {
+        const m = ev.mouse;
+        const active = popups.getActivePopup() orelse return false;
+        if (active == .confirm) {
+            const confirm = active.confirm;
+            const col: u16 = if (m.col > 0) @intCast(m.col) else 0;
+            const row: u16 = if (m.row > 0) @intCast(m.row) else 0;
+            const hit = popup_render.confirmHitTest(confirm, cfg.confirm, bounds_x, bounds_y, bounds_w, bounds_h, col, row);
+            switch (m.type) {
+                .motion, .drag => {
+                    if (hit == .yes) confirm.selected = .yes;
+                    if (hit == .no) confirm.selected = .no;
+                    return false;
+                },
+                .press => {
+                    if (m.button == .left) {
+                        if (hit == .yes) return popups.handleKey(.{ .char = 'y' }) == .dismissed;
+                        if (hit == .no or hit == .outside) return popups.handleKey(.escape) == .dismissed;
+                    }
+                    return false;
+                },
+                else => return false,
+            }
+        }
+        return false;
+    }
+    return input.handlePopupEvent(popups, ev);
 }
 
 fn freeParsedEventPayload(state: *State, parsed_event: ?vaxis.Event) void {
@@ -584,7 +623,7 @@ fn handleMuxLevelPopup(state: *State, parsed_event: ?vaxis.Event) bool {
     if (!state.popups.isBlocked()) return false;
     defer freeParsedEventPayload(state, parsed_event);
 
-    if (handleBlockedPopupInput(&state.popups, parsed_event)) {
+    if (handleBlockedPopupInputInBounds(&state.popups, parsed_event, &state.pop_config.carrier, 0, 0, state.term_width, state.term_height)) {
         // Check if this was a confirm/picker dialog for pending action
         if (state.pending_action) |action| {
             switch (action) {
@@ -838,7 +877,7 @@ fn handleTabLevelPopup(state: *State, parsed_event: ?vaxis.Event) bool {
     }
 
     // Block everything else - handle popup input.
-    if (handleBlockedPopupInput(&current_tab.popups, parsed_event)) {
+    if (handleBlockedPopupInputInBounds(&current_tab.popups, parsed_event, &state.pop_config.carrier, 0, 0, state.term_width, state.term_height)) {
         loop_ipc.sendPopResponse(state);
     }
     state.needs_render = true;
@@ -864,7 +903,7 @@ fn handlePaneLevelPopup(state: *State, parsed_event: ?vaxis.Event) bool {
         }
     }
 
-    if (handleBlockedPopupInput(&pane.popups, parsed_event)) {
+    if (handleBlockedPopupInputInBounds(&pane.popups, parsed_event, &state.pop_config.pane, pane.x, pane.y, pane.width, pane.height)) {
         if (!dnd_drop.handlePendingConfirmResult(state, pane)) {
             loop_ipc.sendPopResponse(state);
         }
@@ -1414,7 +1453,7 @@ fn handleFocusedInputLoop(state: *State, inp: []const u8, first_parsed: ?ParsedE
         // ======================================================================
         if (resolveFocusedPaneForInput(state)) |pane| {
             if (pane.popups.isBlocked()) {
-                if (handleBlockedPopupInput(&pane.popups, parsed_event_for_popup)) {
+                if (handleBlockedPopupInputInBounds(&pane.popups, parsed_event_for_popup, &state.pop_config.pane, pane.x, pane.y, pane.width, pane.height)) {
                     if (!dnd_drop.handlePendingConfirmResult(state, pane)) {
                         loop_ipc.sendPopResponse(state);
                     }

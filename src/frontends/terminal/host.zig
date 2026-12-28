@@ -10,6 +10,7 @@ const loop_watchers = @import("loop_watchers.zig");
 const loop_input = @import("loop_input.zig");
 const vt_bridge = @import("vt_bridge.zig");
 const loop_mouse = @import("loop_mouse.zig");
+const dnd_drop = @import("dnd_drop.zig");
 const loop_render = @import("loop_render.zig");
 const float_util = @import("float_util.zig");
 const terminal = @import("terminal.zig");
@@ -204,6 +205,7 @@ fn finalizeCapabilities(state: *State, now_ms: i64) void {
             pollHostColors(state, now_ms);
             compressIdleScrollback(state, now_ms);
             tickPaneAnimations(state, now_ms);
+            dnd_drop.tick(state);
         }
         return;
     }
@@ -489,6 +491,7 @@ pub const TerminalHost = struct {
         // Ensure in-band resize mode is reset even if vaxis internal state
         // tracking missed setting it during capability query setup.
         tty_restore.interface.writeAll("\x1b]72;t=A\x1b\\") catch {};
+        dnd_drop.clearProgressUi(self.state);
         tty_restore.interface.writeAll("\x1b[?2048l") catch |err| {
             core.logging.logError("terminal", "failed to disable in-band resize mode on restore", err);
         };

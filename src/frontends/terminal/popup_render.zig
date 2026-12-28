@@ -306,6 +306,60 @@ fn appendVaxisColor(alloc: std.mem.Allocator, out: *std.ArrayList(u8), prefix: u
     out.appendSlice(alloc, s) catch {};
 }
 
+pub const ConfirmHit = enum {
+    yes,
+    no,
+    inside,
+    outside,
+};
+
+/// Hit-test screen cell `(col, row)` against a centered Confirm dialog.
+pub fn confirmHitTest(
+    confirm: *pop.Confirm,
+    cfg: pop.ConfirmStyle,
+    bounds_x: u16,
+    bounds_y: u16,
+    bounds_w: u16,
+    bounds_h: u16,
+    col: u16,
+    row: u16,
+) ConfirmHit {
+    if (bounds_w < 10 or bounds_h < 5) return .outside;
+    const dims = confirmBoxDimensions(confirm, cfg);
+    const max_w = if (bounds_w > 4) bounds_w - 2 else bounds_w;
+    const max_h = if (bounds_h > 2) bounds_h - 2 else bounds_h;
+    const min_width: u16 = @min(@as(u16, 36), max_w);
+    const box_width = @min(@max(dims.width, min_width), max_w);
+    const box_height = @min(dims.height, max_h);
+
+    const box_x = bounds_x + (bounds_w -| box_width) / 2;
+    const box_y = bounds_y + (bounds_h -| box_height) / 2;
+    if (col < box_x or col >= box_x + box_width or row < box_y or row >= box_y + box_height) {
+        return .outside;
+    }
+
+    const padding_y: u16 = if (box_height >= dims.height) cfg.padding_y else 0;
+    const inner_width = box_width -| 2;
+    const inner_x = box_x + 1;
+    var cur_y = box_y + 1 + padding_y + 1;
+    if (confirm.subtitle != null and cur_y + 2 < box_y + box_height) cur_y += 1;
+    if (cur_y + 2 < box_y + box_height) cur_y += 1;
+    const buttons_y = @min(cur_y, box_y + box_height -| 2);
+
+    if (row == buttons_y) {
+        const yes_text_len: u16 = textWidth(confirm.yes_label) + 4;
+        const no_text_len: u16 = textWidth(confirm.no_label) + 4;
+        const total_buttons_width = yes_text_len + 4 + no_text_len;
+        const buttons_start_x = inner_x + (inner_width -| total_buttons_width) / 2;
+        const yes_end = buttons_start_x + yes_text_len;
+        const no_start = yes_end + 4;
+        const no_end = no_start + no_text_len;
+        if (col >= buttons_start_x and col < yes_end) return .yes;
+        if (col >= no_start and col < no_end) return .no;
+    }
+    return .inside;
+}
+
 fn confirmBoxDimensions(confirm: *pop.Confirm, cfg: pop.ConfirmStyle) struct { width: u16, height: u16 } {
     const msg_width: u16 = textWidth(confirm.message);
     const sub_width: u16 = if (confirm.subtitle) |sub| textWidth(sub) else 0;
