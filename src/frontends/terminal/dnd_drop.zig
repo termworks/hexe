@@ -68,6 +68,7 @@ pub const ActiveTransfer = struct {
     failed: usize = 0,
     child: ?std.process.Child = null,
     stderr_buf: std.ArrayList(u8) = .empty,
+    last_err: []u8 = &.{},
     done_bytes: u64 = 0,
     total_bytes: u64 = 0,
     pct: u8 = 0,
@@ -93,6 +94,10 @@ pub const ActiveTransfer = struct {
         for (self.resolved.items) |r| allocator.free(r);
         self.resolved.clearRetainingCapacity();
         self.stderr_buf.clearRetainingCapacity();
+        if (self.last_err.len > 0) {
+            allocator.free(self.last_err);
+            self.last_err = &.{};
+        }
         if (self.dst_label.len > 0) {
             allocator.free(self.dst_label);
             self.dst_label = &.{};
@@ -184,6 +189,40 @@ fn parseJsonU64Field(line: []const u8, key: []const u8) ?u64 {
     while (i < line.len and line[i] >= '0' and line[i] <= '9') : (i += 1) {}
     if (i == start) return null;
     return std.fmt.parseInt(u64, line[start..i], 10) catch null;
+}
+
+/// Smoothly ease an indeterminate bar from 15% toward 90% without ever looping.
+pub fn indeterminateProgressPct(elapsed_ms: u64) u8 {
+    return @intCast(@min(@as(u64, 90), 15 + (75 * elapsed_ms) / (elapsed_ms + 4000)));
+}
+
+/// Extract a compact terminal-safe error message from a non-JSON stderr line.
+pub fn extractErrorReason(allocator: std.mem.Allocator, raw_line: []const u8) ?[]u8 {
+    const trimmed = std.mem.trim(u8, raw_line, " \t\r\n");
+    if (trimmed.len == 0 or trimmed[0] == '{') return null;
+
+    var clean: std.ArrayList(u8) = .empty;
+    defer clean.deinit(allocator);
+    var i: usize = 0;
+    while (i < trimmed.len) {
+        if (trimmed[i] == 0x1b and i + 1 < trimmed.len and trimmed[i + 1] == '[') {
+            i += 2;
+            while (i < trimmed.len and (trimmed[i] < 0x40 or trimmed[i] > 0x7e)) : (i += 1) {}
+            if (i < trimmed.len) i += 1;
+            continue;
+        }
+        if (trimmed[i] >= 0x20 and trimmed[i] != 0x7f) {
+            clean.append(allocator, trimmed[i]) catch break;
+        }
+        i += 1;
+    }
+
+    var s = std.mem.trim(u8, clean.items, " \t");
+    if (std.mem.startsWith(u8, s, "\xe2\x80\xba")) return null;
+    if (std.mem.startsWith(u8, s, "\xe2\x9c\x97")) s = std.mem.trim(u8, s[3..], " \t");
+    if (s.len == 0) return null;
+    const cap = @min(s.len, 96);
+    return allocator.dupe(u8, s[0..cap]) catch null;
 }
 
 /// Format byte counts as compact human-readable strings (`B`, `KB`, `MB`, `GB`).
@@ -620,10 +659,8 @@ fn renderProgressUi(state: *State) void {
     const has_exact = xfer.total_bytes > 0;
     const pct: u8 = if (has_exact)
         @intCast(@min(@as(u64, 100), (xfer.done_bytes * 100) / xfer.total_bytes))
-    else blk_est: {
-        const elapsed: u64 = @intCast(@max(@as(i64, 0), now_ms - xfer.started_ms));
-        break :blk_est @intCast(@min(@as(u64, 95), 10 + ((elapsed / 70) % 85)));
-    };
+    else
+        indeterminateProgressPct(@intCast(@max(@as(i64, 0), now_ms - xfer.started_ms)));
     xfer.pct = pct;
     xfer.last_ui_ms = now_ms;
     xfer.ui_visible = true;
@@ -638,6 +675,8 @@ fn renderProgressUi(state: *State) void {
             formatBytes(&t_buf, xfer.total_bytes),
             xfer.dst_label,
         }) catch "copying..."
+    else if (xfer.done_bytes > 0)
+        std.fmt.bufPrint(&sub_buf, "{s} -> {s}", .{ formatBytes(&d_buf, xfer.done_bytes), xfer.dst_label }) catch "copying..."
     else if (xfer.jobs.items.len > 1)
         std.fmt.bufPrint(&sub_buf, "{d}/{d} -> {s}", .{ xfer.cur_idx + 1, xfer.jobs.items.len, xfer.dst_label }) catch "copying..."
     else
@@ -658,14 +697,19 @@ fn renderProgressUi(state: *State) void {
 
         var title_buf: [96]u8 = undefined;
         const title = std.fmt.bufPrint(&title_buf, "Copying {s}", .{job.bname}) catch "Copying";
+        var badge_buf: [16]u8 = undefined;
+        const badge: []const u8 = if (has_exact)
+            std.fmt.bufPrint(&badge_buf, "{d}%", .{pct}) catch "..."
+        else
+            "...";
 
         var seq: std.ArrayList(u8) = .empty;
         defer seq.deinit(state.allocator);
-        var hdr_buf: [160]u8 = undefined;
+        var hdr_buf: [176]u8 = undefined;
         if (std.fmt.bufPrint(
             &hdr_buf,
-            "\x1b]44600;set;id=hexe_dnd_prog_card;role=card;px=0;x={d};y={d};w={d};h={d};z=100;blur=14;shadow=16;intent=primary;icon=⇣;badge={d}%;title=",
-            .{ cx, cy, cw, ch, pct },
+            "\x1b]44600;set;id=hexe_dnd_prog_card;role=card;px=0;x={d};y={d};w={d};h={d};z=100;blur=14;shadow=16;intent=primary;icon=⇣;badge={s};title=",
+            .{ cx, cy, cw, ch, badge },
         )) |hdr| {
             seq.appendSlice(state.allocator, hdr) catch {};
             uikitEscapeAppend(state.allocator, &seq, title);
@@ -790,6 +834,9 @@ fn drainStderrProgress(state: *State) bool {
             xfer.done_bytes = sample.done;
             xfer.total_bytes = sample.total;
             updated = true;
+        } else if (extractErrorReason(state.allocator, line)) |reason| {
+            if (xfer.last_err.len > 0) state.allocator.free(xfer.last_err);
+            xfer.last_err = reason;
         }
         const rem = xfer.stderr_buf.items.len - (nl + 1);
         if (rem > 0) {
@@ -849,6 +896,13 @@ pub fn tick(state: *State) void {
 
     if (finished) {
         _ = drainStderrProgress(state);
+        if (xfer.stderr_buf.items.len > 0) {
+            if (extractErrorReason(state.allocator, xfer.stderr_buf.items)) |reason| {
+                if (xfer.last_err.len > 0) state.allocator.free(xfer.last_err);
+                xfer.last_err = reason;
+            }
+            xfer.stderr_buf.clearRetainingCapacity();
+        }
         if (child.stderr) |*ef| {
             ef.close(core.compat.io());
             child.stderr = null;
@@ -885,16 +939,18 @@ fn finishActiveTransfer(state: *State) void {
     const last_bname: []const u8 = if (xfer.jobs.items.len > 0) xfer.jobs.items[xfer.jobs.items.len - 1].bname else "file";
     const dst_label = xfer.dst_label;
 
-    var nbuf: [160]u8 = undefined;
+    var nbuf: [192]u8 = undefined;
     const msg = if (failed == 0 and transferred == 1)
         std.fmt.bufPrint(&nbuf, "copied {s} -> {s}", .{ last_bname, dst_label }) catch "copy complete"
     else if (failed == 0 and transferred > 1)
         std.fmt.bufPrint(&nbuf, "copied {d} items -> {s}", .{ transferred, dst_label }) catch "copy complete"
+    else if (transferred == 0 and xfer.last_err.len > 0)
+        std.fmt.bufPrint(&nbuf, "copy failed: {s}", .{xfer.last_err}) catch "copy failed"
     else if (transferred == 0)
         std.fmt.bufPrint(&nbuf, "copy failed ({d})", .{failed}) catch "copy failed"
     else
         std.fmt.bufPrint(&nbuf, "copied {d}, failed {d}", .{ transferred, failed }) catch "copy partial";
-    state.notifications.showFor(msg, 3000);
+    state.notifications.showFor(msg, if (failed > 0) 5000 else 3000);
     state.needs_render = true;
 
     if (xfer.resolved.items.len > 0) {
@@ -1322,4 +1378,15 @@ test "formatConfirmMessage, sameParentDir, parseKnotProgressLine, and formatByte
     var b1: [32]u8 = undefined;
     try std.testing.expectEqualStrings("512 B", formatBytes(&b1, 512));
     try std.testing.expectEqualStrings("1.5 MB", formatBytes(&b1, 1536 * 1024));
+
+    try std.testing.expectEqual(@as(u8, 15), indeterminateProgressPct(0));
+    try std.testing.expect(indeterminateProgressPct(4000) > indeterminateProgressPct(1000));
+    try std.testing.expect(indeterminateProgressPct(30000) >= indeterminateProgressPct(10000));
+    try std.testing.expect(indeterminateProgressPct(120000) <= 90);
+
+    const err_r = extractErrorReason(std.testing.allocator, "\x1b[31m✗\x1b[0m `knot p` failed: RemoteCpFailed\n").?;
+    defer std.testing.allocator.free(err_r);
+    try std.testing.expectEqualStrings("`knot p` failed: RemoteCpFailed", err_r);
+    try std.testing.expect(extractErrorReason(std.testing.allocator, "{\"done\":1,\"total\":2}") == null);
+    try std.testing.expect(extractErrorReason(std.testing.allocator, "  › run `knot -h`") == null);
 }
