@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.4] - 2026-12-28
+
+### <!-- 0 -->⛰️  Features
+
+- Wire OSC 72 drops and remote OSC 8
+
 ## [0.10.3] - 2026-12-25
 
 ### <!-- 1 -->🐛 Bug Fixes
