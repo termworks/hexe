@@ -1239,7 +1239,7 @@ fn hexe_drop_files(lstate: ?*LuaState) callconv(.c) c_int {
     }
 
     const cur = pane.vt.getCursor();
-    const ok = @import("dnd_drop.zig").deliverPathsToPane(state, pane, paths.items, cur.x, cur.y);
+    const ok = @import("dnd_drop.zig").deliverPathsToPane(state, pane, paths.items, cur.x, cur.y, false);
     lua.pushBoolean(ok);
     return 1;
 }

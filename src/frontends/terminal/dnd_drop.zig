@@ -1,4 +1,4 @@
-//! Outer OSC 72 DnD receiver and pane-aware cross-host file drop delivery.
+//! Outer OSC 72 DnD receiver, pane-centered confirm dialog, and cross-host copy delivery.
 
 const std = @import("std");
 const core = @import("core");
@@ -13,6 +13,28 @@ pub const REMOTE_URI_MIME = "application/x-remote-uri-list";
 pub const KNOT_URI_MIME = "application/x-knot-uri-list";
 pub const FILE_URI_MIME = "text/uri-list";
 
+pub const PendingConfirm = struct {
+    active: bool = false,
+    pane_uuid: [32]u8 = @splat(0),
+    local_x: u16 = 0,
+    local_y: u16 = 0,
+    paths: std.ArrayList([]u8) = .empty,
+
+    pub fn clear(self: *PendingConfirm, allocator: std.mem.Allocator) void {
+        for (self.paths.items) |p| allocator.free(p);
+        self.paths.clearRetainingCapacity();
+        self.active = false;
+        self.pane_uuid = @splat(0);
+        self.local_x = 0;
+        self.local_y = 0;
+    }
+
+    pub fn deinit(self: *PendingConfirm, allocator: std.mem.Allocator) void {
+        self.clear(allocator);
+        self.paths.deinit(allocator);
+    }
+};
+
 pub const DndDropState = struct {
     allocator: std.mem.Allocator,
     partial_osc: std.ArrayList(u8) = .empty,
@@ -21,6 +43,7 @@ pub const DndDropState = struct {
     drop_x: u16 = 0,
     drop_y: u16 = 0,
     hover_pane_uuid: ?[32]u8 = null,
+    pending_confirm: PendingConfirm = .{},
 
     pub fn init(allocator: std.mem.Allocator) DndDropState {
         return .{ .allocator = allocator };
@@ -29,6 +52,7 @@ pub const DndDropState = struct {
     pub fn deinit(self: *DndDropState) void {
         self.partial_osc.deinit(self.allocator);
         self.rx_buf.deinit(self.allocator);
+        self.pending_confirm.deinit(self.allocator);
     }
 
     pub fn resetDrop(self: *DndDropState) void {
@@ -286,6 +310,33 @@ fn handleOsc72Body(state: *State, body: []const u8) void {
     }
 }
 
+/// Format the pane-centered copy confirmation prompt message.
+pub fn formatConfirmMessage(
+    buf: []u8,
+    first_name: []const u8,
+    count: usize,
+    dst_display: []const u8,
+) []const u8 {
+    if (count <= 1) {
+        return std.fmt.bufPrint(buf, "Copy {s} -> {s}?", .{ first_name, dst_display }) catch "Copy dropped item?";
+    }
+    return std.fmt.bufPrint(buf, "Copy {d} items -> {s}?", .{ count, dst_display }) catch "Copy dropped items?";
+}
+
+fn trimTrailingSlash(p: []const u8) []const u8 {
+    var out = p;
+    while (out.len > 1 and out[out.len - 1] == '/') {
+        out = out[0 .. out.len - 1];
+    }
+    return out;
+}
+
+/// Return true when `src_path`'s parent directory equals `dst_dir`.
+pub fn sameParentDir(src_path: []const u8, dst_dir: []const u8) bool {
+    const parent = std.fs.path.dirname(trimTrailingSlash(src_path)) orelse "/";
+    return std.mem.eql(u8, trimTrailingSlash(parent), trimTrailingSlash(dst_dir));
+}
+
 fn finishDropPayload(state: *State, raw: []const u8, drop_x: u16, drop_y: u16) bool {
     var owned_items: std.ArrayList([]u8) = .empty;
     defer {
@@ -298,8 +349,9 @@ fn finishDropPayload(state: *State, raw: []const u8, drop_x: u16, drop_y: u16) b
     parseUriListItems(state.allocator, raw, &owned_items, &items);
     if (items.items.len == 0) return false;
 
+    const hit_opt = loop_mouse.findFocusableAt(state, drop_x, drop_y);
     const target_pane: *Pane = blk: {
-        if (loop_mouse.findFocusableAt(state, drop_x, drop_y)) |hit| break :blk hit.pane;
+        if (hit_opt) |hit| break :blk hit.pane;
         if (state.activeFloatingIndex()) |afi| {
             if (afi < state.view.float_views.items.len) break :blk state.view.float_views.items[afi];
         }
@@ -308,7 +360,108 @@ fn finishDropPayload(state: *State, raw: []const u8, drop_x: u16, drop_y: u16) b
 
     const local_x: u16 = if (drop_x >= target_pane.x) drop_x - target_pane.x else 0;
     const local_y: u16 = if (drop_y >= target_pane.y) drop_y - target_pane.y else 0;
-    return deliverPathsToPane(state, target_pane, items.items, local_x, local_y);
+
+    if (hit_opt) |hit| {
+        loop_mouse.focusTarget(state, hit);
+    }
+
+    var first_knot = core.knot_session.parseKnotUri(state.allocator, items.items[0]) catch null;
+    defer if (first_knot) |*fk| fk.deinit(state.allocator);
+    const first_path: []const u8 = if (first_knot) |fk| fk.path else items.items[0];
+    const first_name = core.knot_session.sanitizeStagingName(first_path);
+    const src_did: ?[]const u8 = if (first_knot) |fk| fk.did else null;
+
+    const dst_ks = target_pane.knot_sessions.active();
+    const dst_did: ?[]const u8 = if (dst_ks) |k| k.did else null;
+    const dst_host: []const u8 = if (dst_ks) |k| (if (k.peer.len > 0) k.peer else k.did) else "local";
+    const dst_pwd = target_pane.vt.getPwd();
+
+    var dst_buf: [256]u8 = undefined;
+    const dst_display: []const u8 = if (dst_pwd) |pwd|
+        (if (dst_ks != null)
+            std.fmt.bufPrint(&dst_buf, "{s}:{s}", .{ dst_host, pwd }) catch dst_host
+        else
+            std.fmt.bufPrint(&dst_buf, "{s}", .{pwd}) catch dst_host)
+    else
+        dst_host;
+
+    var msg_buf: [320]u8 = undefined;
+    const msg = formatConfirmMessage(&msg_buf, first_name, items.items.len, dst_display);
+
+    const route = core.knot_session.classifyRoute(src_did, dst_did);
+    if (!target_pane.vt.dnd_accepting and items.items.len == 1) {
+        if ((route == .local or route == .same_remote) and dst_pwd != null and sameParentDir(first_path, dst_pwd.?)) {
+            return true;
+        }
+    }
+    const sub: []const u8 = switch (route) {
+        .local => "local copy",
+        .same_remote => "same host",
+        .local_to_remote => "local -> remote",
+        .remote_to_local => "remote -> local",
+        .remote_to_remote => "remote -> remote",
+    };
+
+    state.dnd_drop.pending_confirm.clear(state.allocator);
+    for (items.items) |it| {
+        const dup = state.allocator.dupe(u8, it) catch continue;
+        state.dnd_drop.pending_confirm.paths.append(state.allocator, dup) catch {
+            state.allocator.free(dup);
+            continue;
+        };
+    }
+    if (state.dnd_drop.pending_confirm.paths.items.len == 0) return false;
+
+    state.dnd_drop.pending_confirm.active = true;
+    state.dnd_drop.pending_confirm.pane_uuid = target_pane.uuid;
+    state.dnd_drop.pending_confirm.local_x = local_x;
+    state.dnd_drop.pending_confirm.local_y = local_y;
+
+    target_pane.popups.showConfirmOwned(msg, .{
+        .default = .yes,
+        .yes_label = "Yes",
+        .no_label = "No",
+        .subtitle = sub,
+    }) catch {
+        state.dnd_drop.pending_confirm.clear(state.allocator);
+        return deliverPathsToPane(state, target_pane, items.items, local_x, local_y, true);
+    };
+    state.renderer.invalidate();
+    state.force_full_render = true;
+    state.needs_render = true;
+    return true;
+}
+
+/// Complete or cancel a pane-level DnD confirmation popup once dismissed.
+pub fn handlePendingConfirmResult(state: *State, pane: *Pane) bool {
+    if (!state.dnd_drop.pending_confirm.active) return false;
+    if (!std.mem.eql(u8, &state.dnd_drop.pending_confirm.pane_uuid, &pane.uuid)) return false;
+
+    const confirmed = pane.popups.getConfirmResult() orelse false;
+    pane.popups.clearResults();
+
+    const local_x = state.dnd_drop.pending_confirm.local_x;
+    const local_y = state.dnd_drop.pending_confirm.local_y;
+    var owned_paths = state.dnd_drop.pending_confirm.paths;
+    state.dnd_drop.pending_confirm.paths = .empty;
+    state.dnd_drop.pending_confirm.active = false;
+    state.dnd_drop.pending_confirm.pane_uuid = @splat(0);
+    defer {
+        for (owned_paths.items) |p| state.allocator.free(p);
+        owned_paths.deinit(state.allocator);
+    }
+
+    state.renderer.invalidate();
+    state.force_full_render = true;
+    state.needs_render = true;
+
+    if (!confirmed or owned_paths.items.len == 0) return true;
+
+    var slices: std.ArrayList([]const u8) = .empty;
+    defer slices.deinit(state.allocator);
+    for (owned_paths.items) |p| slices.append(state.allocator, p) catch continue;
+    _ = deliverPathsToPane(state, pane, slices.items, local_x, local_y, true);
+    return true;
 }
 
 fn isLocalDir(path: []const u8) bool {
@@ -318,13 +471,29 @@ fn isLocalDir(path: []const u8) bool {
     return true;
 }
 
-/// Resolve routes, copy cross-host files via knot/scp, and deliver paths to `pane`.
+fn runLocalCopy(src_path: []const u8, dst_path: []const u8) bool {
+    const argv = [_][]const u8{ "cp", "-r", "--", src_path, dst_path };
+    var cp_proc = std.process.spawn(core.compat.io(), .{
+        .argv = &argv,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch return false;
+    const term_res = cp_proc.wait(core.compat.io()) catch return false;
+    return switch (term_res) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+}
+
+/// Resolve routes, copy files via knot/scp/cp, and deliver to `pane`.
 pub fn deliverPathsToPane(
     state: *State,
     pane: *Pane,
     paths: []const []const u8,
     local_x: u16,
     local_y: u16,
+    copy_local_into_pwd: bool,
 ) bool {
     if (paths.len == 0) return false;
 
@@ -366,6 +535,28 @@ pub fn deliverPathsToPane(
         const route = core.knot_session.classifyRoute(src_did, dst_did);
         switch (route) {
             .local => {
+                if (copy_local_into_pwd and !pane.vt.dnd_accepting) {
+                    if (pane.vt.getPwd()) |pwd| {
+                        if (isLocalDir(pwd) and !sameParentDir(src_path, pwd)) {
+                            const bname = core.knot_session.sanitizeStagingName(src_path);
+                            last_bname = bname;
+                            const sep: []const u8 = if (pwd[pwd.len - 1] == '/') "" else "/";
+                            const dst_p = std.fmt.allocPrint(state.allocator, "{s}{s}{s}", .{ pwd, sep, bname }) catch continue;
+                            if (runLocalCopy(src_path, dst_p)) {
+                                transferred += 1;
+                                owned_resolved.append(state.allocator, dst_p) catch {
+                                    state.allocator.free(dst_p);
+                                    continue;
+                                };
+                                resolved.append(state.allocator, dst_p) catch {};
+                            } else {
+                                failed += 1;
+                                state.allocator.free(dst_p);
+                            }
+                            continue;
+                        }
+                    }
+                }
                 const dup = state.allocator.dupe(u8, src_path) catch continue;
                 owned_resolved.append(state.allocator, dup) catch {
                     state.allocator.free(dup);
@@ -484,6 +675,8 @@ pub fn deliverPathsToPane(
         }
         return true;
     }
+
+    if (transferred > 0) return true;
 
     var fallback: std.ArrayList(u8) = .empty;
     defer fallback.deinit(state.allocator);
@@ -696,4 +889,13 @@ test "parseUriListItems decodes file URIs and preserves knot URIs" {
     try std.testing.expectEqual(@as(usize, 2), out.items.len);
     try std.testing.expectEqualStrings("/home/u/my file.txt", out.items[0]);
     try std.testing.expectEqualStrings("knot://did:key:z6MkTron/home/u/a.md", out.items[1]);
+}
+
+test "formatConfirmMessage and sameParentDir" {
+    var buf: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("Copy notes.md -> tron:/tmp?", formatConfirmMessage(&buf, "notes.md", 1, "tron:/tmp"));
+    try std.testing.expectEqualStrings("Copy 3 items -> /home/u?", formatConfirmMessage(&buf, "a.txt", 3, "/home/u"));
+    try std.testing.expect(sameParentDir("/home/u/a.txt", "/home/u"));
+    try std.testing.expect(sameParentDir("/home/u/a.txt", "/home/u/"));
+    try std.testing.expect(!sameParentDir("/home/u/a.txt", "/tmp"));
 }

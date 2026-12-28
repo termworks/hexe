@@ -266,7 +266,7 @@ fn dismissFloatsForActiveTabClick(state: *State) void {
     state.needs_render = true;
 }
 
-fn focusTarget(state: *State, target: FocusTarget) void {
+pub fn focusTarget(state: *State, target: FocusTarget) void {
     const old_uuid = state.getCurrentFocusedUuid();
     const changed = if (old_uuid) |ou| !std.mem.eql(u8, &ou, &target.pane.uuid) else true;
     if (changed) {
