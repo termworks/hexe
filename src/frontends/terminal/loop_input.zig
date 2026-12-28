@@ -865,7 +865,9 @@ fn handlePaneLevelPopup(state: *State, parsed_event: ?vaxis.Event) bool {
     }
 
     if (handleBlockedPopupInput(&pane.popups, parsed_event)) {
-        loop_ipc.sendPopResponse(state);
+        if (!dnd_drop.handlePendingConfirmResult(state, pane)) {
+            loop_ipc.sendPopResponse(state);
+        }
     }
     state.needs_render = true;
     return true;
@@ -1413,7 +1415,9 @@ fn handleFocusedInputLoop(state: *State, inp: []const u8, first_parsed: ?ParsedE
         if (resolveFocusedPaneForInput(state)) |pane| {
             if (pane.popups.isBlocked()) {
                 if (handleBlockedPopupInput(&pane.popups, parsed_event_for_popup)) {
-                    loop_ipc.sendPopResponse(state);
+                    if (!dnd_drop.handlePendingConfirmResult(state, pane)) {
+                        loop_ipc.sendPopResponse(state);
+                    }
                 }
                 state.needs_render = true;
                 return;

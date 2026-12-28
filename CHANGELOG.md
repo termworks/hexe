@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.5] - 2026-12-28
+
+### <!-- 0 -->⛰️  Features
+
+- Add pane confirm popup and no-paste
+
 ## [0.10.4] - 2026-12-28
 
 ### <!-- 0 -->⛰️  Features

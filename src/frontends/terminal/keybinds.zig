@@ -64,7 +64,9 @@ pub fn forwardInputToFocusedPaneWithEvent(state: *State, bytes: []const u8, pars
         if (state.paneVisibleOnTab(fpane, state.activeTabIndex()) and can_interact and state.isCurrentFamilyMember(fpane)) {
             if (fpane.popups.isBlocked()) {
                 if (handleBlockedPopup(&fpane.popups, parsed_event)) {
-                    loop_ipc.sendPopResponse(state);
+                    if (!@import("dnd_drop.zig").handlePendingConfirmResult(state, fpane)) {
+                        loop_ipc.sendPopResponse(state);
+                    }
                 }
                 state.needs_render = true;
                 return;
@@ -81,7 +83,9 @@ pub fn forwardInputToFocusedPaneWithEvent(state: *State, bytes: []const u8, pars
     if (state.currentLayout().getFocusedPane()) |pane| {
         if (pane.popups.isBlocked()) {
             if (handleBlockedPopup(&pane.popups, parsed_event)) {
-                loop_ipc.sendPopResponse(state);
+                if (!@import("dnd_drop.zig").handlePendingConfirmResult(state, pane)) {
+                    loop_ipc.sendPopResponse(state);
+                }
             }
             state.needs_render = true;
             return;
