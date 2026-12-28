@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.6] - 2026-12-28
+
+### <!-- 0 -->⛰️  Features
+
+- Click confirm and show copy progress
+
 ## [0.10.5] - 2026-12-28
 
 ### <!-- 0 -->⛰️  Features
