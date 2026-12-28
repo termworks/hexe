@@ -112,8 +112,8 @@ fn tickDelayMs(state: *State, timer_ctx: *const LoopTimerContext) u64 {
     for (state.key_timers.items) |t| {
         delay = @min(delay, @as(u64, @intCast(@max(t.deadline_ms - now_ms, 8))));
     }
-    if (state.async_cmds.hasInFlight()) {
-        delay = @min(delay, 16);
+    if (state.async_cmds.hasInFlight() or state.dnd_drop.hasActiveTransfer()) {
+        delay = @min(delay, 33);
     }
     if (state.capture.pane != null) {
         delay = @min(delay, 100);

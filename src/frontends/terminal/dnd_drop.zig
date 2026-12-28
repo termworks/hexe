@@ -1,6 +1,7 @@
-//! Outer OSC 72 DnD receiver, pane-centered confirm dialog, and cross-host copy delivery.
+//! Outer OSC 72 DnD receiver, pane-centered confirm dialog, and async copy transfer with progress UI.
 
 const std = @import("std");
+const posix = std.posix;
 const core = @import("core");
 const State = @import("state.zig").State;
 const Pane = @import("pane.zig").Pane;
@@ -8,6 +9,7 @@ const loop_mouse = @import("loop_mouse.zig");
 
 const MAX_PARTIAL_OSC_BYTES: usize = 16 * 1024;
 const MAX_RX_PAYLOAD_BYTES: usize = 1024 * 1024;
+const XFER_TIMEOUT_MS: i64 = 120_000;
 
 pub const REMOTE_URI_MIME = "application/x-remote-uri-list";
 pub const KNOT_URI_MIME = "application/x-knot-uri-list";
@@ -35,6 +37,86 @@ pub const PendingConfirm = struct {
     }
 };
 
+pub const CopyJob = struct {
+    is_local_cp: bool = false,
+    make_parent_dir: bool = false,
+    scheme: []u8,
+    src_spec: []u8,
+    dst_spec: []u8,
+    dst_local: []u8,
+    bname: []u8,
+
+    pub fn deinit(self: *CopyJob, allocator: std.mem.Allocator) void {
+        allocator.free(self.scheme);
+        allocator.free(self.src_spec);
+        allocator.free(self.dst_spec);
+        allocator.free(self.dst_local);
+        allocator.free(self.bname);
+    }
+};
+
+pub const ActiveTransfer = struct {
+    active: bool = false,
+    pane_uuid: [32]u8 = @splat(0),
+    local_x: u16 = 0,
+    local_y: u16 = 0,
+    dst_label: []u8 = &.{},
+    jobs: std.ArrayList(CopyJob) = .empty,
+    resolved: std.ArrayList([]u8) = .empty,
+    cur_idx: usize = 0,
+    transferred: usize = 0,
+    failed: usize = 0,
+    child: ?std.process.Child = null,
+    stderr_buf: std.ArrayList(u8) = .empty,
+    done_bytes: u64 = 0,
+    total_bytes: u64 = 0,
+    pct: u8 = 0,
+    started_ms: i64 = 0,
+    last_ui_ms: i64 = 0,
+    ui_visible: bool = false,
+
+    pub fn clear(self: *ActiveTransfer, allocator: std.mem.Allocator) void {
+        if (self.child) |*c| {
+            if (c.stderr) |*ef| {
+                ef.close(core.compat.io());
+                c.stderr = null;
+            }
+            if (c.id) |pid| {
+                _ = posix.kill(pid, posix.SIG.TERM) catch {};
+                _ = core.compat.waitpid(pid, posix.W.NOHANG);
+                c.id = null;
+            }
+            self.child = null;
+        }
+        for (self.jobs.items) |*j| j.deinit(allocator);
+        self.jobs.clearRetainingCapacity();
+        for (self.resolved.items) |r| allocator.free(r);
+        self.resolved.clearRetainingCapacity();
+        self.stderr_buf.clearRetainingCapacity();
+        if (self.dst_label.len > 0) {
+            allocator.free(self.dst_label);
+            self.dst_label = &.{};
+        }
+        self.active = false;
+        self.pane_uuid = @splat(0);
+        self.cur_idx = 0;
+        self.transferred = 0;
+        self.failed = 0;
+        self.done_bytes = 0;
+        self.total_bytes = 0;
+        self.pct = 0;
+        self.started_ms = 0;
+        self.last_ui_ms = 0;
+    }
+
+    pub fn deinit(self: *ActiveTransfer, allocator: std.mem.Allocator) void {
+        self.clear(allocator);
+        self.jobs.deinit(allocator);
+        self.resolved.deinit(allocator);
+        self.stderr_buf.deinit(allocator);
+    }
+};
+
 pub const DndDropState = struct {
     allocator: std.mem.Allocator,
     partial_osc: std.ArrayList(u8) = .empty,
@@ -44,6 +126,7 @@ pub const DndDropState = struct {
     drop_y: u16 = 0,
     hover_pane_uuid: ?[32]u8 = null,
     pending_confirm: PendingConfirm = .{},
+    active_xfer: ActiveTransfer = .{},
 
     pub fn init(allocator: std.mem.Allocator) DndDropState {
         return .{ .allocator = allocator };
@@ -53,11 +136,16 @@ pub const DndDropState = struct {
         self.partial_osc.deinit(self.allocator);
         self.rx_buf.deinit(self.allocator);
         self.pending_confirm.deinit(self.allocator);
+        self.active_xfer.deinit(self.allocator);
     }
 
     pub fn resetDrop(self: *DndDropState) void {
         self.drop_pending = false;
         self.rx_buf.clearRetainingCapacity();
+    }
+
+    pub fn hasActiveTransfer(self: *const DndDropState) bool {
+        return self.active_xfer.active;
     }
 };
 
@@ -75,6 +163,42 @@ pub const ParsedOsc72 = struct {
     more: bool = false,
     payload: []const u8 = "",
 };
+
+pub const ProgressSample = struct {
+    done: u64,
+    total: u64,
+};
+
+/// Parse a `knot p cp --json` stderr progress line (`{"done":N,"total":M,...}`).
+pub fn parseKnotProgressLine(line: []const u8) ?ProgressSample {
+    const done = parseJsonU64Field(line, "\"done\":") orelse return null;
+    const total = parseJsonU64Field(line, "\"total\":") orelse 0;
+    return .{ .done = done, .total = total };
+}
+
+fn parseJsonU64Field(line: []const u8, key: []const u8) ?u64 {
+    const idx = std.mem.indexOf(u8, line, key) orelse return null;
+    var i = idx + key.len;
+    while (i < line.len and (line[i] == ' ' or line[i] == '\t')) : (i += 1) {}
+    const start = i;
+    while (i < line.len and line[i] >= '0' and line[i] <= '9') : (i += 1) {}
+    if (i == start) return null;
+    return std.fmt.parseInt(u64, line[start..i], 10) catch null;
+}
+
+/// Format byte counts as compact human-readable strings (`B`, `KB`, `MB`, `GB`).
+pub fn formatBytes(buf: []u8, n: u64) []const u8 {
+    if (n < 1024) return std.fmt.bufPrint(buf, "{d} B", .{n}) catch "0 B";
+    if (n < 1024 * 1024) return std.fmt.bufPrint(buf, "{d}.{d} KB", .{ n / 1024, ((n % 1024) * 10) / 1024 }) catch "0 KB";
+    if (n < 1024 * 1024 * 1024) {
+        const mb = n / (1024 * 1024);
+        const tenths = ((n % (1024 * 1024)) * 10) / (1024 * 1024);
+        return std.fmt.bufPrint(buf, "{d}.{d} MB", .{ mb, tenths }) catch "0 MB";
+    }
+    const gb = n / (1024 * 1024 * 1024);
+    const tenths = ((n % (1024 * 1024 * 1024)) * 10) / (1024 * 1024 * 1024);
+    return std.fmt.bufPrint(buf, "{d}.{d} GB", .{ gb, tenths }) catch "0 GB";
+}
 
 /// Parse the body of an OSC 72 sequence (after `72;`).
 pub fn parseOsc72Body(body: []const u8) ParsedOsc72 {
@@ -424,7 +548,7 @@ fn finishDropPayload(state: *State, raw: []const u8, drop_x: u16, drop_y: u16) b
         .subtitle = sub,
     }) catch {
         state.dnd_drop.pending_confirm.clear(state.allocator);
-        return deliverPathsToPane(state, target_pane, items.items, local_x, local_y, true);
+        return startAsyncDelivery(state, target_pane, items.items, local_x, local_y, true);
     };
     state.renderer.invalidate();
     state.force_full_render = true;
@@ -460,8 +584,337 @@ pub fn handlePendingConfirmResult(state: *State, pane: *Pane) bool {
     var slices: std.ArrayList([]const u8) = .empty;
     defer slices.deinit(state.allocator);
     for (owned_paths.items) |p| slices.append(state.allocator, p) catch continue;
-    _ = deliverPathsToPane(state, pane, slices.items, local_x, local_y, true);
+    _ = startAsyncDelivery(state, pane, slices.items, local_x, local_y, true);
     return true;
+}
+
+/// Remove the OSC 44600 progress slider and clear OSC 9;4 progress bar.
+pub fn clearProgressUi(state: *State) void {
+    if (!state.dnd_drop.active_xfer.ui_visible) return;
+    state.dnd_drop.active_xfer.ui_visible = false;
+    if (state.outer_ext_caps.has_44600) {
+        core.compat.stdoutWriteAll("\x1b]44600;del;id=hexe_dnd_prog_bar;anim=0\x1b\\\x1b]44600;del;id=hexe_dnd_prog_card;anim=0\x1b\\") catch {};
+    }
+    core.compat.stdoutWriteAll("\x1b]9;4;0;0\x1b\\") catch {};
+}
+
+fn uikitEscapeAppend(alloc: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) void {
+    for (s) |c| {
+        if (c == ';' or c == '\\') {
+            out.append(alloc, '\\') catch return;
+            out.append(alloc, c) catch return;
+        } else if (c < 0x20 or c == 0x7f) {
+            out.append(alloc, ' ') catch return;
+        } else {
+            out.append(alloc, c) catch return;
+        }
+    }
+}
+
+fn renderProgressUi(state: *State) void {
+    const xfer = &state.dnd_drop.active_xfer;
+    if (!xfer.active or xfer.cur_idx >= xfer.jobs.items.len) return;
+
+    const job = &xfer.jobs.items[xfer.cur_idx];
+    const now_ms = core.compat.milliTimestamp();
+    const has_exact = xfer.total_bytes > 0;
+    const pct: u8 = if (has_exact)
+        @intCast(@min(@as(u64, 100), (xfer.done_bytes * 100) / xfer.total_bytes))
+    else blk_est: {
+        const elapsed: u64 = @intCast(@max(@as(i64, 0), now_ms - xfer.started_ms));
+        break :blk_est @intCast(@min(@as(u64, 95), 10 + ((elapsed / 70) % 85)));
+    };
+    xfer.pct = pct;
+    xfer.last_ui_ms = now_ms;
+    xfer.ui_visible = true;
+
+    var d_buf: [32]u8 = undefined;
+    var t_buf: [32]u8 = undefined;
+    var sub_buf: [128]u8 = undefined;
+    const sub_text: []const u8 = if (has_exact)
+        std.fmt.bufPrint(&sub_buf, "{d}% · {s} / {s} -> {s}", .{
+            pct,
+            formatBytes(&d_buf, xfer.done_bytes),
+            formatBytes(&t_buf, xfer.total_bytes),
+            xfer.dst_label,
+        }) catch "copying..."
+    else if (xfer.jobs.items.len > 1)
+        std.fmt.bufPrint(&sub_buf, "{d}/{d} -> {s}", .{ xfer.cur_idx + 1, xfer.jobs.items.len, xfer.dst_label }) catch "copying..."
+    else
+        std.fmt.bufPrint(&sub_buf, "-> {s}", .{xfer.dst_label}) catch "copying...";
+
+    if (state.outer_ext_caps.has_44600) {
+        const pane = state.findPaneByUuid(xfer.pane_uuid);
+        const bx: u16 = if (pane) |p| p.x else 0;
+        const by: u16 = if (pane) |p| p.y else 0;
+        const bw: u16 = if (pane) |p| p.width else state.term_width;
+        const bh: u16 = if (pane) |p| p.height else state.term_height;
+
+        const cw: u16 = @min(@max(@as(u16, 26), bw -| 4), 48);
+        const ch: u16 = 5;
+        const cx: u16 = bx + (bw -| cw) / 2;
+        const cy: u16 = by + (bh -| ch) / 2;
+        const bar_w: u16 = @max(@as(u16, 10), cw -| 4);
+
+        var title_buf: [96]u8 = undefined;
+        const title = std.fmt.bufPrint(&title_buf, "Copying {s}", .{job.bname}) catch "Copying";
+
+        var seq: std.ArrayList(u8) = .empty;
+        defer seq.deinit(state.allocator);
+        var hdr_buf: [160]u8 = undefined;
+        if (std.fmt.bufPrint(
+            &hdr_buf,
+            "\x1b]44600;set;id=hexe_dnd_prog_card;role=card;px=0;x={d};y={d};w={d};h={d};z=100;blur=14;shadow=16;intent=primary;icon=⇣;badge={d}%;title=",
+            .{ cx, cy, cw, ch, pct },
+        )) |hdr| {
+            seq.appendSlice(state.allocator, hdr) catch {};
+            uikitEscapeAppend(state.allocator, &seq, title);
+            seq.appendSlice(state.allocator, ";text=") catch {};
+            uikitEscapeAppend(state.allocator, &seq, sub_text);
+            seq.appendSlice(state.allocator, ";clickable=0;anim=0\x1b\\") catch {};
+        } else |_| {}
+
+        var bar_buf: [160]u8 = undefined;
+        if (std.fmt.bufPrint(
+            &bar_buf,
+            "\x1b]44600;set;id=hexe_dnd_prog_bar;role=progress;px=0;x={d};y={d};w={d};h=1;z=101;intent=primary;val={d};clickable=0;anim=0\x1b\\",
+            .{ cx + 2, cy + ch - 2, bar_w, pct },
+        )) |bseq| {
+            seq.appendSlice(state.allocator, bseq) catch {};
+        } else |_| {}
+
+        var osc9_buf: [32]u8 = undefined;
+        const osc9 = if (has_exact)
+            std.fmt.bufPrint(&osc9_buf, "\x1b]9;4;1;{d}\x1b\\", .{pct}) catch ""
+        else
+            "\x1b]9;4;3;0\x1b\\";
+        seq.appendSlice(state.allocator, osc9) catch {};
+
+        if (seq.items.len > 0) core.compat.stdoutWriteAll(seq.items) catch {};
+    } else {
+        var bar_str: [10]u8 = undefined;
+        const filled: usize = @min(@as(usize, 10), @as(usize, pct) / 10);
+        for (0..10) |i| bar_str[i] = if (i < filled) '#' else '-';
+        var nbuf: [160]u8 = undefined;
+        const nmsg = std.fmt.bufPrint(&nbuf, "Copying {s} [{s}] {s}", .{ job.bname, bar_str, sub_text }) catch "Copying...";
+        state.notifications.showFor(nmsg, 2000);
+        state.needs_render = true;
+    }
+}
+
+fn spawnJob(job: *const CopyJob) ?std.process.Child {
+    if (job.make_parent_dir) {
+        if (std.fs.path.dirname(job.dst_local)) |pdir| {
+            var mk = std.process.spawn(core.compat.io(), .{
+                .argv = &.{ "mkdir", "-p", "-m", "0700", "--", pdir },
+                .stdin = .ignore,
+                .stdout = .ignore,
+                .stderr = .ignore,
+            }) catch null;
+            if (mk) |*c| _ = c.wait(core.compat.io()) catch {};
+        }
+    }
+
+    var argv_buf: [8][]const u8 = undefined;
+    const argv: []const []const u8 = if (job.is_local_cp) blk_l: {
+        argv_buf[0] = "cp";
+        argv_buf[1] = "-r";
+        argv_buf[2] = "--";
+        argv_buf[3] = job.src_spec;
+        argv_buf[4] = job.dst_spec;
+        break :blk_l argv_buf[0..5];
+    } else blk_r: {
+        const custom_cp: ?[]const u8 = if (std.c.getenv("HEXE_REMOTE_CP")) |p|
+            (if (std.mem.span(p).len > 0) std.mem.span(p) else null)
+        else
+            null;
+        const knot_bin: []const u8 = if (std.c.getenv("KNOT_BIN")) |p|
+            (if (std.mem.span(p).len > 0) std.mem.span(p) else "knot")
+        else
+            "knot";
+
+        if (custom_cp) |cbin| {
+            argv_buf[0] = cbin;
+            argv_buf[1] = job.scheme;
+            argv_buf[2] = job.src_spec;
+            argv_buf[3] = job.dst_spec;
+            break :blk_r argv_buf[0..4];
+        } else if (std.mem.eql(u8, job.scheme, "ssh") or std.mem.eql(u8, job.scheme, "sftp")) {
+            argv_buf[0] = "scp";
+            argv_buf[1] = "-r";
+            argv_buf[2] = "--";
+            argv_buf[3] = job.src_spec;
+            argv_buf[4] = job.dst_spec;
+            break :blk_r argv_buf[0..5];
+        } else {
+            argv_buf[0] = knot_bin;
+            argv_buf[1] = "p";
+            argv_buf[2] = "cp";
+            argv_buf[3] = "-r";
+            argv_buf[4] = "--json";
+            argv_buf[5] = "--";
+            argv_buf[6] = job.src_spec;
+            argv_buf[7] = job.dst_spec;
+            break :blk_r argv_buf[0..8];
+        }
+    };
+
+    return std.process.spawn(core.compat.io(), .{
+        .argv = argv,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .pipe,
+    }) catch null;
+}
+
+fn drainStderrProgress(state: *State) bool {
+    const xfer = &state.dnd_drop.active_xfer;
+    const child = &(xfer.child orelse return false);
+    const ef = child.stderr orelse return false;
+    var updated = false;
+
+    var pfds = [_]posix.pollfd{.{ .fd = ef.handle, .events = posix.POLL.IN, .revents = 0 }};
+    var tmp: [2048]u8 = undefined;
+    var rounds: usize = 0;
+    while (rounds < 8) : (rounds += 1) {
+        const ready = posix.poll(&pfds, 0) catch break;
+        if (ready <= 0 or (pfds[0].revents & posix.POLL.IN) == 0) break;
+        const n = std.os.linux.read(ef.handle, &tmp, tmp.len);
+        if (std.os.linux.errno(n) != .SUCCESS or n == 0) break;
+        xfer.stderr_buf.appendSlice(state.allocator, tmp[0..n]) catch break;
+    }
+
+    while (std.mem.indexOfScalar(u8, xfer.stderr_buf.items, '\n')) |nl| {
+        const line = xfer.stderr_buf.items[0..nl];
+        if (parseKnotProgressLine(line)) |sample| {
+            xfer.done_bytes = sample.done;
+            xfer.total_bytes = sample.total;
+            updated = true;
+        }
+        const rem = xfer.stderr_buf.items.len - (nl + 1);
+        if (rem > 0) {
+            std.mem.copyForwards(u8, xfer.stderr_buf.items[0..rem], xfer.stderr_buf.items[nl + 1 ..]);
+        }
+        xfer.stderr_buf.items.len = rem;
+    }
+    return updated;
+}
+
+/// Poll in-flight async copy jobs, update progress slider, and finalize when done.
+pub fn tick(state: *State) void {
+    const xfer = &state.dnd_drop.active_xfer;
+    if (!xfer.active) return;
+
+    const now_ms = core.compat.milliTimestamp();
+    if (xfer.child == null) {
+        if (xfer.cur_idx >= xfer.jobs.items.len) {
+            finishActiveTransfer(state);
+            return;
+        }
+        xfer.done_bytes = 0;
+        xfer.total_bytes = 0;
+        xfer.stderr_buf.clearRetainingCapacity();
+        xfer.started_ms = now_ms;
+        if (spawnJob(&xfer.jobs.items[xfer.cur_idx])) |ch| {
+            xfer.child = ch;
+            renderProgressUi(state);
+        } else {
+            xfer.failed += 1;
+            xfer.cur_idx += 1;
+        }
+        return;
+    }
+
+    const got_prog = drainStderrProgress(state);
+    const child = &(xfer.child.?);
+    var finished = false;
+    var ok = false;
+
+    if (child.id) |pid| {
+        const wres = core.compat.waitpid(pid, posix.W.NOHANG);
+        if (wres.pid != 0) {
+            finished = true;
+            ok = posix.W.IFEXITED(wres.status) and posix.W.EXITSTATUS(wres.status) == 0;
+            child.id = null;
+        } else if (now_ms - xfer.started_ms > XFER_TIMEOUT_MS) {
+            _ = posix.kill(pid, posix.SIG.TERM) catch {};
+            _ = core.compat.waitpid(pid, posix.W.NOHANG);
+            child.id = null;
+            finished = true;
+            ok = false;
+        }
+    } else {
+        finished = true;
+    }
+
+    if (finished) {
+        _ = drainStderrProgress(state);
+        if (child.stderr) |*ef| {
+            ef.close(core.compat.io());
+            child.stderr = null;
+        }
+        xfer.child = null;
+        if (ok) {
+            xfer.transferred += 1;
+            const job = &xfer.jobs.items[xfer.cur_idx];
+            if (state.allocator.dupe(u8, job.dst_local)) |dup| {
+                xfer.resolved.append(state.allocator, dup) catch state.allocator.free(dup);
+            } else |_| {}
+        } else {
+            xfer.failed += 1;
+        }
+        xfer.cur_idx += 1;
+        if (xfer.cur_idx >= xfer.jobs.items.len) {
+            finishActiveTransfer(state);
+        } else {
+            tick(state);
+        }
+        return;
+    }
+
+    if (got_prog or (now_ms - xfer.last_ui_ms >= 80)) {
+        renderProgressUi(state);
+    }
+}
+
+fn finishActiveTransfer(state: *State) void {
+    clearProgressUi(state);
+    const xfer = &state.dnd_drop.active_xfer;
+    const transferred = xfer.transferred;
+    const failed = xfer.failed;
+    const last_bname: []const u8 = if (xfer.jobs.items.len > 0) xfer.jobs.items[xfer.jobs.items.len - 1].bname else "file";
+    const dst_label = xfer.dst_label;
+
+    var nbuf: [160]u8 = undefined;
+    const msg = if (failed == 0 and transferred == 1)
+        std.fmt.bufPrint(&nbuf, "copied {s} -> {s}", .{ last_bname, dst_label }) catch "copy complete"
+    else if (failed == 0 and transferred > 1)
+        std.fmt.bufPrint(&nbuf, "copied {d} items -> {s}", .{ transferred, dst_label }) catch "copy complete"
+    else if (transferred == 0)
+        std.fmt.bufPrint(&nbuf, "copy failed ({d})", .{failed}) catch "copy failed"
+    else
+        std.fmt.bufPrint(&nbuf, "copied {d}, failed {d}", .{ transferred, failed }) catch "copy partial";
+    state.notifications.showFor(msg, 3000);
+    state.needs_render = true;
+
+    if (xfer.resolved.items.len > 0) {
+        if (state.findPaneByUuid(xfer.pane_uuid)) |pane| {
+            if (pane.vt.dnd_accepting) {
+                var slices: std.ArrayList([]const u8) = .empty;
+                defer slices.deinit(state.allocator);
+                for (xfer.resolved.items) |r| slices.append(state.allocator, r) catch continue;
+                if (pane.vt.dropPaths(slices.items, xfer.local_x, xfer.local_y) catch false) {
+                    const replies = pane.vt.takePtyResponses();
+                    if (replies.len > 0) {
+                        defer pane.vt.allocator.free(replies);
+                        state.writePaneInput(pane, replies);
+                    }
+                }
+            }
+        }
+    }
+
+    xfer.clear(state.allocator);
 }
 
 fn isLocalDir(path: []const u8) bool {
@@ -471,23 +924,8 @@ fn isLocalDir(path: []const u8) bool {
     return true;
 }
 
-fn runLocalCopy(src_path: []const u8, dst_path: []const u8) bool {
-    const argv = [_][]const u8{ "cp", "-r", "--", src_path, dst_path };
-    var cp_proc = std.process.spawn(core.compat.io(), .{
-        .argv = &argv,
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    }) catch return false;
-    const term_res = cp_proc.wait(core.compat.io()) catch return false;
-    return switch (term_res) {
-        .exited => |code| code == 0,
-        else => false,
-    };
-}
-
-/// Resolve routes, copy files via knot/scp/cp, and deliver to `pane`.
-pub fn deliverPathsToPane(
+/// Queue async copy jobs with live progress UI, or deliver immediately when no copy is needed.
+pub fn startAsyncDelivery(
     state: *State,
     pane: *Pane,
     paths: []const []const u8,
@@ -497,21 +935,27 @@ pub fn deliverPathsToPane(
 ) bool {
     if (paths.len == 0) return false;
 
-    var resolved: std.ArrayList([]const u8) = .empty;
-    defer resolved.deinit(state.allocator);
-    var owned_resolved: std.ArrayList([]u8) = .empty;
+    clearProgressUi(state);
+    state.dnd_drop.active_xfer.clear(state.allocator);
+
+    var direct_owned: std.ArrayList([]u8) = .empty;
     defer {
-        for (owned_resolved.items) |s| state.allocator.free(s);
-        owned_resolved.deinit(state.allocator);
+        for (direct_owned.items) |s| state.allocator.free(s);
+        direct_owned.deinit(state.allocator);
     }
+    var direct_slices: std.ArrayList([]const u8) = .empty;
+    defer direct_slices.deinit(state.allocator);
 
     const dst_ks = pane.knot_sessions.active();
     const dst_did: ?[]const u8 = if (dst_ks) |k| k.did else null;
     const dst_scheme: []const u8 = if (dst_ks) |k| k.scheme else "knot";
     const dst_label: []const u8 = if (dst_ks) |k| (if (k.peer.len > 0) k.peer else k.did) else "local";
-    var transferred: usize = 0;
-    var failed: usize = 0;
-    var last_bname: []const u8 = "";
+
+    const xfer = &state.dnd_drop.active_xfer;
+    xfer.pane_uuid = pane.uuid;
+    xfer.local_x = local_x;
+    xfer.local_y = local_y;
+    xfer.dst_label = state.allocator.dupe(u8, dst_label) catch &.{};
 
     for (paths, 0..) |raw_p, idx| {
         var src_knot = core.knot_session.parseKnotUri(state.allocator, raw_p) catch null;
@@ -539,42 +983,31 @@ pub fn deliverPathsToPane(
                     if (pane.vt.getPwd()) |pwd| {
                         if (isLocalDir(pwd) and !sameParentDir(src_path, pwd)) {
                             const bname = core.knot_session.sanitizeStagingName(src_path);
-                            last_bname = bname;
                             const sep: []const u8 = if (pwd[pwd.len - 1] == '/') "" else "/";
                             const dst_p = std.fmt.allocPrint(state.allocator, "{s}{s}{s}", .{ pwd, sep, bname }) catch continue;
-                            if (runLocalCopy(src_path, dst_p)) {
-                                transferred += 1;
-                                owned_resolved.append(state.allocator, dst_p) catch {
-                                    state.allocator.free(dst_p);
-                                    continue;
-                                };
-                                resolved.append(state.allocator, dst_p) catch {};
-                            } else {
-                                failed += 1;
-                                state.allocator.free(dst_p);
-                            }
+                            appendCopyJob(state.allocator, xfer, true, false, "file", src_path, dst_p, dst_p, bname);
+                            state.allocator.free(dst_p);
                             continue;
                         }
                     }
                 }
                 const dup = state.allocator.dupe(u8, src_path) catch continue;
-                owned_resolved.append(state.allocator, dup) catch {
+                direct_owned.append(state.allocator, dup) catch {
                     state.allocator.free(dup);
                     continue;
                 };
-                resolved.append(state.allocator, dup) catch {};
+                direct_slices.append(state.allocator, dup) catch {};
             },
             .same_remote => {
                 const dup = state.allocator.dupe(u8, src_path) catch continue;
-                owned_resolved.append(state.allocator, dup) catch {
+                direct_owned.append(state.allocator, dup) catch {
                     state.allocator.free(dup);
                     continue;
                 };
-                resolved.append(state.allocator, dup) catch {};
+                direct_slices.append(state.allocator, dup) catch {};
             },
             .remote_to_local, .local_to_remote, .remote_to_remote => {
                 const bname = core.knot_session.sanitizeStagingName(src_path);
-                last_bname = bname;
                 const ts = core.compat.milliTimestamp();
                 const src_spec = if (src_did) |sd|
                     std.fmt.allocPrint(state.allocator, "{s}:{s}", .{ sd, src_path }) catch continue
@@ -610,64 +1043,84 @@ pub fn deliverPathsToPane(
                     }
                     break :blk_r std.fmt.allocPrint(state.allocator, "/tmp/remote-dnd/{d}_{d}/{s}", .{ ts, idx, bname }) catch continue;
                 };
+                defer state.allocator.free(dst_local);
 
                 const dst_spec = if (dst_did) |dd|
-                    std.fmt.allocPrint(state.allocator, "{s}:{s}", .{ dd, dst_local }) catch {
-                        state.allocator.free(dst_local);
-                        continue;
-                    }
+                    std.fmt.allocPrint(state.allocator, "{s}:{s}", .{ dd, dst_local }) catch continue
                 else
-                    state.allocator.dupe(u8, dst_local) catch {
-                        state.allocator.free(dst_local);
-                        continue;
-                    };
+                    state.allocator.dupe(u8, dst_local) catch continue;
                 defer state.allocator.free(dst_spec);
 
-                if (route == .remote_to_local) {
-                    if (std.fs.path.dirname(dst_local)) |pdir| {
-                        var mk = std.process.spawn(core.compat.io(), .{
-                            .argv = &.{ "mkdir", "-p", "-m", "0700", "--", pdir },
-                            .stdin = .ignore,
-                            .stdout = .ignore,
-                            .stderr = .ignore,
-                        }) catch null;
-                        if (mk) |*c| _ = c.wait(core.compat.io()) catch {};
-                    }
-                }
-
                 const cp_scheme = if (src_did != null) src_scheme else dst_scheme;
-                if (runRemoteCopy(cp_scheme, src_spec, dst_spec)) {
-                    transferred += 1;
-                    owned_resolved.append(state.allocator, dst_local) catch {
-                        state.allocator.free(dst_local);
-                        continue;
-                    };
-                    resolved.append(state.allocator, dst_local) catch {};
-                } else {
-                    failed += 1;
-                    state.allocator.free(dst_local);
-                }
+                appendCopyJob(state.allocator, xfer, false, route == .remote_to_local, cp_scheme, src_spec, dst_spec, dst_local, bname);
             },
         }
     }
 
-    if (transferred > 0 or failed > 0) {
-        var nbuf: [160]u8 = undefined;
-        const msg = if (failed == 0 and transferred == 1)
-            std.fmt.bufPrint(&nbuf, "copied {s} -> {s}", .{ last_bname, dst_label }) catch "transfer complete"
-        else if (failed == 0)
-            std.fmt.bufPrint(&nbuf, "copied {d} items -> {s}", .{ transferred, dst_label }) catch "transfer complete"
-        else if (transferred == 0)
-            std.fmt.bufPrint(&nbuf, "transfer failed ({d})", .{failed}) catch "transfer failed"
-        else
-            std.fmt.bufPrint(&nbuf, "copied {d}, failed {d}", .{ transferred, failed }) catch "transfer partial";
-        state.notifications.showFor(msg, 2800);
-        state.needs_render = true;
+    if (xfer.jobs.items.len > 0) {
+        for (direct_slices.items) |d| {
+            if (state.allocator.dupe(u8, d)) |dup| {
+                xfer.resolved.append(state.allocator, dup) catch state.allocator.free(dup);
+            } else |_| {}
+        }
+        xfer.active = true;
+        tick(state);
+        return true;
     }
 
-    if (resolved.items.len == 0) return false;
+    xfer.clear(state.allocator);
+    if (direct_slices.items.len == 0) return false;
+    return deliverDirectPaths(state, pane, direct_slices.items, local_x, local_y, !copy_local_into_pwd);
+}
 
-    if (pane.vt.dropPaths(resolved.items, local_x, local_y) catch false) {
+fn appendCopyJob(
+    allocator: std.mem.Allocator,
+    xfer: *ActiveTransfer,
+    is_local_cp: bool,
+    make_parent_dir: bool,
+    scheme: []const u8,
+    src_spec: []const u8,
+    dst_spec: []const u8,
+    dst_local: []const u8,
+    bname: []const u8,
+) void {
+    const s_dup = allocator.dupe(u8, scheme) catch return;
+    errdefer allocator.free(s_dup);
+    const src_dup = allocator.dupe(u8, src_spec) catch return;
+    errdefer allocator.free(src_dup);
+    const dst_dup = allocator.dupe(u8, dst_spec) catch return;
+    errdefer allocator.free(dst_dup);
+    const dl_dup = allocator.dupe(u8, dst_local) catch return;
+    errdefer allocator.free(dl_dup);
+    const bn_dup = allocator.dupe(u8, bname) catch return;
+    errdefer allocator.free(bn_dup);
+
+    xfer.jobs.append(allocator, .{
+        .is_local_cp = is_local_cp,
+        .make_parent_dir = make_parent_dir,
+        .scheme = s_dup,
+        .src_spec = src_dup,
+        .dst_spec = dst_dup,
+        .dst_local = dl_dup,
+        .bname = bn_dup,
+    }) catch {
+        allocator.free(s_dup);
+        allocator.free(src_dup);
+        allocator.free(dst_dup);
+        allocator.free(dl_dup);
+        allocator.free(bn_dup);
+    };
+}
+
+fn deliverDirectPaths(
+    state: *State,
+    pane: *Pane,
+    paths: []const []const u8,
+    local_x: u16,
+    local_y: u16,
+    allow_shell_paste: bool,
+) bool {
+    if (pane.vt.dropPaths(paths, local_x, local_y) catch false) {
         const replies = pane.vt.takePtyResponses();
         if (replies.len > 0) {
             defer pane.vt.allocator.free(replies);
@@ -675,15 +1128,14 @@ pub fn deliverPathsToPane(
         }
         return true;
     }
-
-    if (transferred > 0) return true;
+    if (!allow_shell_paste) return true;
 
     var fallback: std.ArrayList(u8) = .empty;
     defer fallback.deinit(state.allocator);
     const bp = pane.vt.terminal.modes.get(.bracketed_paste);
     if (bp) fallback.appendSlice(state.allocator, "\x1b[200~") catch {};
     var emitted_any = false;
-    for (resolved.items) |p| {
+    for (paths) |p| {
         var has_ctrl = false;
         for (p) |ch| {
             if (ch < 0x20 or ch == 0x7f) {
@@ -721,53 +1173,16 @@ pub fn deliverPathsToPane(
     return true;
 }
 
-fn runRemoteCopy(cp_scheme: []const u8, src_spec: []const u8, dst_spec: []const u8) bool {
-    const custom_cp: ?[]const u8 = if (std.c.getenv("HEXE_REMOTE_CP")) |p|
-        (if (std.mem.span(p).len > 0) std.mem.span(p) else null)
-    else
-        null;
-    const knot_bin: []const u8 = if (std.c.getenv("KNOT_BIN")) |p|
-        (if (std.mem.span(p).len > 0) std.mem.span(p) else "knot")
-    else
-        "knot";
-
-    var argv_buf: [8][]const u8 = undefined;
-    const argv: []const []const u8 = if (custom_cp) |cbin| blk_a: {
-        argv_buf[0] = cbin;
-        argv_buf[1] = cp_scheme;
-        argv_buf[2] = src_spec;
-        argv_buf[3] = dst_spec;
-        break :blk_a argv_buf[0..4];
-    } else if (std.mem.eql(u8, cp_scheme, "ssh") or std.mem.eql(u8, cp_scheme, "sftp")) blk_s: {
-        argv_buf[0] = "scp";
-        argv_buf[1] = "-r";
-        argv_buf[2] = "--";
-        argv_buf[3] = src_spec;
-        argv_buf[4] = dst_spec;
-        break :blk_s argv_buf[0..5];
-    } else blk_k: {
-        argv_buf[0] = knot_bin;
-        argv_buf[1] = "p";
-        argv_buf[2] = "cp";
-        argv_buf[3] = "-r";
-        argv_buf[4] = "--json";
-        argv_buf[5] = "--";
-        argv_buf[6] = src_spec;
-        argv_buf[7] = dst_spec;
-        break :blk_k argv_buf[0..8];
-    };
-
-    var cp_proc = std.process.spawn(core.compat.io(), .{
-        .argv = argv,
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    }) catch return false;
-    const term_res = cp_proc.wait(core.compat.io()) catch return false;
-    return switch (term_res) {
-        .exited => |code| code == 0,
-        else => false,
-    };
+/// Lua `ctx.drop_files` entrypoint.
+pub fn deliverPathsToPane(
+    state: *State,
+    pane: *Pane,
+    paths: []const []const u8,
+    local_x: u16,
+    local_y: u16,
+    copy_local_into_pwd: bool,
+) bool {
+    return startAsyncDelivery(state, pane, paths, local_x, local_y, copy_local_into_pwd);
 }
 
 /// Parse newline-separated URI list items into owned strings.
@@ -891,11 +1306,20 @@ test "parseUriListItems decodes file URIs and preserves knot URIs" {
     try std.testing.expectEqualStrings("knot://did:key:z6MkTron/home/u/a.md", out.items[1]);
 }
 
-test "formatConfirmMessage and sameParentDir" {
+test "formatConfirmMessage, sameParentDir, parseKnotProgressLine, and formatBytes" {
     var buf: [128]u8 = undefined;
     try std.testing.expectEqualStrings("Copy notes.md -> tron:/tmp?", formatConfirmMessage(&buf, "notes.md", 1, "tron:/tmp"));
     try std.testing.expectEqualStrings("Copy 3 items -> /home/u?", formatConfirmMessage(&buf, "a.txt", 3, "/home/u"));
     try std.testing.expect(sameParentDir("/home/u/a.txt", "/home/u"));
     try std.testing.expect(sameParentDir("/home/u/a.txt", "/home/u/"));
     try std.testing.expect(!sameParentDir("/home/u/a.txt", "/tmp"));
+
+    const sample = parseKnotProgressLine("{\"done\":524288,\"total\":1048576,\"file\":\"video.mp4\"}").?;
+    try std.testing.expectEqual(@as(u64, 524288), sample.done);
+    try std.testing.expectEqual(@as(u64, 1048576), sample.total);
+    try std.testing.expect(parseKnotProgressLine("{\"ok\":true}") == null);
+
+    var b1: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("512 B", formatBytes(&b1, 512));
+    try std.testing.expectEqualStrings("1.5 MB", formatBytes(&b1, 1536 * 1024));
 }
