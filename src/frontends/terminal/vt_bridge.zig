@@ -144,6 +144,7 @@ pub fn drawRenderState(
     glass_blocks: bool,
     has_side_pad: bool,
     blocks_cfg: *const core.config.Config.BlocksConfig,
+    knot_session: ?*const core.knot_session.KnotSession,
 ) void {
     const MAX_REASONABLE_ROWS: usize = 10_000;
     const MAX_REASONABLE_COLS: usize = 1_000;
@@ -194,6 +195,7 @@ pub fn drawRenderState(
                 .vt = vt,
                 .occluders = occluders,
                 .block_bg = block_bg,
+                .knot_session = knot_session,
             };
 
             if (may_stretch and rc.raw.len > 0) {
@@ -522,6 +524,8 @@ fn encodeRowToLayerAnsi(
     may_stretch: bool,
     reverse_screen: bool,
     block_bg: ?vaxis.Color,
+    pin: ?ghostty.PageList.Pin,
+    knot_session: ?*const core.knot_session.KnotSession,
 ) void {
     const y: u16 = @intCast(yi);
     const ns_table = &vt.ns_table;
@@ -531,6 +535,7 @@ fn encodeRowToLayerAnsi(
     var cur_x: usize = std.math.maxInt(usize);
     var has_style = false;
     var last_style: vaxis.Style = .{};
+    var active_link: []const u8 = "";
 
     var src: usize = 0;
     var dst: usize = 0;
@@ -635,9 +640,13 @@ fn encodeRowToLayerAnsi(
             continue;
         }
 
-        if (!is_sel and !is_direct_color and raw.style_id == 0 and
+        if (!is_sel and !is_direct_color and raw.style_id == 0 and !raw.hyperlink and
             (cp == 0 or cp == ' ') and cell_defaults.bg == null and !reverse_screen and block_bg == null)
         {
+            if (active_link.len > 0) {
+                out.appendSlice(alloc, "\x1b]8;;\x1b\\") catch return;
+                active_link = "";
+            }
             src += cell_width;
             dst += cell_width;
             continue;
@@ -665,10 +674,14 @@ fn encodeRowToLayerAnsi(
             &.{};
         const text = resolveCellText(arena, raw, grapheme_tail, is_direct_color) catch " ";
 
-        if (!is_sel and text.len == 1 and text[0] == ' ' and
+        if (!is_sel and !raw.hyperlink and text.len == 1 and text[0] == ' ' and
             style.bg == .default and !style.reverse and
             style.ul_style == .off and !style.strikethrough)
         {
+            if (active_link.len > 0) {
+                out.appendSlice(alloc, "\x1b]8;;\x1b\\") catch return;
+                active_link = "";
+            }
             src += cell_width;
             dst += cell_width;
             continue;
@@ -685,10 +698,23 @@ fn encodeRowToLayerAnsi(
             last_style = style;
             has_style = true;
         }
+        const cell_link_uri: []const u8 = if (raw.hyperlink)
+            (if (pin) |p| resolveCellLink(arena, p, @intCast(src), raw, knot_session).uri else "")
+        else
+            "";
+        if (!std.mem.eql(u8, active_link, cell_link_uri)) {
+            out.appendSlice(alloc, "\x1b]8;;") catch return;
+            if (cell_link_uri.len > 0) out.appendSlice(alloc, cell_link_uri) catch return;
+            out.appendSlice(alloc, "\x1b\\") catch return;
+            active_link = cell_link_uri;
+        }
         out.appendSlice(alloc, text) catch return;
         cur_x += cell_width;
         src += cell_width;
         dst += cell_width;
+    }
+    if (active_link.len > 0) {
+        out.appendSlice(alloc, "\x1b]8;;\x1b\\") catch {};
     }
     if (has_style) {
         out.appendSlice(alloc, "\x1b[0m") catch {};
@@ -910,6 +936,7 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     scrolled: bool,
     has_above_fallback: bool,
     blocks_cfg: *const core.config.Config.BlocksConfig,
+    knot_session: ?*const core.knot_session.KnotSession,
 ) FloatDiffResult {
     out.clearRetainingCapacity();
     const MAX_REASONABLE_ROWS: usize = 10_000;
@@ -940,6 +967,12 @@ pub fn encodeRenderStateDiffToLayerAnsi(
     const want_top = !vt.inAltScreen() and (if (dview.blocks_enabled or dview.projected) dview.has_above else has_above_fallback);
     const want_bot = !vt.inAltScreen() and scrolled;
     const hc_gen: u64 = if (host_colors) |hc| hc.generation else 0;
+    const ks_hash: u64 = if (knot_session) |ks| blk_ks: {
+        var kh = std.hash.Wyhash.init(0x4b4e4f54);
+        kh.update(ks.scheme);
+        kh.update(ks.did);
+        break :blk_ks kh.final();
+    } else 0;
     const total_rows: usize = @intCast(height);
     const can_fast_hash = !may_stretch and !dview.blocks_enabled and !dview.projected and selection == null and total_rows <= prev_row_hashes.len and total_rows <= 256;
 
@@ -947,7 +980,7 @@ pub fn encodeRenderStateDiffToLayerAnsi(
         const row_cells = row_slice.items(.cells);
         var new_hashes: [256]u64 = undefined;
         for (0..total_rows) |yi| {
-            var rh = std.hash.Wyhash.init(0x70c510 ^ hc_gen);
+            var rh = std.hash.Wyhash.init(0x70c510 ^ hc_gen ^ ks_hash);
             const is_top_rule = yi == 0 and want_top;
             const is_bot_rule = total_rows > 0 and yi == total_rows - 1 and want_bot;
             const flags_b: u8 = (@as(u8, if (reverse_screen) 1 else 0)) |
@@ -1098,6 +1131,8 @@ pub fn encodeRenderStateDiffToLayerAnsi(
                     may_stretch,
                     reverse_screen,
                     null,
+                    row_pins[yi],
+                    knot_session,
                 );
             }
             if (yi == 0 and scrolled and width >= 10) {
@@ -1159,6 +1194,8 @@ pub fn encodeRenderStateDiffToLayerAnsi(
                     may_stretch,
                     reverse_screen,
                     null,
+                    drow.pin,
+                    knot_session,
                 );
             }
             block_render.appendBlockRowAnsi(row_scratch, alloc, yi, cols, scrolled, true, rc.raw, binfo, &vt.blocks, blocks_cfg, now_ms);
@@ -1278,6 +1315,7 @@ const RowCtx = struct {
     vt: *core.VT,
     occluders: []const Rect = &.{},
     block_bg: ?vaxis.Color = null,
+    knot_session: ?*const core.knot_session.KnotSession = null,
 };
 
 /// Draw source cell `src` at column `dst`. Returns the source columns it spans.
@@ -1349,7 +1387,7 @@ fn drawCell(row: RowCtx, src: usize, dst: usize) usize {
     }
     if (row.reverse_screen) style.reverse = !style.reverse;
 
-    const link = resolveCellLink(row.arena, row.pin, @intCast(src), raw);
+    const link = resolveCellLink(row.arena, row.pin, @intCast(src), raw, row.knot_session);
 
     row.win.writeCell(@intCast(dst), row.y, .{
         .char = .{ .grapheme = text, .width = cell_width },
@@ -1958,11 +1996,27 @@ fn applyDirectColor(style: *vaxis.Style, raw: pagepkg.Cell) void {
     }
 }
 
+/// Rewrite `file://[host]/path` OSC 8 URIs to `<scheme>://<did>/path` for remote panes.
+pub fn rewriteRemoteHyperlink(
+    arena: std.mem.Allocator,
+    uri_src: []const u8,
+    knot_session: ?*const core.knot_session.KnotSession,
+) ?[]u8 {
+    const ks = knot_session orelse return null;
+    if (!std.mem.startsWith(u8, uri_src, "file://")) return null;
+    const after = uri_src["file://".len..];
+    const slash = std.mem.indexOfScalar(u8, after, '/') orelse return null;
+    const path = after[slash..];
+    if (path.len == 0 or path[0] != '/') return null;
+    return std.fmt.allocPrint(arena, "{s}://{s}{s}", .{ ks.scheme, ks.did, path }) catch null;
+}
+
 fn resolveCellLink(
     arena: std.mem.Allocator,
     pin: ghostty.PageList.Pin,
     x: u16,
     raw: pagepkg.Cell,
+    knot_session: ?*const core.knot_session.KnotSession,
 ) vaxis.Cell.Hyperlink {
     if (!raw.hyperlink) return .{};
 
@@ -1975,10 +2029,11 @@ fn resolveCellLink(
     const uri_src = entry.uri.slice(page.memory);
     if (uri_src.len == 0) return .{};
 
-    const uri = arena.dupe(u8, uri_src) catch |err| {
-        core.logging.logError("terminal", "failed to allocate hyperlink URI", err);
-        return .{};
-    };
+    const uri = rewriteRemoteHyperlink(arena, uri_src, knot_session) orelse
+        (arena.dupe(u8, uri_src) catch |err| {
+            core.logging.logError("terminal", "failed to allocate hyperlink URI", err);
+            return .{};
+        });
     var params: []const u8 = "";
 
     switch (entry.id) {
@@ -2167,6 +2222,7 @@ test "encodeRenderStateDiffToLayerAnsi emits, diffs, and clears layer Kitty plac
         false,
         false,
         &blocks_cfg,
+        null,
     );
     try testing.expect(r1.changed);
     try testing.expect(r1.has_kitty);
@@ -2192,6 +2248,7 @@ test "encodeRenderStateDiffToLayerAnsi emits, diffs, and clears layer Kitty plac
         false,
         false,
         &blocks_cfg,
+        null,
     );
     try testing.expect(!r2.changed);
     try testing.expect(r2.has_kitty);
@@ -2218,10 +2275,32 @@ test "encodeRenderStateDiffToLayerAnsi emits, diffs, and clears layer Kitty plac
         false,
         false,
         &blocks_cfg,
+        null,
     );
     try testing.expect(r3.changed);
     try testing.expect(!r3.has_kitty);
     try testing.expectEqual(@as(u64, 0), kitty_hash);
     try testing.expect(std.mem.indexOf(u8, out.items, "\x1b_Ga=d,d=a,q=2;\x1b\\") != null);
     try testing.expect(std.mem.indexOf(u8, out.items, "a=p") == null);
+}
+
+test "rewriteRemoteHyperlink rewrites file URIs and preserves nested knot URIs" {
+    const alloc = testing.allocator;
+    const ks: core.knot_session.KnotSession = .{
+        .scheme = @constCast("knot"),
+        .peer = @constCast("tron"),
+        .did = @constCast("did:key:z6MkTron"),
+        .home = @constCast("/home/bresilla"),
+    };
+    const r1 = rewriteRemoteHyperlink(alloc, "file://tron/home/bresilla/a.txt", &ks).?;
+    defer alloc.free(r1);
+    try testing.expectEqualStrings("knot://did:key:z6MkTron/home/bresilla/a.txt", r1);
+
+    const r2 = rewriteRemoteHyperlink(alloc, "file:///tmp/b%20c.txt", &ks).?;
+    defer alloc.free(r2);
+    try testing.expectEqualStrings("knot://did:key:z6MkTron/tmp/b%20c.txt", r2);
+
+    try testing.expect(rewriteRemoteHyperlink(alloc, "knot://did:key:z6MkGate/etc/hosts", &ks) == null);
+    try testing.expect(rewriteRemoteHyperlink(alloc, "https://example.com", &ks) == null);
+    try testing.expect(rewriteRemoteHyperlink(alloc, "file:///tmp/x", null) == null);
 }

@@ -131,7 +131,7 @@ pub fn drawSurface(
     // A painter surface is drawn where it was asked for and nothing in this
     // frame goes over it, so there is nothing to trim against.
     const default_blocks: core.config.Config.BlocksConfig = .{};
-    vt_bridge.drawRenderState(win, state, w, h, renderer.frame_arena.allocator(), &entry.vt, null, &renderer.vx, stdout, &.{}, false, false, &default_blocks);
+    vt_bridge.drawRenderState(win, state, w, h, renderer.frame_arena.allocator(), &entry.vt, null, &renderer.vx, stdout, &.{}, false, false, &default_blocks, null);
     return true;
 }
 

@@ -345,6 +345,44 @@ pub const VT = struct {
         }) catch false;
     }
 
+    /// Deliver hover motion to an OSC 72 DnD-registered pane.
+    pub fn hoverPaths(self: *VT, cell_x: u32, cell_y: u32) !bool {
+        if (!self.dnd_accepting) return false;
+        const dnd_state = self.terminal.kitty_dnd orelse return false;
+        const mimes = [_][]const u8{"text/uri-list"};
+        var out: std.Io.Writer.Allocating = .init(self.allocator);
+        defer out.deinit();
+        _ = ghostty.kitty.dnd.dropInput(dnd_state, self.allocator, &out.writer, .{
+            .move = .{
+                .position = .{
+                    .cell_x = cell_x,
+                    .cell_y = cell_y,
+                    .pixel_x = @as(i32, @intCast(cell_x)) * @as(i32, cell_px.w),
+                    .pixel_y = @as(i32, @intCast(cell_y)) * @as(i32, cell_px.h),
+                },
+                .operations = .{ .copy = true },
+                .mimes = &mimes,
+            },
+        }) catch return false;
+        if (out.written().len > 0) {
+            try self.image_responses.appendSlice(self.allocator, out.written());
+        }
+        return true;
+    }
+
+    /// Notify an OSC 72 DnD-registered pane that a hovered drag left its area.
+    pub fn leaveDnd(self: *VT) !bool {
+        if (!self.dnd_accepting) return false;
+        const dnd_state = self.terminal.kitty_dnd orelse return false;
+        var out: std.Io.Writer.Allocating = .init(self.allocator);
+        defer out.deinit();
+        _ = ghostty.kitty.dnd.dropInput(dnd_state, self.allocator, &out.writer, .leave) catch return false;
+        if (out.written().len > 0) {
+            try self.image_responses.appendSlice(self.allocator, out.written());
+        }
+        return true;
+    }
+
     /// Deliver file paths to an OSC 72 DnD-registered pane (`text/uri-list`).
     /// Returns false if the pane has not registered to accept drops.
     pub fn dropPaths(self: *VT, paths: []const []const u8, cell_x: u32, cell_y: u32) !bool {
@@ -1300,6 +1338,20 @@ test "VT effects: color scheme ?996n, semantic_prompt, bell, reset, mode 5522, a
     const dnd_data = vt.takePtyResponses();
     defer testing.allocator.free(dnd_data);
     try testing.expect(std.mem.indexOf(u8, dnd_data, "\x1b]72;t=r:x=1") != null);
+
+    // 5. trek-style OSC 72 registration (t=a:o=3), live hoverPaths, leaveDnd, and t=A unregister
+    try vt.feed("\x1b]72;t=A\x1b\\");
+    try testing.expect(!vt.dnd_accepting);
+    try vt.feed("\x1b]72;t=a:o=3;text/uri-list\x1b\\");
+    try testing.expect(vt.dnd_accepting);
+    try testing.expect(try vt.hoverPaths(3, 5));
+    const hov_out = vt.takePtyResponses();
+    defer testing.allocator.free(hov_out);
+    try testing.expect(std.mem.indexOf(u8, hov_out, "\x1b]72;t=m:x=3:y=5:") != null);
+    try testing.expect(try vt.leaveDnd());
+    const leave_out = vt.takePtyResponses();
+    defer testing.allocator.free(leave_out);
+    try testing.expect(std.mem.indexOf(u8, leave_out, "\x1b]72;t=m:x=-1:y=-1") != null);
 }
 
 test "VT sixel importer aborts unterminated capture on CAN and resumes output" {

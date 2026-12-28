@@ -16,6 +16,7 @@ const keybinds = @import("keybinds.zig");
 const keypad = @import("keypad.zig");
 const loop_input_keys = @import("loop_input_keys.zig");
 const loop_mouse = @import("loop_mouse.zig");
+const dnd_drop = @import("dnd_drop.zig");
 
 const tab_switch = @import("tab_switch.zig");
 const startup_chooser = @import("startup_chooser.zig");
@@ -1682,7 +1683,9 @@ pub fn handleInput(state: *State, input_bytes: []const u8) void {
 
     const ext_osc_res = consumeOuterExtOscReplies(state, merged_res.merged);
     defer if (ext_osc_res.owned) |m| state.allocator.free(m);
-    const osc_res = consumeOscReplyFromTerminal(state, ext_osc_res.bytes);
+    const dnd_osc_res = dnd_drop.consumeOuterOsc72(state, ext_osc_res.bytes);
+    defer if (dnd_osc_res.owned) |m| state.allocator.free(m);
+    const osc_res = consumeOscReplyFromTerminal(state, dnd_osc_res.bytes);
     defer if (osc_res.owned) |m| state.allocator.free(m);
     const csi_res = consumeCsiReplyFromTerminal(state, osc_res.bytes);
     defer if (csi_res.owned) |m| state.allocator.free(m);
