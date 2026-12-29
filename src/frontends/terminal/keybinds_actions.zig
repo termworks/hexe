@@ -460,6 +460,17 @@ pub fn performConfigReload(state: *State) void {
 
     var old = state.config;
     state.config = new_config;
+    core.vt.setDefaultScrollbackMb(state.config.scrollback);
+    const max_sb = core.vt.defaultScrollbackBytes();
+    for (state.view.tab_views.items) |*tab| {
+        var sp_it = tab.layout.splitIterator();
+        while (sp_it.next()) |pp| {
+            if (pp.*.vt.terminal.screens.get(.primary)) |ps| ps.pages.setMaxBytes(max_sb);
+        }
+    }
+    for (state.view.float_views.items) |fp| {
+        if (fp.vt.terminal.screens.get(.primary)) |ps| ps.pages.setMaxBytes(max_sb);
+    }
     // Re-resolve every live float's `float_style` pointer against the new
     // config BEFORE freeing `old` (whose `float_match_rules` backed the old
     // pointers — leaving them dangling would UAF on the next render).

@@ -53,6 +53,7 @@ pub const MuxConfigBuilder = struct {
     confirm_on_disown: ?bool = null,
     confirm_on_close: ?bool = null,
     selection_color: ?u8 = null,
+    scrollback: ?u16 = null,
     palette_namespaces: ?bool = null,
     palette_osc: ?u32 = null,
 
@@ -322,6 +323,7 @@ pub const MuxConfigBuilder = struct {
         if (self.confirm_on_disown) |v| result.confirm_on_disown = v;
         if (self.confirm_on_close) |v| result.confirm_on_close = v;
         if (self.selection_color) |v| result.selection_color = v;
+        if (self.scrollback) |v| result.scrollback = v;
         if (self.palette_namespaces) |v| result.palette_namespaces = v;
         if (self.palette_osc) |v| result.palette_osc = v;
         if (self.names_session) |v| result.names.session = v;

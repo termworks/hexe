@@ -603,6 +603,7 @@ pub const State = struct {
         connect_options: core.FrontendConnectOptions,
     ) !State {
         const cfg = core.Config.load(allocator);
+        core.vt.setDefaultScrollbackMb(cfg.scrollback);
         // Before any pane exists: every NamespaceTable seeds itself from these.
         core.palette.default_enabled = cfg.palette_namespaces;
         core.palette.default_osc = if (core.palette.isReservedOsc(cfg.palette_osc)) blk: {

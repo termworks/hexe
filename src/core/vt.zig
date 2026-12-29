@@ -19,7 +19,18 @@ pub const Terminal = ghostty.Terminal;
 //
 // We set this to match the pod backlog size so the interactive in-mux
 // scrollback feels consistent with detach/reattach behavior.
-const DEFAULT_SCROLLBACK_BYTES: usize = 16 * 1024 * 1024;
+pub const DEFAULT_SCROLLBACK_MB: u16 = 8;
+pub const DEFAULT_SCROLLBACK_BYTES: usize = @as(usize, DEFAULT_SCROLLBACK_MB) * 1024 * 1024;
+var configured_scrollback_bytes: usize = DEFAULT_SCROLLBACK_BYTES;
+
+pub fn setDefaultScrollbackMb(mb: u16) void {
+    const clamped: usize = @max(@as(u16, 1), @min(mb, 512));
+    configured_scrollback_bytes = clamped * 1024 * 1024;
+}
+
+pub fn defaultScrollbackBytes() usize {
+    return configured_scrollback_bytes;
+}
 
 /// Kitty image storage per pane.
 ///
@@ -554,7 +565,9 @@ pub const VT = struct {
 
     /// Initialize the VT in-place with default interactive options.
     pub fn init(self: *VT, allocator: std.mem.Allocator, width: u16, height: u16) !void {
-        try self.initWithOptions(allocator, width, height, .{});
+        try self.initWithOptions(allocator, width, height, .{
+            .max_scrollback_bytes = defaultScrollbackBytes(),
+        });
     }
 
     /// Initialize the VT in-place at its final stable address.
@@ -604,7 +617,7 @@ pub const VT = struct {
         var new_terminal = try Terminal.init(compat.io(), alloc, .{
             .cols = cols,
             .rows = rows,
-            .max_scrollback_bytes = DEFAULT_SCROLLBACK_BYTES,
+            .max_scrollback_bytes = defaultScrollbackBytes(),
             .kitty_image_storage_limit = KITTY_IMAGE_LIMIT_BYTES,
         });
         new_terminal.modes.set(.cursor_blinking, true);
@@ -1140,6 +1153,9 @@ pub const VT = struct {
         self.stream.deinit();
         self.terminal.deinit(self.allocator);
         self.terminal = decoded.toOwned();
+        if (self.terminal.screens.get(.primary)) |ps| {
+            ps.pages.setMaxBytes(defaultScrollbackBytes());
+        }
         self.width = self.terminal.cols;
         self.height = self.terminal.rows;
 
