@@ -18,8 +18,50 @@ const State = @import("state.zig").State;
 
 const FocusTarget = focus_nav.FocusTarget;
 
+fn focusedPaneCwd(state: *State) ?[]const u8 {
+    if (state.getCurrentFocusedUuid()) |uuid| {
+        if (state.getPaneShell(uuid)) |info| {
+            if (info.cwd) |c| if (c.len > 0) return c;
+        }
+    }
+    if (state.activeFloatingIndex()) |idx| {
+        if (idx < state.view.float_views.items.len) {
+            return state.paneRealCwd(state.view.float_views.items[idx]);
+        }
+    } else if (state.currentLayout().getFocusedPane()) |pane| {
+        return state.paneRealCwd(pane);
+    }
+    return null;
+}
+
+fn copyStatusbarText(state: *State, bytes: []const u8) void {
+    if (!copyTextToSystemClipboard(state, bytes)) {
+        state.needs_render = true;
+        return;
+    }
+    var msg_buf: [160]u8 = undefined;
+    const msg = std.fmt.bufPrint(&msg_buf, "Copied {s}", .{bytes}) catch "Copied path";
+    state.notifications.showFor(msg, 1200);
+    state.needs_render = true;
+}
+
 fn runStatusbarAction(state: *State, command: []const u8) void {
     if (command.len == 0) return;
+
+    if (std.mem.eql(u8, command, "clipboard.copy.cwd")) {
+        const cwd = focusedPaneCwd(state) orelse {
+            state.notifications.showFor("No path to copy", 1200);
+            state.needs_render = true;
+            return;
+        };
+        copyStatusbarText(state, cwd);
+        return;
+    }
+    if (std.mem.startsWith(u8, command, "clipboard.copy:")) {
+        const text = command["clipboard.copy:".len..];
+        if (text.len > 0) copyStatusbarText(state, text);
+        return;
+    }
 
     const wrapped = std.fmt.allocPrint(state.allocator, "({s}) >/dev/null 2>&1 &", .{command}) catch {
         state.notifications.showFor("status action alloc failed", 1400);
