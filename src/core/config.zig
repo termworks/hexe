@@ -1124,6 +1124,7 @@ pub const Config = struct {
 
     // Selection color (palette index, default 240)
     selection_color: u8 = 240,
+    scrollback: u16 = 8,
 
     // Splits
     splits: SplitsConfig = .{},

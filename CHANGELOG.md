@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.9] - 2026-12-29
+
+### <!-- 0 -->⛰️  Features
+
+- Make scrollback configurable (8mb def)
+
 ## [0.10.8] - 2026-12-29
 
 ### <!-- 0 -->⛰️  Features

@@ -446,7 +446,18 @@ fn redirectStderrToLog(log_path: []const u8) void {
 /// Large enough to absorb typical clipboard pastes without dropping data.
 const PTY_WRITE_BUF_CAP: usize = 256 * 1024;
 /// Resident pod VT scrollback budget (LZ4-compressed incrementally on tick).
-const POD_SCROLLBACK_BYTES: usize = 2 * 1024 * 1024;
+const POD_SCROLLBACK_BYTES: usize = core.vt.DEFAULT_SCROLLBACK_BYTES;
+
+fn resolvePodScrollbackMb(allocator: std.mem.Allocator) u16 {
+    if (compat.getenv("HEXE_SCROLLBACK_MB")) |raw| {
+        if (std.fmt.parseInt(u16, raw, 10)) |mb| {
+            if (mb >= 1 and mb <= 512) return mb;
+        } else |_| {}
+    }
+    var cfg = core.Config.load(allocator);
+    defer cfg.deinit();
+    return cfg.scrollback;
+}
 /// Per-pod Kitty image ceiling (allocated on demand only when images arrive).
 const POD_KITTY_IMAGE_LIMIT_BYTES: usize = 16 * 1024 * 1024;
 /// Chunk size for streaming binary snapshots and VT replay frames.
@@ -475,7 +486,7 @@ fn applyPasswordMode(vt: *core.VT, has_vt_output: *bool, scrollback_truncated: *
         const alloc = vt.allocator;
         vt.deinit();
         vt.initWithOptions(alloc, w, h, .{
-            .max_scrollback_bytes = POD_SCROLLBACK_BYTES,
+            .max_scrollback_bytes = core.vt.defaultScrollbackBytes(),
             .kitty_image_storage_limit = POD_KITTY_IMAGE_LIMIT_BYTES,
             .continuation_max_bytes = core.vt.SNAPSHOT_MAX_CONTINUATION_BYTES,
             .enable_kitty_responses = false,
@@ -596,10 +607,11 @@ const Pod = struct {
             if (size.rows > 0) rows = size.rows;
         } else |_| {}
 
+        core.vt.setDefaultScrollbackMb(resolvePodScrollbackMb(allocator));
         const vt = try allocator.create(core.VT);
         errdefer allocator.destroy(vt);
         try vt.initWithOptions(allocator, cols, rows, .{
-            .max_scrollback_bytes = POD_SCROLLBACK_BYTES,
+            .max_scrollback_bytes = core.vt.defaultScrollbackBytes(),
             .kitty_image_storage_limit = POD_KITTY_IMAGE_LIMIT_BYTES,
             .continuation_max_bytes = core.vt.SNAPSHOT_MAX_CONTINUATION_BYTES,
             .enable_kitty_responses = false,
