@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.8] - 2026-12-29
+
+### <!-- 0 -->⛰️  Features
+
+- Copy cwd via osc52 on click
+
 ## [0.10.7] - 2026-12-28
 
 ### <!-- 1 -->🐛 Bug Fixes
