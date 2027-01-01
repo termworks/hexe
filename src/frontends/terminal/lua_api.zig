@@ -46,39 +46,42 @@ const tab_switch = @import("tab_switch.zig");
 
 const log = std.log.scoped(.lua_api);
 
-/// Registry slot holding the `*State` that accessors read. Present only while a
-/// callback is running.
 const LIVE_STATE_KEY = "_hexe_live_state";
+const LIVE_DEFAULT_PANE_KEY = "_hexe_live_default_pane";
 
-/// What was published before this scope, so it can be put back.
-///
-/// These nest: a Lua action calls `ctx.focus()`, which syncs focus, which emits
-/// `pane_focus_changed`, which publishes state for the handler and then has to
-/// restore — not clear — or every accessor after that call in the OUTER
-/// callback goes dead. A plain set/clear pair silently broke exactly that.
-pub const Scope = struct { prev: ?*State, prev_kind: i64, state: *State, prev_in_lua: bool };
+pub const Scope = struct {
+    prev: ?*State,
+    prev_pane: ?*Pane,
+    prev_kind: i64,
+    state: *State,
+    prev_in_lua: bool,
+};
 
-/// Where the callback is running from.
-///
-/// A predicate runs on the input path for every candidate bind of every
-/// keypress, so it must not do anything that blocks or costs much. A handler
-/// (a keybind action, an event handler) runs once in response to something the
-/// user did, and may. Verbs that block check this rather than trusting a
-/// comment in the docs.
 pub const Kind = enum(i64) { predicate = 1, handler = 2 };
 
 const SCOPE_KIND_KEY = "_hexe_live_scope";
 
 pub fn pushLiveState(rt: *LuaRuntime, state: *State, kind: Kind) Scope {
+    return pushLiveStateForPane(rt, state, null, kind);
+}
+
+pub fn pushLiveStateForPane(rt: *LuaRuntime, state: *State, pane: ?*Pane, kind: Kind) Scope {
     const prev = liveState(rt.lua);
+    const prev_pane = defaultPane(rt.lua);
     const prev_kind = scopeKind(rt.lua);
     const prev_in_lua = state.in_lua_call;
     state.in_lua_call = true;
     rt.lua.pushLightUserdata(state);
     rt.lua.setField(zlua.registry_index, LIVE_STATE_KEY);
+    if (pane) |p| {
+        rt.lua.pushLightUserdata(p);
+    } else {
+        rt.lua.pushNil();
+    }
+    rt.lua.setField(zlua.registry_index, LIVE_DEFAULT_PANE_KEY);
     rt.lua.pushInteger(@intFromEnum(kind));
     rt.lua.setField(zlua.registry_index, SCOPE_KIND_KEY);
-    return .{ .prev = prev, .prev_kind = prev_kind, .state = state, .prev_in_lua = prev_in_lua };
+    return .{ .prev = prev, .prev_pane = prev_pane, .prev_kind = prev_kind, .state = state, .prev_in_lua = prev_in_lua };
 }
 
 pub fn popLiveState(rt: *LuaRuntime, scope: Scope) void {
@@ -89,8 +92,22 @@ pub fn popLiveState(rt: *LuaRuntime, scope: Scope) void {
         rt.lua.pushNil();
     }
     rt.lua.setField(zlua.registry_index, LIVE_STATE_KEY);
+    if (scope.prev_pane) |pp| {
+        rt.lua.pushLightUserdata(pp);
+    } else {
+        rt.lua.pushNil();
+    }
+    rt.lua.setField(zlua.registry_index, LIVE_DEFAULT_PANE_KEY);
     rt.lua.pushInteger(scope.prev_kind);
     rt.lua.setField(zlua.registry_index, SCOPE_KIND_KEY);
+}
+
+fn defaultPane(lua: *Lua) ?*Pane {
+    _ = lua.getField(zlua.registry_index, LIVE_DEFAULT_PANE_KEY);
+    defer lua.pop(1);
+    if (lua.typeOf(-1) != .light_userdata) return null;
+    const ptr = lua.toPointer(-1) orelse return null;
+    return @ptrFromInt(@intFromPtr(ptr));
 }
 
 fn scopeKind(lua: *Lua) i64 {
@@ -557,7 +574,7 @@ fn resolvePane(lua: *Lua, state: *State, idx: i32) ?*Pane {
 
 fn resolvePaneUnscoped(lua: *Lua, state: *State, idx: i32) ?*Pane {
     switch (lua.typeOf(idx)) {
-        .none, .nil => return focusedPane(state),
+        .none, .nil => return defaultPane(lua) orelse focusedPane(state),
         .number => {
             const n = lua.toInteger(idx) catch 0;
             if (n <= 0) return focusedPane(state);
@@ -2643,4 +2660,144 @@ pub fn pushCallbackContext(rt: *LuaRuntime) bool {
         return false;
     }
     return true;
+}
+
+const CB_REF_PREFIX = "__hexe_cb_ref:";
+
+fn parseCallbackRefId(code: []const u8) ?i32 {
+    if (!std.mem.startsWith(u8, code, CB_REF_PREFIX)) return null;
+    return std.fmt.parseInt(i32, code[CB_REF_PREFIX.len..], 10) catch null;
+}
+
+fn readOptionalColor(lua: *Lua, idx: i32) ?core.style.Color {
+    return switch (lua.typeOf(idx)) {
+        .number => blk: {
+            const n = lua.toNumber(idx) catch break :blk null;
+            if (!std.math.isFinite(n)) break :blk null;
+            break :blk .{ .palette = @intFromFloat(std.math.clamp(n, 0, 255)) };
+        },
+        .string => blk: {
+            const s = lua.toString(idx) catch break :blk null;
+            if (s.len == 7 and s[0] == '#') {
+                const r = std.fmt.parseInt(u8, s[1..3], 16) catch break :blk null;
+                const g = std.fmt.parseInt(u8, s[3..5], 16) catch break :blk null;
+                const b = std.fmt.parseInt(u8, s[5..7], 16) catch break :blk null;
+                break :blk .{ .rgb = .{ .r = r, .g = g, .b = b } };
+            }
+            break :blk null;
+        },
+        else => null,
+    };
+}
+
+pub const SlotTextResult = struct {
+    text: []const u8,
+    fg: ?core.style.Color = null,
+    bg: ?core.style.Color = null,
+    bold: ?bool = null,
+    italic: ?bool = null,
+    dim: ?bool = null,
+};
+
+pub fn evalPaneWhen(state: *State, pane: *const Pane, when_code: ?[]const u8) bool {
+    const code = when_code orelse return true;
+    const cb_id = parseCallbackRefId(code) orelse return false;
+    const rt = state.config._lua_runtime orelse return false;
+
+    const scope = pushLiveStateForPane(rt, state, @constCast(pane), .predicate);
+    defer popLiveState(rt, scope);
+
+    if (!core.lua_runtime.pushRegisteredCallback(rt, cb_id)) return false;
+    if (!pushCallbackContext(rt)) {
+        rt.lua.pop(2);
+        return false;
+    }
+    rt.lua.protectedCall(.{ .args = 1, .results = 1 }) catch {
+        rt.lua.pop(2);
+        return false;
+    };
+    defer {
+        rt.lua.pop(1);
+        rt.lua.pop(1);
+    }
+    return switch (rt.lua.typeOf(-1)) {
+        .nil, .none => false,
+        .boolean => rt.lua.toBoolean(-1),
+        else => true,
+    };
+}
+
+pub fn evalPaneSlotText(state: *State, pane: *const Pane, text_cb: []const u8, buf: []u8) ?SlotTextResult {
+    const cb_id = parseCallbackRefId(text_cb) orelse return null;
+    const rt = state.config._lua_runtime orelse return null;
+
+    const scope = pushLiveStateForPane(rt, state, @constCast(pane), .predicate);
+    defer popLiveState(rt, scope);
+
+    if (!core.lua_runtime.pushRegisteredCallback(rt, cb_id)) return null;
+    if (!pushCallbackContext(rt)) {
+        rt.lua.pop(2);
+        return null;
+    }
+    rt.lua.protectedCall(.{ .args = 1, .results = 1 }) catch {
+        rt.lua.pop(2);
+        return null;
+    };
+    defer {
+        rt.lua.pop(1);
+        rt.lua.pop(1);
+    }
+
+    var res: SlotTextResult = .{ .text = "" };
+    var raw: []const u8 = "";
+    switch (rt.lua.typeOf(-1)) {
+        .string => {
+            raw = rt.lua.toString(-1) catch return null;
+        },
+        .table => {
+            _ = rt.lua.getField(-1, "text");
+            if (rt.lua.typeOf(-1) == .string) {
+                raw = rt.lua.toString(-1) catch "";
+            }
+            rt.lua.pop(1);
+
+            _ = rt.lua.getField(-1, "fg");
+            res.fg = readOptionalColor(rt.lua, -1);
+            rt.lua.pop(1);
+
+            _ = rt.lua.getField(-1, "bg");
+            res.bg = readOptionalColor(rt.lua, -1);
+            rt.lua.pop(1);
+
+            _ = rt.lua.getField(-1, "bold");
+            if (rt.lua.typeOf(-1) == .boolean) res.bold = rt.lua.toBoolean(-1);
+            rt.lua.pop(1);
+
+            _ = rt.lua.getField(-1, "italic");
+            if (rt.lua.typeOf(-1) == .boolean) res.italic = rt.lua.toBoolean(-1);
+            rt.lua.pop(1);
+
+            _ = rt.lua.getField(-1, "dim");
+            if (rt.lua.typeOf(-1) == .boolean) res.dim = rt.lua.toBoolean(-1);
+            rt.lua.pop(1);
+        },
+        else => return null,
+    }
+    if (raw.len == 0) return null;
+
+    var out_len: usize = 0;
+    for (raw) |c| {
+        if (out_len >= buf.len) break;
+        if (c == '\r' or c == '\n' or c == '\t') {
+            buf[out_len] = ' ';
+            out_len += 1;
+        } else if (c >= 0x20 and c != 0x7f) {
+            buf[out_len] = c;
+            out_len += 1;
+        }
+    }
+    const trimmed = std.mem.trim(u8, buf[0..out_len], " ");
+    if (trimmed.len == 0) return null;
+    res.text = trimmed;
+    return res;
 }

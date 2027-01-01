@@ -5,6 +5,7 @@ const Renderer = @import("render_core.zig").Renderer;
 const vaxis_style = @import("vaxis_style.zig");
 const Color = core.style.Color;
 const statusbar = @import("statusbar.zig");
+const float_slots = @import("float_slots.zig");
 const text_width = @import("text_width.zig");
 const Pane = @import("pane.zig").Pane;
 const Layout = @import("layout.zig").Layout;
@@ -349,7 +350,8 @@ pub fn drawFloatingBorder(
     family: FloatFamilyChips,
     border_color: core.BorderColor,
     style: ?*const core.FloatStyle,
-    state: *const State,
+    pane: *const Pane,
+    state: *State,
 ) void {
     // Optional shadow (draw first so border overlays it)
     if (style) |s| {
@@ -406,83 +408,118 @@ pub fn drawFloatingBorder(
     _ = bold;
     drawBorderFrame(renderer, x, y, w, h, fg, .none, .{ top_left, horizontal, top_right, vertical, bottom_right, bottom_left });
 
-    // The title is painted externally; hexe only places and clips it.
     if (style) |s| {
-        const pos = s.position orelse return;
         const inner_w = floatTitleInnerWidth(w);
         if (inner_w == 0) return;
 
         var horiz_buf: [4]u8 = undefined;
         const horiz_bytes = encodeCodepointUtf8(horizontal, &horiz_buf);
 
-        const runs = statusbar.titleRunsWithFamily(state, name, inner_w, true, active, family, horiz_bytes);
-        const runs_len = @min(statusbar.runsWidth(runs), inner_w);
-        if (runs_len > 0) {
-            const place = floatTitlePlacement(x, y, w, h, pos, runs_len);
-            _ = statusbar.drawRuns(renderer, place.x, place.y, runs, runs_len);
-            return;
-        }
+        var title_x: u16 = x + 2;
+        var title_w: u16 = 0;
 
-        // Nothing from the painter yet: draw the raw title (and family chip
-        // pills when the float has sub-floats) so a float is never nameless.
-        if (name.len == 0 and family.len < 2) return;
-        const has_chips = family.len >= 2;
-        const title_w: u16 = if (name.len > 0) statusbar.measureText(name) + 2 else 0;
-        var chips_w: u16 = 0;
-        if (has_chips) {
-            // `══` bridge (2 cells) + ` <d> ` (3 cells each) + `|` separators (1 cell each)
-            if (title_w > 0) chips_w += 2;
-            for (family.slice(), 0..) |idx, i| {
-                if (i > 0) chips_w += 1;
-                chips_w += if (idx >= 10) 4 else 3;
-            }
-        }
-        const total_w = @min(inner_w, title_w +| chips_w);
-        if (total_w == 0) return;
+        if (s.position) |pos| {
+            const runs = statusbar.titleRunsForFloat(state, pane, name, inner_w, active, family, horiz_bytes);
+            const runs_len = @min(statusbar.runsWidth(runs), inner_w);
+            if (runs_len > 0) {
+                const place = floatTitlePlacement(x, y, w, h, pos, runs_len);
+                _ = statusbar.drawRuns(renderer, place.x, place.y, runs, runs_len);
+                title_x = place.x;
+                title_w = runs_len;
+            } else if (name.len > 0 or family.len >= 2) {
+                const has_chips = family.len >= 2;
+                const name_w: u16 = if (name.len > 0) statusbar.measureText(name) + 2 else 0;
+                var chips_w: u16 = 0;
+                if (has_chips) {
+                    if (name_w > 0) chips_w += 2;
+                    for (family.slice(), 0..) |idx, i| {
+                        if (i > 0) chips_w += 1;
+                        chips_w += if (idx >= 10) 4 else 3;
+                    }
+                }
+                const total_w = @min(inner_w, name_w +| chips_w);
+                if (total_w > 0) {
+                    const place = floatTitlePlacement(x, y, w, h, pos, total_w);
+                    title_x = place.x;
+                    title_w = total_w;
+                    const limit_x = place.x +| inner_w;
+                    var cx = place.x;
 
-        const place = floatTitlePlacement(x, y, w, h, pos, total_w);
-        const limit_x = place.x +| inner_w;
-        var cx = place.x;
+                    const title_style = applyFloatTitleStyleDefaults(.{}, color);
+                    if (name.len > 0 and cx < limit_x) {
+                        var padded_buf: [160]u8 = undefined;
+                        const padded = std.fmt.bufPrint(&padded_buf, " {s} ", .{name}) catch name;
+                        const clipped = text_width.clipTextToWidth(padded, limit_x -| cx);
+                        cx = statusbar.drawStyledText(renderer, cx, place.y, clipped, title_style);
+                    }
 
-        const title_style = applyFloatTitleStyleDefaults(.{}, color);
-        if (name.len > 0 and cx < limit_x) {
-            var padded_buf: [160]u8 = undefined;
-            const padded = std.fmt.bufPrint(&padded_buf, " {s} ", .{name}) catch name;
-            const clipped = text_width.clipTextToWidth(padded, limit_x -| cx);
-            cx = statusbar.drawStyledText(renderer, cx, place.y, clipped, title_style);
-        }
+                    if (has_chips and cx < limit_x) {
+                        const border_style = core.style.Style{ .fg = .{ .palette = color }, .bg = .none };
+                        const chip_selected_style = core.style.Style{
+                            .fg = .{ .palette = contrastFgForBg(color) },
+                            .bg = .{ .palette = color },
+                            .bold = true,
+                        };
+                        const chip_inactive_style = core.style.Style{
+                            .fg = .{ .palette = 250 },
+                            .bg = .{ .palette = 237 },
+                        };
 
-        if (has_chips and cx < limit_x) {
-            const border_style = core.style.Style{ .fg = .{ .palette = color }, .bg = .none };
-            const chip_selected_style = core.style.Style{
-                .fg = .{ .palette = contrastFgForBg(color) },
-                .bg = .{ .palette = color },
-                .bold = true,
-            };
-            const chip_inactive_style = core.style.Style{
-                .fg = .{ .palette = 250 },
-                .bg = .{ .palette = 237 },
-            };
+                        if (name_w > 0) {
+                            var bridge_i: usize = 0;
+                            while (bridge_i < 2 and cx < limit_x) : (bridge_i += 1) {
+                                putChar(renderer, cx, place.y, horizontal, .{ .palette = color }, null, false);
+                                cx += 1;
+                            }
+                        }
 
-            if (title_w > 0) {
-                var bridge_i: usize = 0;
-                while (bridge_i < 2 and cx < limit_x) : (bridge_i += 1) {
-                    putChar(renderer, cx, place.y, horizontal, .{ .palette = color }, null, false);
-                    cx += 1;
+                        for (family.slice(), 0..) |idx, i| {
+                            if (cx >= limit_x) break;
+                            if (i > 0) {
+                                cx = statusbar.drawStyledText(renderer, cx, place.y, "|", border_style);
+                                if (cx >= limit_x) break;
+                            }
+                            var chip_buf: [8]u8 = undefined;
+                            const chip_text = std.fmt.bufPrint(&chip_buf, " {d} ", .{idx}) catch continue;
+                            const clipped = text_width.clipTextToWidth(chip_text, limit_x -| cx);
+                            const chip_st = if (idx == family.active_index) chip_selected_style else chip_inactive_style;
+                            cx = statusbar.drawStyledText(renderer, cx, place.y, clipped, chip_st);
+                        }
+                    }
                 }
             }
+        }
 
-            for (family.slice(), 0..) |idx, i| {
-                if (cx >= limit_x) break;
-                if (i > 0) {
-                    cx = statusbar.drawStyledText(renderer, cx, place.y, "|", border_style);
-                    if (cx >= limit_x) break;
+        if (s.hasAnySlots()) {
+            const edge_x = x + 2;
+            const all_pos = [_]core.FloatStylePosition{
+                .topleft, .topcenter, .topright, .bottomleft, .bottomcenter, .bottomright,
+            };
+            for (all_pos) |spos| {
+                const slot = &(s.slots[@intFromEnum(spos)] orelse continue);
+                const max_slot_w = if (float_slots.computeSlotPlacement(edge_x, inner_w, spos, inner_w, s.position, title_x, title_w)) |pl|
+                    pl.w
+                else
+                    continue;
+                var text_buf: [256]u8 = undefined;
+                const resolved = float_slots.resolveSlot(state, pane, spos, slot, name, family, active, max_slot_w, horiz_bytes, false, &text_buf) orelse continue;
+                const slot_y: u16 = if (spos.isTop()) y else y + h - 1;
+                switch (resolved) {
+                    .runs => |r| {
+                        const rw = statusbar.runsWidth(r.runs);
+                        const pl = float_slots.computeSlotPlacement(edge_x, inner_w, spos, rw, s.position, title_x, title_w) orelse continue;
+                        _ = statusbar.drawRuns(renderer, pl.x, slot_y, r.runs, pl.w);
+                    },
+                    .text => |t| {
+                        var padded_buf: [260]u8 = undefined;
+                        const label_txt = std.fmt.bufPrint(&padded_buf, " {s} ", .{t.text}) catch t.text;
+                        const tw = statusbar.measureText(label_txt);
+                        const pl = float_slots.computeSlotPlacement(edge_x, inner_w, spos, tw, s.position, title_x, title_w) orelse continue;
+                        const clipped = text_width.clipTextToWidth(label_txt, pl.w);
+                        const slot_st = applyFloatTitleStyleDefaults(t.style, color);
+                        _ = statusbar.drawStyledText(renderer, pl.x, slot_y, clipped, slot_st);
+                    },
                 }
-                var chip_buf: [8]u8 = undefined;
-                const chip_text = std.fmt.bufPrint(&chip_buf, " {d} ", .{idx}) catch continue;
-                const clipped = text_width.clipTextToWidth(chip_text, limit_x -| cx);
-                const chip_st = if (idx == family.active_index) chip_selected_style else chip_inactive_style;
-                cx = statusbar.drawStyledText(renderer, cx, place.y, clipped, chip_st);
             }
         }
     }

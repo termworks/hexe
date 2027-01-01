@@ -173,6 +173,10 @@ fn parsePromptValueChunkValue(lua: *Lua, allocator: std.mem.Allocator, require_b
     return null;
 }
 
+pub fn parseCallbackRef(lua: *Lua, allocator: std.mem.Allocator, field_name: []const u8) ?[]const u8 {
+    return parsePromptCallbackField(lua, allocator, field_name);
+}
+
 fn parsePromptCallbackField(lua: *Lua, allocator: std.mem.Allocator, field_name: []const u8) ?[]const u8 {
     if (lua.typeOf(-1) == .nil) return null;
     if (lua.typeOf(-1) != .function) {
