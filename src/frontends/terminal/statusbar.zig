@@ -732,6 +732,31 @@ pub fn titleRuns(state: *const State, title: []const u8, width: u16, is_float: b
     return titleRunsWithFamily(state, title, width, is_float, active, .{}, "");
 }
 
+pub fn titleRunsForFloat(
+    state: *const State,
+    pane: *const @import("pane.zig").Pane,
+    title: []const u8,
+    width: u16,
+    active: bool,
+    family: @import("borders.zig").FloatFamilyChips,
+    border_horizontal: []const u8,
+) []const regions.Run {
+    const registry = regions.active orelse return &.{};
+    const cfg = &state.config.tabs.status;
+    var key_buf: [128]u8 = undefined;
+    var kw = std.Io.Writer.fixed(&key_buf);
+    kw.print("{s}#f{d}:", .{ pane.uuid[0..8], family.active_index }) catch {};
+    for (family.slice(), 0..) |idx, i| {
+        if (i > 0) kw.writeByte(',') catch break;
+        kw.print("{d}", .{idx}) catch break;
+    }
+    var extra_buf: [1024]u8 = undefined;
+    const ctx = @import("float_slots.zig").buildFloatRequestContext(state, pane, title, family, active, border_horizontal, &extra_buf);
+    var spec = specFor(cfg, cfg.float_title_view, width, 1);
+    spec.key_suffix = kw.buffered();
+    return registry.snapshot(spec, ctx).runs;
+}
+
 /// Ask the painter for a float/pane title, optionally carrying float family
 /// chip metadata (`family`, `family_index`, `border_horizontal`) so the
 /// painter can draw the constant float title alongside highlighted chip pills.

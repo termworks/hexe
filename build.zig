@@ -780,6 +780,33 @@ pub fn build(b: *std.Build) void {
         .root_module = dnd_drop_test_module,
     });
     const run_dnd_drop_tests = b.addRunArtifact(dnd_drop_tests);
+
+    const float_slots_test_module = b.createModule(.{
+        .root_source_file = b.path("src/frontends/terminal/float_slots.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    float_slots_test_module.addIncludePath(b.path("src/frontends/terminal"));
+    float_slots_test_module.addImport("core", core_module);
+    float_slots_test_module.addImport("frontend_core", frontend_core_module);
+    float_slots_test_module.addImport("xev", xev_mod);
+    float_slots_test_module.addImport("shp", shp_module);
+    float_slots_test_module.addImport("pop", pop_module);
+    float_slots_test_module.addImport("vaxis", vaxis_mod);
+    if (ghostty_vt_mod) |vt| {
+        float_slots_test_module.addImport("ghostty-vt", vt);
+    }
+    if (ziglua_dep) |dep| {
+        float_slots_test_module.addImport("zlua", dep.module("zlua"));
+    }
+    const float_slots_tests = b.addTest(.{
+        .root_module = float_slots_test_module,
+    });
+    const run_float_slots_tests = b.addRunArtifact(float_slots_tests);
+    const float_slots_test_step = b.step("test-float-slots", "Run float border slot unit tests");
+    float_slots_test_step.dependOn(&run_float_slots_tests.step);
+    float_slots_test_step.dependOn(&run_status_layers_tests.step);
     const dnd_test_step = b.step("test-dnd", "Run cross-host DnD unit tests");
     dnd_test_step.dependOn(&run_dnd_drop_tests.step);
     dnd_test_step.dependOn(&run_vt_tests.step);
@@ -903,6 +930,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_overlay_engine_tests.step);
     test_step.dependOn(&run_gesture_sync_tests.step);
     test_step.dependOn(&run_dnd_drop_tests.step);
+    test_step.dependOn(&run_float_slots_tests.step);
     const pop_tests = b.addTest(.{
         .root_module = pop_module,
     });

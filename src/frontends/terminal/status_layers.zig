@@ -1011,6 +1011,80 @@ pub const StatusLayerState = struct {
         );
     }
 
+    pub fn stageFloatSlotRuns(
+        self: *StatusLayerState,
+        uuid: [32]u8,
+        pos_short: []const u8,
+        x: u16,
+        y: u16,
+        local_x: u16,
+        local_y: u16,
+        y_px_off: i16,
+        ty_pct: i16,
+        width: u16,
+        focused: bool,
+        runs: []const regions.Run,
+        stale: bool,
+        pills: []const regions.PillChrome,
+        chrome_opt: ?regions.LayerChrome,
+    ) void {
+        if (width == 0 or runs.len == 0) return;
+        var name_buf: [32]u8 = undefined;
+        const lname = std.fmt.bufPrint(&name_buf, "hexe.fslot.{s}.{s}", .{ uuid[0..6], pos_short }) catch "hexe.fslot";
+        var pbuf: [32]u8 = undefined;
+        const pname = std.fmt.bufPrint(&pbuf, "hexe.float.{s}", .{uuid[0..6]}) catch "hexe.float";
+        self.float_row_scratch.clearRetainingCapacity();
+        self.float_row_scratch.appendSlice(self.allocator, "\x1b[1;1H") catch return;
+        encodeRunsAnsi(self.allocator, &self.float_row_scratch, runs, width, stale);
+        self.stageOverlayCardAligned(
+            lname,
+            pname,
+            self.stack_ctx,
+            local_x,
+            local_y,
+            if (self.stack_ctx) 10 else if (focused) 35 else 27,
+            x,
+            y,
+            y_px_off,
+            ty_pct,
+            width,
+            1,
+            if (focused) "p1" else "fg",
+            if (focused) 58 else 18,
+            if (focused) "bg+10" else "bg+6",
+            if (focused) "bg+4" else "bg+2",
+            if (focused) 88 else 72,
+            16,
+            8,
+            8,
+            2,
+            !focused,
+            self.float_row_scratch.items,
+            pills,
+            chrome_opt,
+        );
+    }
+
+    pub fn stageFloatSlotText(
+        self: *StatusLayerState,
+        uuid: [32]u8,
+        pos_short: []const u8,
+        x: u16,
+        y: u16,
+        local_x: u16,
+        local_y: u16,
+        y_px_off: i16,
+        ty_pct: i16,
+        width: u16,
+        focused: bool,
+        text: []const u8,
+        st: style_mod.Style,
+    ) void {
+        if (width == 0 or text.len == 0) return;
+        const runs = [_]regions.Run{.{ .text = text, .style = st }};
+        self.stageFloatSlotRuns(uuid, pos_short, x, y, local_x, local_y, y_px_off, ty_pct, width, focused, &runs, false, &.{}, null);
+    }
+
     pub fn stageFloatTitleRuns(
         self: *StatusLayerState,
         uuid: [32]u8,
@@ -1807,7 +1881,7 @@ fn uikitRoleForLayer(name: []const u8) ?[]const u8 {
     if (std.mem.startsWith(u8, name, "hexe.sticky.")) return "header";
     if (std.mem.eql(u8, name, "hexe.status")) return "bar";
     if (std.mem.startsWith(u8, name, "hexe.status.")) return "bar_island";
-    if (std.mem.startsWith(u8, name, "hexe.ftitle") or std.mem.startsWith(u8, name, "hexe.float.tab")) return "pill";
+    if (std.mem.startsWith(u8, name, "hexe.ftitle") or std.mem.startsWith(u8, name, "hexe.fslot.") or std.mem.startsWith(u8, name, "hexe.float.tab")) return "pill";
     if (std.mem.startsWith(u8, name, "hexe.float")) return "float";
     if (std.mem.startsWith(u8, name, "hexe.popup") or std.mem.startsWith(u8, name, "hexe.pop.")) return "modal";
     if (std.mem.startsWith(u8, name, "hexe.notif") or std.mem.startsWith(u8, name, "hexe.pnotif")) return "toast";
@@ -2178,4 +2252,32 @@ test "StatusLayerState clears layer Kitty placements with d=a before layer clear
     const da3 = std.mem.indexOf(u8, out3.written(), "\x1b_Ga=d,d=a,q=2;\x1b\\").?;
     const free3 = std.mem.indexOf(u8, out3.written(), "44200;free;layer=hexe.fcells.ffffff").?;
     try std.testing.expect(da3 < free3);
+}
+
+test "StatusLayerState stages and auto-frees conditional float border slots" {
+    const alloc = std.testing.allocator;
+    var st = StatusLayerState.init(alloc);
+    defer st.deinit();
+    st.stack_ctx = true;
+    const caps: core.outer_caps.OuterExtOscCaps = .{ .has_44200 = true, .has_44600 = true, .has_stack_ctx = true };
+    const uuid = "abababababababababababababababab".*;
+
+    st.beginFrame();
+    st.stageFloatCardWithZ(uuid, 10, 5, 50, 14, true, 22, null);
+    st.stageFloatSlotText(uuid, "bl", 10, 19, 0, 14, 10, -50, 12, true, " running ", .{ .fg = .{ .palette = 2 }, .bold = true });
+    var out1: std.Io.Writer.Allocating = .init(alloc);
+    defer out1.deinit();
+    try st.flush(&out1.writer, caps);
+    const w1 = out1.written();
+    try std.testing.expect(std.mem.indexOf(u8, w1, "alloc;name=hexe.fslot.ababab.bl") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w1, "44600;set;id=hexe.fslot.ababab.bl;role=pill;layer=hexe.fslot.ababab.bl;parent=hexe.float.ababab") != null);
+
+    st.beginFrame();
+    st.stageFloatCardWithZ(uuid, 10, 5, 50, 14, true, 22, null);
+    var out2: std.Io.Writer.Allocating = .init(alloc);
+    defer out2.deinit();
+    try st.flush(&out2.writer, caps);
+    const w2 = out2.written();
+    try std.testing.expect(std.mem.indexOf(u8, w2, "44600;del;id=hexe.fslot.ababab.bl") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w2, "44200;free;layer=hexe.fslot.ababab.bl") != null);
 }

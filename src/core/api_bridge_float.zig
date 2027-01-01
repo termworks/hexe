@@ -7,14 +7,101 @@
 const std = @import("std");
 const zlua = @import("zlua");
 const config = @import("config.zig");
+const style_mod = @import("style.zig");
 const ab = @import("api_bridge.zig");
 
 const Lua = zlua.Lua;
 const log = std.log.scoped(.api_bridge);
 const luaNumberOrRaise = ab.luaNumberOrRaise;
 
+fn parseLuaStyleColor(lua: *Lua, idx: i32) style_mod.Color {
+    return switch (lua.typeOf(idx)) {
+        .number => blk: {
+            const n = lua.toNumber(idx) catch break :blk .none;
+            if (!std.math.isFinite(n)) break :blk .none;
+            break :blk .{ .palette = @intFromFloat(std.math.clamp(n, 0, 255)) };
+        },
+        .string => blk: {
+            const s = lua.toString(idx) catch break :blk .none;
+            if (s.len == 7 and s[0] == '#') {
+                const r = std.fmt.parseInt(u8, s[1..3], 16) catch break :blk .none;
+                const g = std.fmt.parseInt(u8, s[3..5], 16) catch break :blk .none;
+                const b = std.fmt.parseInt(u8, s[5..7], 16) catch break :blk .none;
+                break :blk .{ .rgb = .{ .r = r, .g = g, .b = b } };
+            }
+            break :blk .none;
+        },
+        else => .none,
+    };
+}
+
+fn parseFloatSlotValue(lua: *Lua, allocator: std.mem.Allocator, pos_name: []const u8) ?config.FloatBorderSlot {
+    var slot = config.FloatBorderSlot{};
+    switch (lua.typeOf(-1)) {
+        .string => {
+            const s = lua.toString(-1) catch return null;
+            if (s.len == 0) return null;
+            slot.view = allocator.dupe(u8, s) catch return null;
+            return slot;
+        },
+        .function => {
+            slot.text_cb = ab.parseCallbackRef(lua, allocator, pos_name) orelse return null;
+            return slot;
+        },
+        .table => {
+            _ = lua.getField(-1, "view");
+            if (lua.typeOf(-1) == .string) {
+                const s = lua.toString(-1) catch "";
+                if (s.len > 0) slot.view = allocator.dupe(u8, s) catch null;
+            }
+            lua.pop(1);
+
+            _ = lua.getField(-1, "when");
+            if (lua.typeOf(-1) == .function) {
+                slot.when = ab.parseCallbackRef(lua, allocator, pos_name);
+            }
+            lua.pop(1);
+
+            _ = lua.getField(-1, "text");
+            if (lua.typeOf(-1) == .string) {
+                const s = lua.toString(-1) catch "";
+                if (s.len > 0) slot.text = allocator.dupe(u8, s) catch null;
+            } else if (lua.typeOf(-1) == .function) {
+                slot.text_cb = ab.parseCallbackRef(lua, allocator, pos_name);
+            }
+            lua.pop(1);
+
+            _ = lua.getField(-1, "fg");
+            slot.fg = parseLuaStyleColor(lua, -1);
+            lua.pop(1);
+
+            _ = lua.getField(-1, "bg");
+            slot.bg = parseLuaStyleColor(lua, -1);
+            lua.pop(1);
+
+            _ = lua.getField(-1, "bold");
+            if (lua.typeOf(-1) == .boolean) slot.bold = lua.toBoolean(-1);
+            lua.pop(1);
+
+            _ = lua.getField(-1, "italic");
+            if (lua.typeOf(-1) == .boolean) slot.italic = lua.toBoolean(-1);
+            lua.pop(1);
+
+            _ = lua.getField(-1, "dim");
+            if (lua.typeOf(-1) == .boolean) slot.dim = lua.toBoolean(-1);
+            lua.pop(1);
+
+            if (slot.view == null and slot.text == null and slot.text_cb == null) {
+                slot.deinit(allocator);
+                return null;
+            }
+            return slot;
+        },
+        else => return null,
+    }
+}
+
 fn parseFloatStyleTable(lua: *Lua, idx: i32, allocator: std.mem.Allocator) ?config.FloatStyle {
-    _ = allocator;
     if (lua.typeOf(idx) != .table) return null;
 
     var style = config.FloatStyle{};
@@ -103,6 +190,28 @@ fn parseFloatStyleTable(lua: *Lua, idx: i32, allocator: std.mem.Allocator) ?conf
     if (lua.typeOf(-1) == .string) {
         const pos_str = lua.toString(-1) catch "";
         style.position = std.meta.stringToEnum(config.FloatStylePosition, pos_str);
+    }
+    lua.pop(1);
+
+    _ = lua.getField(idx, "slots");
+    if (lua.typeOf(-1) == .table) {
+        const positions = [_]struct { pos: config.FloatStylePosition, name: [:0]const u8 }{
+            .{ .pos = .topleft, .name = "topleft" },
+            .{ .pos = .topcenter, .name = "topcenter" },
+            .{ .pos = .topright, .name = "topright" },
+            .{ .pos = .bottomleft, .name = "bottomleft" },
+            .{ .pos = .bottomcenter, .name = "bottomcenter" },
+            .{ .pos = .bottomright, .name = "bottomright" },
+        };
+        for (positions) |entry| {
+            _ = lua.getField(-1, entry.name);
+            if (lua.typeOf(-1) != .nil) {
+                if (parseFloatSlotValue(lua, allocator, entry.name)) |slot| {
+                    style.slots[@intFromEnum(entry.pos)] = slot;
+                }
+            }
+            lua.pop(1);
+        }
     }
     lua.pop(1);
 

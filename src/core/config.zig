@@ -3,6 +3,7 @@ pub const names_mod = @import("names.zig");
 pub const access_mod = @import("access.zig");
 const posix = std.posix;
 const compat = @import("compat.zig");
+const style_mod = @import("style.zig");
 const lua_runtime = @import("lua_runtime.zig");
 const LuaRuntime = lua_runtime.LuaRuntime;
 
@@ -148,33 +149,88 @@ pub const FloatStylePosition = enum {
     bottomleft,
     bottomcenter,
     bottomright,
+
+    pub fn shortName(self: FloatStylePosition) []const u8 {
+        return switch (self) {
+            .topleft => "tl",
+            .topcenter => "tc",
+            .topright => "tr",
+            .bottomleft => "bl",
+            .bottomcenter => "bc",
+            .bottomright => "br",
+        };
+    }
+
+    pub fn isTop(self: FloatStylePosition) bool {
+        return switch (self) {
+            .topleft, .topcenter, .topright => true,
+            .bottomleft, .bottomcenter, .bottomright => false,
+        };
+    }
+};
+
+pub const FloatBorderSlot = struct {
+    view: ?[]const u8 = null,
+    when: ?[]const u8 = null,
+    text: ?[]const u8 = null,
+    text_cb: ?[]const u8 = null,
+    fg: style_mod.Color = .none,
+    bg: style_mod.Color = .none,
+    bold: bool = false,
+    italic: bool = false,
+    dim: bool = false,
+
+    pub fn deinit(self: *FloatBorderSlot, allocator: std.mem.Allocator) void {
+        if (self.view) |v| freeSlice(allocator, @constCast(v));
+        if (self.when) |w| freeSlice(allocator, @constCast(w));
+        if (self.text) |t| freeSlice(allocator, @constCast(t));
+        if (self.text_cb) |cb| freeSlice(allocator, @constCast(cb));
+        self.* = .{};
+    }
+
+    pub fn clone(self: FloatBorderSlot, allocator: std.mem.Allocator) !FloatBorderSlot {
+        var out = self;
+        out.view = null;
+        out.when = null;
+        out.text = null;
+        out.text_cb = null;
+        errdefer out.deinit(allocator);
+        if (self.view) |v| out.view = try allocator.dupe(u8, v);
+        if (self.when) |w| out.when = try allocator.dupe(u8, w);
+        if (self.text) |t| out.text = try allocator.dupe(u8, t);
+        if (self.text_cb) |cb| out.text_cb = try allocator.dupe(u8, cb);
+        return out;
+    }
 };
 
 pub const FloatStyle = struct {
-    // Border appearance
-    top_left: u21 = 0x256D, // ╭
-    top_right: u21 = 0x256E, // ╮
-    bottom_left: u21 = 0x2570, // ╰
-    bottom_right: u21 = 0x256F, // ╯
-    horizontal: u21 = 0x2500, // ─
-    vertical: u21 = 0x2502, // │
-    // Optional junction characters (not currently used by float border renderer,
-    // but supported in config for future flexibility)
-    cross: u21 = 0x253C, // ┼
-    top_t: u21 = 0x252C, // ┬
-    bottom_t: u21 = 0x2534, // ┴
-    left_t: u21 = 0x251C, // ├
-    right_t: u21 = 0x2524, // ┤
-
-    // Optional drop shadow (palette index). If null, no shadow.
+    top_left: u21 = 0x256D,
+    top_right: u21 = 0x256E,
+    bottom_left: u21 = 0x2570,
+    bottom_right: u21 = 0x256F,
+    horizontal: u21 = 0x2500,
+    vertical: u21 = 0x2502,
+    cross: u21 = 0x253C,
+    top_t: u21 = 0x252C,
+    bottom_t: u21 = 0x2534,
+    left_t: u21 = 0x251C,
+    right_t: u21 = 0x2524,
     shadow_color: ?u8 = null,
-    // Where the painter-drawn title sits on the border.
     position: ?FloatStylePosition = null,
+    slots: [6]?FloatBorderSlot = @splat(null),
 
-    /// Nothing here is heap-owned: the title's content comes from the painter,
-    /// so a FloatStyle is plain data.
+    pub fn hasAnySlots(self: *const FloatStyle) bool {
+        for (self.slots) |slot| {
+            if (slot != null) return true;
+        }
+        return false;
+    }
+
     pub fn deinit(self: *FloatStyle, allocator: std.mem.Allocator) void {
-        _ = allocator;
+        for (&self.slots) |*slot| {
+            if (slot.*) |*s| s.deinit(allocator);
+            slot.* = null;
+        }
         self.* = .{};
     }
 };

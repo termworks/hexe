@@ -1761,7 +1761,9 @@ fn injectSetupHelpers(lua: *Lua) void {
         // before validate_layout, which calls them — these are Lua locals, so a
         // later definition would not be in scope there.
         "local function validate_float_attrs(path, attrs) if attrs==nil then return end; expect_table(path, attrs, false); reject_unknown_fields(path, attrs, { per_cwd=true, per_git=true, global=true, exclusive=true, sticky=true, destroy=true, navigatable=true, isolated=true, inherit_env=true }) end; " ++
-        "local function validate_float_preset(path, preset) if preset==nil then return end; expect_table(path, preset, false); reject_unknown_fields(path, preset, { border=true, shadow=true, position=true, size=true, padding=true, color=true, attrs=true, style=true }); validate_float_attrs(path..'.attrs', preset.attrs) end; " ++
+        "local function validate_float_slots(path, slots) if slots==nil then return end; expect_table(path, slots, false); local valid_pos={ topleft=true, topcenter=true, topright=true, bottomleft=true, bottomcenter=true, bottomright=true }; for k,v in pairs(slots) do if type(k)~='string' or not valid_pos[k] then error('config error: '..path..'.'..tostring(k)..' is not a valid float border position',3) end; local sp=path..'.'..k; local vt=type(v); if vt=='string' then if #v==0 then type_error(sp,'non-empty view name',vt) end elseif vt=='function' then elseif vt=='table' then reject_unknown_fields(sp, v, { view=true, when=true, text=true, fg=true, bg=true, bold=true, italic=true, dim=true }); if v.view~=nil and (type(v.view)~='string' or #v.view==0) then type_error(sp..'.view','non-empty string',type(v.view)) end; if v.when~=nil and type(v.when)~='function' then type_error(sp..'.when','function',type(v.when)) end; if v.text~=nil and type(v.text)~='string' and type(v.text)~='function' then type_error(sp..'.text','string or function',type(v.text)) end; for _,ck in ipairs({'fg','bg'}) do if v[ck]~=nil and type(v[ck])~='number' and type(v[ck])~='string' then type_error(sp..'.'..ck,'number or #rrggbb string',type(v[ck])) end end; for _,bk in ipairs({'bold','italic','dim'}) do if v[bk]~=nil and type(v[bk])~='boolean' then type_error(sp..'.'..bk,'boolean',type(v[bk])) end end else type_error(sp,'string, function, or table',vt) end end end; " ++
+        "local function validate_float_style(path, st) if st==nil then return end; expect_table(path, st, false); reject_unknown_fields(path, st, { border=true, shadow=true, position=true, slots=true }); validate_float_slots(path..'.slots', st.slots) end; " ++
+        "local function validate_float_preset(path, preset) if preset==nil then return end; expect_table(path, preset, false); reject_unknown_fields(path, preset, { border=true, shadow=true, position=true, size=true, padding=true, color=true, attrs=true, style=true }); validate_float_attrs(path..'.attrs', preset.attrs); validate_float_style(path..'.style', preset.style) end; " ++
         "local function mod_value(path,v) if type(v)=='number' then if v==1 or v==2 or v==4 or v==8 then return v end; error('config error: '..path..' must be one of hexe.mod.alt/ctrl/shift/super',3) end; if type(v)=='string' then local s=v:gsub('^mod:',''); if s=='alt' then return 1 elseif s=='ctrl' then return 2 elseif s=='shift' then return 4 elseif s=='super' then return 8 end end; type_error(path,'modifier name or hexe.mod value',type(v)) end; " ++
         "local function mod_mask(path,list) expect_array(path,list,false); local seen={}; local mask=0; for i,v in ipairs(list) do local m=mod_value(path..'['..i..']',v); if not seen[m] then seen[m]=true; mask=mask+m end end; return mask end; " ++
         "local function validate_keybindings(path, list) if list==nil then return end; expect_array(path, list, false); for i,b in ipairs(list) do local p=path..'['..i..']'; if type(b)~='table' then type_error(p, 'keybinding table', type(b)) end; if b.__hexe_type~='keybinding' then type_error(p, 'hexe.key(...)', type(b.__hexe_type)) end; if type(b.key)~='table' and type(b.key)~='string' then type_error(p..'.key', 'table or gesture string', type(b.key)) end; if b.action==nil and b.mode=='passthrough_only' then -- passthrough guard only\n elseif type(b.action)=='function' then -- a Lua function IS the action\n elseif type(b.action)~='table' then type_error(p..'.action', 'hexe.action.* or function', type(b.action)) elseif type(b.action.type)~='string' then type_error(p..'.action.type', 'string', type(b.action.type)) end end end; " ++
@@ -2866,4 +2868,55 @@ test "OSC 44700 gesture DSL, structured gesture, and modal layer registration" {
     try std.testing.expectEqual(false, cfg.input.layers[0].transparent);
     try std.testing.expectEqual(@as(u32, 3000), cfg.input.layers[0].timeout_ms);
     try std.testing.expectEqual(@as(usize, 2), cfg.input.layers[0].keys.len);
+}
+
+test "float style slots parse view, Lua callbacks, colors, and reject unknown positions" {
+    const code =
+        "local hexe = require('hexe')\n" ++
+        "hexe.mux.floats.defaults.style = {\n" ++
+        "  position = 'bottomright',\n" ++
+        "  slots = {\n" ++
+        "    bottomleft = { view = 'float.meta', when = function(ctx) return ctx.pane().shell_running end },\n" ++
+        "    topleft = function(ctx) return ctx.pane().remote_label end,\n" ++
+        "    topright = { text = 'busy', fg = '#a6e3a1', bold = true },\n" ++
+        "    topcenter = 'float.progress',\n" ++
+        "  },\n" ++
+        "}\n";
+
+    var runtime = try LuaRuntime.init(std.testing.allocator);
+    defer runtime.deinit();
+    try runtime.loadConfigBuffer(code, "test_float_slots.lua");
+    defer runtime.pop();
+
+    const builder = runtime.getBuilder() orelse return error.NoConfigBuilder;
+    var cfg = try builder.mux.?.build();
+    defer cfg.deinit();
+
+    const st = cfg.float_named_defaults.style.?;
+    try std.testing.expectEqual(config.FloatStylePosition.bottomright, st.position.?);
+    try std.testing.expect(st.hasAnySlots());
+
+    const bl = st.slots[@intFromEnum(config.FloatStylePosition.bottomleft)].?;
+    try std.testing.expectEqualStrings("float.meta", bl.view.?);
+    try std.testing.expect(bl.when != null);
+
+    const tl = st.slots[@intFromEnum(config.FloatStylePosition.topleft)].?;
+    try std.testing.expect(tl.text_cb != null);
+
+    const tr = st.slots[@intFromEnum(config.FloatStylePosition.topright)].?;
+    try std.testing.expectEqualStrings("busy", tr.text.?);
+    try std.testing.expect(tr.bold);
+    try std.testing.expectEqual(@import("style.zig").Color{ .rgb = .{ .r = 0xa6, .g = 0xe3, .b = 0xa1 } }, tr.fg);
+
+    const tc = st.slots[@intFromEnum(config.FloatStylePosition.topcenter)].?;
+    try std.testing.expectEqualStrings("float.progress", tc.view.?);
+
+    const bad =
+        "local hexe = require('hexe')\n" ++
+        "hexe.mux.floats.defaults.style = { slots = { nowhere = 'x' } }\n";
+    var bad_rt = try LuaRuntime.init(std.testing.allocator);
+    defer bad_rt.deinit();
+    bad_rt.loadConfigBuffer(bad, "bad_slots.lua") catch {};
+    try std.testing.expect(bad_rt.last_error != null);
+    try std.testing.expect(std.mem.indexOf(u8, bad_rt.last_error.?, "not a valid float border position") != null);
 }

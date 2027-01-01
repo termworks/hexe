@@ -84,7 +84,7 @@ pub fn getTitleRect(state: *const State, pane: *const Pane) ?TitleRect {
     };
     var horiz_buf: [4]u8 = undefined;
     const horiz_n = std.unicode.utf8Encode(style.horizontal, &horiz_buf) catch 0;
-    const runs = statusbar.titleRunsWithFamily(state, title, inner_w, true, is_active, family, horiz_buf[0..horiz_n]);
+    const runs = statusbar.titleRunsForFloat(state, pane, title, inner_w, is_active, family, horiz_buf[0..horiz_n]);
     const painted: usize = statusbar.runsWidth(runs);
     const fallback_w: usize = blk: {
         var w_acc: usize = text_width.displayWidth(title) + 2;

@@ -11,6 +11,7 @@ const popup_render = @import("popup_render.zig");
 const borders = @import("borders.zig");
 const mouse_selection = @import("mouse_selection.zig");
 const float_title = @import("float_title.zig");
+const float_slots = @import("float_slots.zig");
 const overlay_render = @import("overlay_render.zig");
 const overlay_engine_mod = @import("overlay_engine.zig");
 const notification = @import("notification.zig");
@@ -663,7 +664,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
                 core.logging.logError("terminal", "failed to get floating pane render state", err);
                 continue;
             };
-            borders.drawFloatingBorder(renderer, state.paneBorderX(pane), state.paneBorderY(pane), state.paneBorderW(pane), state.paneBorderH(pane), false, float_label, header.family, state.paneBorderColor(pane), state.paneFloatStyle(pane), state);
+            borders.drawFloatingBorder(renderer, state.paneBorderX(pane), state.paneBorderY(pane), state.paneBorderW(pane), state.paneBorderH(pane), false, float_label, header.family, state.paneBorderColor(pane), state.paneFloatStyle(pane), pane, state);
             if (state.float_rename_uuid) |uuid| {
                 if (std.mem.eql(u8, &uuid, &pane.uuid)) {
                     float_title.drawTitleEditor(state, renderer, pane, state.float_rename_buf.items);
@@ -751,7 +752,7 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
                     syncPaneLayers(state, pane, &.{}, false, "", 29, 31);
                 }
             } else {
-                borders.drawFloatingBorder(renderer, state.paneBorderX(pane), state.paneBorderY(pane), state.paneBorderW(pane), state.paneBorderH(pane), true, active_float_label, active_header.family, state.paneBorderColor(pane), state.paneFloatStyle(pane), state);
+                borders.drawFloatingBorder(renderer, state.paneBorderX(pane), state.paneBorderY(pane), state.paneBorderW(pane), state.paneBorderH(pane), true, active_float_label, active_header.family, state.paneBorderColor(pane), state.paneFloatStyle(pane), pane, state);
                 if (state.float_rename_uuid) |uuid| {
                     if (std.mem.eql(u8, &uuid, &pane.uuid)) {
                         float_title.drawTitleEditor(state, renderer, pane, state.float_rename_buf.items);
@@ -1249,7 +1250,10 @@ fn stageGlassFloatChrome(
     );
 
     const style = state.paneFloatStyle(pane);
-    const pos: core.FloatStylePosition = if (style) |s| (s.position orelse return) else .bottomright;
+    const title_pos: ?core.FloatStylePosition = if (style) |s| s.position else .bottomright;
+    const has_slots = if (style) |s| s.hasAnySlots() else false;
+    if (title_pos == null and !has_slots) return;
+
     const bw = state.paneBorderW(pane);
     const inner_w = borders.floatTitleInnerWidth(bw);
     if (inner_w == 0) return;
@@ -1265,148 +1269,217 @@ fn stageGlassFloatChrome(
         if (state.outer_ext_caps.window_pad > 0) break :blk @intCast(state.outer_ext_caps.window_pad);
         break :blk if (state.outer_ext_caps.has_44600) 6 else 10;
     };
-    const title_y: u16 = switch (pos) {
-        .topleft, .topcenter, .topright => pane.y,
-        .bottomleft, .bottomcenter, .bottomright => pane.y + pane.height,
-    };
-    const title_y_px: i16 = switch (pos) {
-        .topleft, .topcenter, .topright => -float_pad_y,
-        .bottomleft, .bottomcenter, .bottomright => float_pad_y,
-    };
 
-    var title_chrome: ?core.regions.LayerChrome = null;
-    if (core.regions.active) |registry| {
-        var textra_buf: [320]u8 = undefined;
-        var tw = std.Io.Writer.fixed(&textra_buf);
-        tw.writeAll("\"title\":") catch {};
-        writeJsonStrVal(&tw, title);
-        tw.print(",\"focused\":{s},\"chip_index\":{d},\"chip_count\":{d}", .{
-            if (focused) "true" else "false",
-            family.active_index,
-            family.len,
-        }) catch {};
-        const tsnap = registry.snapshot(.{
-            .selector = "hexe.float.title",
-            .mode = .run,
-            .width = inner_w,
-            .height = 1,
-            .key_suffix = pane.uuid[0..8],
-            .exec = painter_exec,
-            .layer = true,
-        }, .{
-            .now_ms = @intCast(core.compat.milliTimestamp()),
-            .active = focused,
-            .extra_json = tw.buffered(),
-        });
-        if (tsnap.done) {
-            title_chrome = tsnap.layer_chrome;
-            const rw = statusbar.runsWidth(tsnap.runs);
-            if (rw > 0) {
-                const pill_w = @min(rw, inner_w);
-                const pill_x: u16 = switch (pos) {
-                    .topleft, .bottomleft => pane.x,
-                    .topcenter, .bottomcenter => pane.x + (pane.width -| pill_w) / 2,
-                    .topright, .bottomright => pane.x + pane.width -| pill_w,
-                };
-                state.status_layers.stageFloatTitleRuns(
-                    pane.uuid,
-                    pill_x,
-                    title_y,
-                    pill_x -| pane.x,
-                    title_y -| pane.y,
-                    title_y_px,
-                    -50,
-                    pill_w,
-                    focused,
-                    tsnap.runs,
-                    tsnap.stale,
-                    tsnap.pills,
-                    tsnap.layer_chrome,
-                );
-                return;
+    var title_x: u16 = pane.x;
+    var title_w: u16 = 0;
+
+    if (title_pos) |pos| {
+        const title_y: u16 = if (pos.isTop()) pane.y else pane.y + pane.height;
+        const title_y_px: i16 = if (pos.isTop()) -float_pad_y else float_pad_y;
+
+        var title_chrome: ?core.regions.LayerChrome = null;
+        var painted_title = false;
+        if (core.regions.active) |registry| {
+            var textra_buf: [1024]u8 = undefined;
+            const tctx = float_slots.buildFloatRequestContext(state, pane, title, family, focused, "", &textra_buf);
+            var tkey_buf: [96]u8 = undefined;
+            var tkw = std.Io.Writer.fixed(&tkey_buf);
+            tkw.print("{s}#f{d}:", .{ pane.uuid[0..8], family.active_index }) catch {};
+            for (family.slice(), 0..) |idx, fi| {
+                if (fi > 0) tkw.writeByte(',') catch break;
+                tkw.print("{d}", .{idx}) catch break;
             }
-        }
-    }
-
-    var ansi_buf: [512]u8 = undefined;
-    var w = std.Io.Writer.fixed(&ansi_buf);
-    var pills: [core.regions.MAX_PILLS]core.regions.PillChrome = undefined;
-    var pill_count: usize = 0;
-    var vis_w: u16 = 0;
-
-    w.writeAll("\x1b[1;1H") catch return;
-    if (focused) {
-        w.writeAll("\x1b[38;5;1m● \x1b[1;39m") catch return;
-    } else {
-        w.writeAll("\x1b[38;5;8m○ \x1b[38;5;7m") catch return;
-    }
-    vis_w += 2;
-
-    var chips_w: u16 = 0;
-    if (family.len >= 2) {
-        chips_w += 3; // " │ "
-        for (family.slice(), 0..) |chip_idx, ci| {
-            if (ci > 0) chips_w += 1;
-            chips_w += if (chip_idx >= 10) 4 else 3;
-        }
-    }
-    const max_title = inner_w -| (vis_w + chips_w);
-    const shown_len = @min(title.len, max_title);
-    w.writeAll(title[0..shown_len]) catch return;
-    vis_w += @intCast(shown_len);
-
-    if (family.len >= 2) {
-        w.writeAll("\x1b[0m \x1b[38;5;8m│\x1b[0m ") catch return;
-        vis_w += 3;
-        for (family.slice(), 0..) |chip_idx, ci| {
-            if (ci > 0) {
-                w.writeAll(" ") catch return;
-                vis_w += 1;
-            }
-            const cw: u16 = if (chip_idx >= 10) 4 else 3;
-            if (vis_w + cw > inner_w) break;
-            const is_active_chip = chip_idx == family.active_index;
-            if (is_active_chip) {
-                if (pill_count < core.regions.MAX_PILLS) {
-                    pills[pill_count] = .{
-                        .x = vis_w,
-                        .y = 0,
-                        .width = cw,
-                        .height = 1,
-                        .fill = core.regions.FixedStr.fromSlice(if (focused) "p1" else "bg+18"),
-                        .a = 92,
-                        .r = 5,
+            const tsnap = registry.snapshot(.{
+                .selector = "hexe.float.title",
+                .mode = .run,
+                .width = inner_w,
+                .height = 1,
+                .refresh_ms = @intCast(state.config.tabs.status.refresh_ms),
+                .stale_ms = @intCast(state.config.tabs.status.stale_ms),
+                .key_suffix = tkw.buffered(),
+                .exec = painter_exec,
+                .layer = true,
+            }, tctx);
+            if (tsnap.done) {
+                title_chrome = tsnap.layer_chrome;
+                const rw = statusbar.runsWidth(tsnap.runs);
+                if (rw > 0) {
+                    const pill_w = @min(rw, inner_w);
+                    const pill_x: u16 = switch (pos) {
+                        .topleft, .bottomleft => pane.x,
+                        .topcenter, .bottomcenter => pane.x + (pane.width -| pill_w) / 2,
+                        .topright, .bottomright => pane.x + pane.width -| pill_w,
                     };
-                    pill_count += 1;
+                    state.status_layers.stageFloatTitleRuns(
+                        pane.uuid,
+                        pill_x,
+                        title_y,
+                        pill_x -| pane.x,
+                        title_y -| pane.y,
+                        title_y_px,
+                        -50,
+                        pill_w,
+                        focused,
+                        tsnap.runs,
+                        tsnap.stale,
+                        tsnap.pills,
+                        tsnap.layer_chrome,
+                    );
+                    title_x = pill_x;
+                    title_w = pill_w;
+                    painted_title = true;
                 }
-                w.print("\x1b[1;38;5;{d}m {d} \x1b[0m", .{ @as(u8, if (focused) 0 else 15), chip_idx }) catch return;
-            } else {
-                w.print("\x1b[38;5;7m {d} \x1b[0m", .{chip_idx}) catch return;
             }
-            vis_w += cw;
+        }
+
+        if (!painted_title) {
+            var ansi_buf: [512]u8 = undefined;
+            var w = std.Io.Writer.fixed(&ansi_buf);
+            var pills: [core.regions.MAX_PILLS]core.regions.PillChrome = undefined;
+            var pill_count: usize = 0;
+            var vis_w: u16 = 0;
+
+            w.writeAll("\x1b[1;1H") catch {};
+            if (focused) {
+                w.writeAll("\x1b[38;5;1m● \x1b[1;39m") catch {};
+            } else {
+                w.writeAll("\x1b[38;5;8m○ \x1b[38;5;7m") catch {};
+            }
+            vis_w += 2;
+
+            var chips_w: u16 = 0;
+            if (family.len >= 2) {
+                chips_w += 3;
+                for (family.slice(), 0..) |chip_idx, ci| {
+                    if (ci > 0) chips_w += 1;
+                    chips_w += if (chip_idx >= 10) 4 else 3;
+                }
+            }
+            const max_title = inner_w -| (vis_w + chips_w);
+            const shown_len = @min(title.len, max_title);
+            w.writeAll(title[0..shown_len]) catch {};
+            vis_w += @intCast(shown_len);
+
+            if (family.len >= 2) {
+                w.writeAll("\x1b[0m \x1b[38;5;8m│\x1b[0m ") catch {};
+                vis_w += 3;
+                for (family.slice(), 0..) |chip_idx, ci| {
+                    if (ci > 0) {
+                        w.writeAll(" ") catch {};
+                        vis_w += 1;
+                    }
+                    const cw: u16 = if (chip_idx >= 10) 4 else 3;
+                    if (vis_w + cw > inner_w) break;
+                    const is_active_chip = chip_idx == family.active_index;
+                    if (is_active_chip) {
+                        if (pill_count < core.regions.MAX_PILLS) {
+                            pills[pill_count] = .{
+                                .x = vis_w,
+                                .y = 0,
+                                .width = cw,
+                                .height = 1,
+                                .fill = core.regions.FixedStr.fromSlice(if (focused) "p1" else "bg+18"),
+                                .a = 92,
+                                .r = 5,
+                            };
+                            pill_count += 1;
+                        }
+                        w.print("\x1b[1;38;5;{d}m {d} \x1b[0m", .{ @as(u8, if (focused) 0 else 15), chip_idx }) catch {};
+                    } else {
+                        w.print("\x1b[38;5;7m {d} \x1b[0m", .{chip_idx}) catch {};
+                    }
+                    vis_w += cw;
+                }
+            }
+            w.writeAll("\x1b[0m") catch {};
+            const pill_w = @min(@max(vis_w, 1), inner_w);
+            const pill_x: u16 = switch (pos) {
+                .topleft, .bottomleft => pane.x,
+                .topcenter, .bottomcenter => pane.x + (pane.width -| pill_w) / 2,
+                .topright, .bottomright => pane.x + pane.width -| pill_w,
+            };
+            state.status_layers.stageFloatTitlePillLocal(
+                pane.uuid,
+                pill_x,
+                title_y,
+                pill_x -| pane.x,
+                title_y -| pane.y,
+                title_y_px,
+                -50,
+                pill_w,
+                focused,
+                w.buffered(),
+                pills[0..pill_count],
+                title_chrome,
+            );
+            title_x = pill_x;
+            title_w = pill_w;
         }
     }
-    w.writeAll("\x1b[0m") catch return;
-    const pill_w = @min(@max(vis_w, 1), inner_w);
-    const pill_x: u16 = switch (pos) {
-        .topleft, .bottomleft => pane.x,
-        .topcenter, .bottomcenter => pane.x + (pane.width -| pill_w) / 2,
-        .topright, .bottomright => pane.x + pane.width -| pill_w,
-    };
-    state.status_layers.stageFloatTitlePillLocal(
-        pane.uuid,
-        pill_x,
-        title_y,
-        pill_x -| pane.x,
-        title_y -| pane.y,
-        title_y_px,
-        -50,
-        pill_w,
-        focused,
-        w.buffered(),
-        pills[0..pill_count],
-        title_chrome,
-    );
+
+    if (style) |st| {
+        if (st.hasAnySlots()) {
+            const all_pos = [_]core.FloatStylePosition{
+                .topleft, .topcenter, .topright, .bottomleft, .bottomcenter, .bottomright,
+            };
+            for (all_pos) |spos| {
+                const slot = &(st.slots[@intFromEnum(spos)] orelse continue);
+                const max_slot_w = if (float_slots.computeSlotPlacement(pane.x, pane.width, spos, inner_w, title_pos, title_x, title_w)) |pl|
+                    pl.w
+                else
+                    continue;
+                var text_buf: [256]u8 = undefined;
+                const resolved = float_slots.resolveSlot(state, pane, spos, slot, title, family, focused, max_slot_w, "", true, &text_buf) orelse continue;
+                const slot_y: u16 = if (spos.isTop()) pane.y else pane.y + pane.height;
+                const slot_y_px: i16 = if (spos.isTop()) -float_pad_y else float_pad_y;
+
+                switch (resolved) {
+                    .runs => |r| {
+                        const rw = statusbar.runsWidth(r.runs);
+                        const pl = float_slots.computeSlotPlacement(pane.x, pane.width, spos, rw, title_pos, title_x, title_w) orelse continue;
+                        state.status_layers.stageFloatSlotRuns(
+                            pane.uuid,
+                            spos.shortName(),
+                            pl.x,
+                            slot_y,
+                            pl.x -| pane.x,
+                            slot_y -| pane.y,
+                            slot_y_px,
+                            -50,
+                            pl.w,
+                            focused,
+                            r.runs,
+                            r.stale,
+                            r.pills,
+                            r.layer_chrome,
+                        );
+                    },
+                    .text => |t| {
+                        var padded_buf: [260]u8 = undefined;
+                        const label_txt = std.fmt.bufPrint(&padded_buf, " {s} ", .{t.text}) catch t.text;
+                        const tw = statusbar.measureText(label_txt);
+                        const pl = float_slots.computeSlotPlacement(pane.x, pane.width, spos, tw, title_pos, title_x, title_w) orelse continue;
+                        var eff_st = t.style;
+                        if (eff_st.fg == .none) eff_st.fg = .{ .palette = if (focused) 15 else 7 };
+                        state.status_layers.stageFloatSlotText(
+                            pane.uuid,
+                            spos.shortName(),
+                            pl.x,
+                            slot_y,
+                            pl.x -| pane.x,
+                            slot_y -| pane.y,
+                            slot_y_px,
+                            -50,
+                            pl.w,
+                            focused,
+                            label_txt,
+                            eff_st,
+                        );
+                    },
+                }
+            }
+        }
+    }
 }
 
 fn paneHasScrollbackAbove(pane: *const Pane) bool {

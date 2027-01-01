@@ -93,6 +93,7 @@ pub const IpcConnection = ipc.Connection;
 pub const Config = config.Config;
 pub const FloatDef = config.FloatDef;
 pub const FloatStyle = config.FloatStyle;
+pub const FloatBorderSlot = config.FloatBorderSlot;
 pub const FloatStylePosition = config.FloatStylePosition;
 pub const BorderColor = config.BorderColor;
 pub const SplitStyle = config.SplitStyle;

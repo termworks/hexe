@@ -276,11 +276,16 @@ pub const MuxConfigBuilder = struct {
         return r;
     }
 
-    /// Helper: Deep copy a FloatStyle. Nothing in it is heap-owned any more --
-    /// the title's content comes from the painter -- so this is a plain copy.
     fn duplicateFloatStyle(style: config.FloatStyle, allocator: std.mem.Allocator) !config.FloatStyle {
-        _ = allocator;
-        return style;
+        var out = style;
+        out.slots = @splat(null);
+        errdefer out.deinit(allocator);
+        for (style.slots, 0..) |slot_opt, i| {
+            if (slot_opt) |slot| {
+                out.slots[i] = try slot.clone(allocator);
+            }
+        }
+        return out;
     }
 
     /// Record one plugin. Strings are copied: the Lua values they came from are
