@@ -356,6 +356,13 @@ fn handlePopConfirm(state: *State, fd: posix.fd_t, payload_len: u32, buffer: []u
     defer payload.deinit(state.allocator);
 
     const target = resolvePopupTarget(state, payload.uuid);
+    if (target.scope == .pane) {
+        if (target.pane) |tp| {
+            if (state.dnd_drop.pending_confirm.active and std.mem.eql(u8, &state.dnd_drop.pending_confirm.pane_uuid, &tp.uuid)) {
+                state.dnd_drop.pending_confirm.clear(state.allocator);
+            }
+        }
+    }
 
     const confirm_cfg = switch (target.scope) {
         .pane => state.pop_config.pane.confirm,

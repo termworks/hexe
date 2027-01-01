@@ -1224,15 +1224,20 @@ pub fn reattachSessionDetailed(self: anytype, session_id_prefix: []const u8) Rea
         const target = self.view.float_views.items[idx];
         self.rememberFloatingFocus(target);
         state_sync.sendFocusEventToPane(self, target, if (self.host_focused) .gained else .lost);
+        @import("pane_output.zig").syncOuterRemoteSession(target, self.allocator);
     } else if (self.view.tab_views.items.len > 0) {
         self.cursor_needs_restore = true;
         if (self.currentLayout().getFocusedPane()) |tiled| {
             tiled.focused = true;
             self.runtime.setFocusedPaneUuid(tiled.uuid);
             state_sync.sendFocusEventToPane(self, tiled, if (self.host_focused) .gained else .lost);
+            @import("pane_output.zig").syncOuterRemoteSession(tiled, self.allocator);
         } else {
             self.runtime.setFocusedPaneUuid(null);
+            @import("pane_output.zig").clearOuterRemoteSession();
         }
+    } else {
+        @import("pane_output.zig").clearOuterRemoteSession();
     }
 
     self.renderer.invalidate();
@@ -1326,6 +1331,7 @@ pub fn applySessionSnapshot(self: anytype) bool {
     if (self.isSearchActive()) self.exitSearchMode();
     if (self.isCopyModeActive()) self.exitCopyMode();
     self.mouse_drag = .none;
+    self.overlays.hideResizeInfo();
 
     var existing_views = ExistingPaneViews.init(self.allocator);
     defer {
@@ -1443,15 +1449,20 @@ pub fn applySessionSnapshot(self: anytype) bool {
         const target = self.view.float_views.items[idx];
         self.rememberFloatingFocus(target);
         state_sync.sendFocusEventToPane(self, target, if (self.host_focused) .gained else .lost);
+        @import("pane_output.zig").syncOuterRemoteSession(target, self.allocator);
     } else if (self.view.tab_views.items.len > 0) {
         self.cursor_needs_restore = true;
         if (self.currentLayout().getFocusedPane()) |tiled| {
             tiled.focused = true;
             self.runtime.setFocusedPaneUuid(tiled.uuid);
             state_sync.sendFocusEventToPane(self, tiled, if (self.host_focused) .gained else .lost);
+            @import("pane_output.zig").syncOuterRemoteSession(tiled, self.allocator);
         } else {
             self.runtime.setFocusedPaneUuid(null);
+            @import("pane_output.zig").clearOuterRemoteSession();
         }
+    } else {
+        @import("pane_output.zig").clearOuterRemoteSession();
     }
 
     self.renderer.invalidate();

@@ -292,6 +292,7 @@ pub fn cleanupDeadSplits(state: *State, dead_splits: *std.ArrayList([32]u8)) voi
                 state.exit_intent_deadline_ms = 0;
                 state.running = false;
             } else if (state.config.confirm_on_exit and state.pending_action == null) {
+                @import("pane_output.zig").clearOuterRemoteSession();
                 state.exit_from_shell_death = true;
                 if (!state.showConfirmOrNotify(.exit, "Shell exited. Close terminal session?")) {
                     state.exit_from_shell_death = false;

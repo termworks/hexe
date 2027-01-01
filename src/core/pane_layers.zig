@@ -1027,9 +1027,37 @@ pub const PaneLayerStore = struct {
         }
     }
 
+    fn nextEscapedSemi(s: []const u8, pos: *usize) ?[]const u8 {
+        if (pos.* > s.len) return null;
+        if (pos.* == s.len) {
+            pos.* = s.len + 1;
+            return "";
+        }
+        const start = pos.*;
+        var i = start;
+        var esc = false;
+        while (i < s.len) : (i += 1) {
+            const c = s[i];
+            if (esc) {
+                esc = false;
+                continue;
+            }
+            if (c == '\\') {
+                esc = true;
+                continue;
+            }
+            if (c == ';') {
+                pos.* = i + 1;
+                return s[start..i];
+            }
+        }
+        pos.* = s.len + 1;
+        return s[start..s.len];
+    }
+
     pub fn applyOsc44600(self: *PaneLayerStore, params: []const u8, in_alt: bool) bool {
-        var it = std.mem.splitScalar(u8, params, ';');
-        const op = std.mem.trim(u8, it.next() orelse return false, " \t");
+        var pos: usize = 0;
+        const op = std.mem.trim(u8, nextEscapedSemi(params, &pos) orelse return false, " \t");
         const tbl = self.table(in_alt);
         if (std.ascii.eqlIgnoreCase(op, "set")) {
             var target_layer: []const u8 = "";
@@ -1038,7 +1066,7 @@ pub const PaneLayerStore = struct {
             var parent_v: []const u8 = "";
             var extra_buf: [160]u8 = undefined;
             var extra_w = std.Io.Writer.fixed(&extra_buf);
-            while (it.next()) |kv| {
+            while (nextEscapedSemi(params, &pos)) |kv| {
                 const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
                 const k = std.mem.trim(u8, kv[0..eq], " \t");
                 const v = std.mem.trim(u8, kv[eq + 1 ..], " \t");
@@ -1069,7 +1097,7 @@ pub const PaneLayerStore = struct {
         }
         if (std.ascii.eqlIgnoreCase(op, "del")) {
             var target_id: []const u8 = "";
-            while (it.next()) |kv| {
+            while (nextEscapedSemi(params, &pos)) |kv| {
                 const eq = std.mem.indexOfScalar(u8, kv, '=') orelse continue;
                 const k = std.mem.trim(u8, kv[0..eq], " \t");
                 const v = std.mem.trim(u8, kv[eq + 1 ..], " \t");

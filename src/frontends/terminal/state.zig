@@ -1055,6 +1055,7 @@ pub const State = struct {
         var io_buf: [256]u8 = undefined;
         var writer = stdout.writerStreaming(core.compat.io(), &io_buf);
         self.renderer.vx.copyToSystemClipboard(&writer.interface, bytes, self.allocator) catch return;
+        writer.interface.flush() catch return;
         self.notifications.showFor("Copied selection", 1200);
         self.overlay_engine.noteYank(self, pane, bytes.len, core.compat.milliTimestamp());
     }
@@ -1209,19 +1210,32 @@ pub const State = struct {
         if (self.isSearchActive()) self.exitSearchMode();
         if (self.isCopyModeActive()) self.exitCopyMode();
 
+        if (self.dnd_drop.pending_confirm.active and std.mem.eql(u8, &self.dnd_drop.pending_confirm.pane_uuid, &pane_uuid)) {
+            self.dnd_drop.pending_confirm.clear(self.allocator);
+        }
+        if (self.dnd_drop.hover_pane_uuid) |hu| {
+            if (std.mem.eql(u8, &hu, &pane_uuid)) self.dnd_drop.hover_pane_uuid = null;
+        }
+        if (pane_output.activeDragOutPaneUuid()) |du| {
+            if (std.mem.eql(u8, &du, &pane_uuid)) pane_output.setDragOutPaneUuid(null);
+        }
+
         switch (self.mouse_drag) {
             .float_move => |drag| {
                 if (std.mem.eql(u8, &drag.uuid, &pane_uuid)) {
                     self.mouse_drag = .none;
+                    self.overlays.hideResizeInfo();
                 }
             },
             .float_resize => |drag| {
                 if (std.mem.eql(u8, &drag.uuid, &pane_uuid)) {
                     self.mouse_drag = .none;
+                    self.overlays.hideResizeInfo();
                 }
             },
             .split_resize => {
                 self.mouse_drag = .none;
+                self.overlays.hideResizeInfo();
             },
             .none => {},
         }
@@ -2677,6 +2691,7 @@ pub const State = struct {
             self.rollbackNewReplacementPane(new_pane_uuid, rollback, rollback_context);
             return false;
         };
+        if (pane.focused) pane_output.syncOuterRemoteSession(pane, self.allocator);
         // Rekey local layout/UI/zoom maps from old_pane_uuid -> new_pane_uuid
         // so splits, zoom, and float UI stay consistent immediately (not only
         // after an async SES snapshot rebuild).

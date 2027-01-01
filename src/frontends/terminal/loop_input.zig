@@ -281,6 +281,10 @@ pub fn requestHostClipboard(state: *State) bool {
         state.pending_clipboard_refresh = false;
         return false;
     };
+    writer.interface.flush() catch {
+        state.pending_clipboard_refresh = false;
+        return false;
+    };
     return true;
 }
 

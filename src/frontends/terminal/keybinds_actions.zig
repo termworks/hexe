@@ -550,6 +550,11 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
                 state.needs_render = true;
                 return true;
             };
+            writer.interface.flush() catch {
+                state.notifications.showFor("Clipboard copy failed", 1200);
+                state.needs_render = true;
+                return true;
+            };
 
             state.notifications.showFor("Copied selection", 1200);
             state.overlay_engine.noteYank(state, p, bytes.len, core.compat.milliTimestamp());
@@ -561,6 +566,11 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
             var buf: [256]u8 = undefined;
             var writer = stdout.writerStreaming(core.compat.io(), &buf);
             state.renderer.vx.requestSystemClipboard(&writer.interface) catch {
+                state.notifications.showFor("Clipboard request failed", 1200);
+                state.needs_render = true;
+                return true;
+            };
+            writer.interface.flush() catch {
                 state.notifications.showFor("Clipboard request failed", 1200);
                 state.needs_render = true;
                 return true;
@@ -580,6 +590,11 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
                 "hexe";
 
             state.renderer.vx.notify(&writer.interface, "hexe", body) catch {
+                state.notifications.showFor("Notification send failed", 1200);
+                state.needs_render = true;
+                return true;
+            };
+            writer.interface.flush() catch {
                 state.notifications.showFor("Notification send failed", 1200);
                 state.needs_render = true;
                 return true;
@@ -662,6 +677,11 @@ fn dispatchHostSurfaceAction(state: *State, action: frontend_core.HostSurfaceAct
             var writer_buf: [256]u8 = undefined;
             var writer = stdout.writerStreaming(core.compat.io(), &writer_buf);
             state.renderer.vx.copyToSystemClipboard(&writer.interface, output, state.allocator) catch {
+                state.notifications.showFor("Clipboard copy failed", 1200);
+                state.needs_render = true;
+                return true;
+            };
+            writer.interface.flush() catch {
                 state.notifications.showFor("Clipboard copy failed", 1200);
                 state.needs_render = true;
                 return true;

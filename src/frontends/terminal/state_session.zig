@@ -143,9 +143,11 @@ pub fn applyLayoutDef(self: anytype, layout: *const LayoutDef) !void {
 }
 
 fn clearCurrentSessionBeforeReplace(self: anytype) void {
+    @import("pane_output.zig").clearOuterRemoteSession();
     if (self.isSearchActive()) self.exitSearchMode();
     if (self.isCopyModeActive()) self.exitCopyMode();
     self.mouse_drag = .none;
+    self.overlays.hideResizeInfo();
     self.mouse_selection.clear();
 
     // Remove floating panes (killing pods and clearing local + SES float state).

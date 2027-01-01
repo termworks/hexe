@@ -408,6 +408,7 @@ pub const Pane = struct {
         // parked on entry nor restored on exit.
         self.osc_consumer.reset();
         self.osc_notifications.clearRetainingCapacity();
+        self.knot_sessions.clear(self.allocator);
         self.osc_progress = .{};
         self.osc_progress_changed = false;
         self.host_color_query_len = 0;
