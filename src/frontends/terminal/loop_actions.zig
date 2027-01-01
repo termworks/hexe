@@ -864,6 +864,7 @@ pub fn setNamedFloat(state: *State, float_def: *const core.LayoutFloatDef, want:
     state.mouse_selection.clear();
     state.clearFloatRename();
     state.mouse_drag = .none;
+    state.overlays.hideResizeInfo();
 
     // Get current directory from ACTUALLY focused pane (float or split).
     // For per-CWD floats, an already-focused float carries the *origin* CWD

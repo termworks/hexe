@@ -417,7 +417,17 @@ pub fn renderTo(state: *State, stdout: std.Io.File) !void {
         if (state.popups.getActivePopup()) |popup| {
             popup_render.draw(renderer, popup, &state.pop_config.carrier, state.term_width, state.term_height);
         }
-        try render_vx.renderFrame(&renderer.vx, stdout, CursorInfo{}, state.force_full_render);
+        try render_vx.renderFrameWithLayers(
+            &renderer.vx,
+            stdout,
+            CursorInfo{},
+            state.force_full_render,
+            &.{},
+            0,
+            &state.status_layers,
+            &state.pane_layer_proxy,
+            state.outer_ext_caps,
+        );
         state.force_full_render = false;
         return;
     }

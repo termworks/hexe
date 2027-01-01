@@ -154,7 +154,9 @@ pub fn buildContext(
     if (state.activeFloatingIndex()) |idx| {
         if (idx < state.view.float_views.items.len) {
             const fp = state.view.float_views.items[idx];
-            if (ctx.cwd == null) ctx.cwd = state.paneRealCwd(fp);
+            if (state.paneRealCwd(fp)) |live_cwd| {
+                if (live_cwd.len > 0) ctx.cwd = live_cwd;
+            }
             ctx.alt_screen = fp.vt.inAltScreen();
             ctx.title = state.paneFloatTitle(fp) orelse state.paneName(fp.uuid);
             ctx.adhoc_float = state.paneFloatKey(fp) == 0;
@@ -163,7 +165,9 @@ pub fn buildContext(
             applyProgress(&ctx, fp);
         }
     } else if (state.currentLayout().getFocusedPane()) |pane| {
-        if (ctx.cwd == null) ctx.cwd = state.paneRealCwd(pane);
+        if (state.paneRealCwd(pane)) |live_cwd| {
+            if (live_cwd.len > 0) ctx.cwd = live_cwd;
+        }
         ctx.alt_screen = pane.vt.inAltScreen();
         ctx.title = state.paneName(pane.uuid);
         ctx.pane_status = pane.status_state.status.toString();

@@ -94,6 +94,9 @@ pub fn updateOverlaysPopupsAndKeyTimers(state: *State, now_ms: i64) void {
             }
             if (pane.*.updatePopups()) {
                 state.needs_render = true;
+                if (!pane.*.popups.isBlocked() and state.dnd_drop.pending_confirm.active and std.mem.eql(u8, &state.dnd_drop.pending_confirm.pane_uuid, &pane.*.uuid)) {
+                    state.dnd_drop.pending_confirm.clear(state.allocator);
+                }
                 if (state.pending_pop_response and state.pending_pop_scope == .pane) {
                     if (state.pending_pop_pane) |pending_pane| {
                         if (pending_pane == pane.* and !pane.*.popups.isBlocked()) {
@@ -113,6 +116,9 @@ pub fn updateOverlaysPopupsAndKeyTimers(state: *State, now_ms: i64) void {
         // Update PANE realm popups (check for timeout).
         if (pane.updatePopups()) {
             state.needs_render = true;
+            if (!pane.popups.isBlocked() and state.dnd_drop.pending_confirm.active and std.mem.eql(u8, &state.dnd_drop.pending_confirm.pane_uuid, &pane.uuid)) {
+                state.dnd_drop.pending_confirm.clear(state.allocator);
+            }
             // Check if a popup timed out and we need to send response.
             if (state.pending_pop_response and state.pending_pop_scope == .pane) {
                 if (state.pending_pop_pane) |pending_pane| {

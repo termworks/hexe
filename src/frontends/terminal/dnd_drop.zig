@@ -6,6 +6,8 @@ const core = @import("core");
 const State = @import("state.zig").State;
 const Pane = @import("pane.zig").Pane;
 const loop_mouse = @import("loop_mouse.zig");
+const float_util = @import("float_util.zig");
+const pane_output = @import("pane_output.zig");
 
 const MAX_PARTIAL_OSC_BYTES: usize = 16 * 1024;
 const MAX_RX_PAYLOAD_BYTES: usize = 1024 * 1024;
@@ -55,6 +57,19 @@ pub const CopyJob = struct {
     }
 };
 
+const ReapPoll = enum { running, done };
+
+fn waitpidNonBlockStatus(pid: posix.pid_t) ReapPoll {
+    var status: i32 = 0;
+    while (true) {
+        const rc = std.os.linux.waitpid(pid, &status, posix.W.NOHANG);
+        const e = std.os.linux.errno(rc);
+        if (e == .INTR) continue;
+        if (e != .SUCCESS) return .done;
+        return if (rc == 0) .running else .done;
+    }
+}
+
 pub const ActiveTransfer = struct {
     active: bool = false,
     pane_uuid: [32]u8 = @splat(0),
@@ -77,6 +92,10 @@ pub const ActiveTransfer = struct {
     ui_visible: bool = false,
 
     pub fn clear(self: *ActiveTransfer, allocator: std.mem.Allocator) void {
+        self.clearWithReap(allocator, null);
+    }
+
+    pub fn clearWithReap(self: *ActiveTransfer, allocator: std.mem.Allocator, dnd: ?*DndDropState) void {
         if (self.child) |*c| {
             if (c.stderr) |*ef| {
                 ef.close(core.compat.io());
@@ -84,7 +103,14 @@ pub const ActiveTransfer = struct {
             }
             if (c.id) |pid| {
                 _ = posix.kill(pid, posix.SIG.TERM) catch {};
-                _ = core.compat.waitpid(pid, posix.W.NOHANG);
+                if (waitpidNonBlockStatus(pid) == .running) {
+                    if (dnd) |d| {
+                        d.queueReap(pid);
+                    } else {
+                        _ = posix.kill(pid, posix.SIG.KILL) catch {};
+                        _ = core.compat.waitpid(pid, 0);
+                    }
+                }
                 c.id = null;
             }
             self.child = null;
@@ -125,6 +151,8 @@ pub const ActiveTransfer = struct {
 pub const DndDropState = struct {
     allocator: std.mem.Allocator,
     partial_osc: std.ArrayList(u8) = .empty,
+    discarding_osc: bool = false,
+    discard_prev_esc: bool = false,
     rx_buf: std.ArrayList(u8) = .empty,
     drop_pending: bool = false,
     drop_x: u16 = 0,
@@ -132,6 +160,9 @@ pub const DndDropState = struct {
     hover_pane_uuid: ?[32]u8 = null,
     pending_confirm: PendingConfirm = .{},
     active_xfer: ActiveTransfer = .{},
+    reap_pids: [8]posix.pid_t = @splat(0),
+    reap_deadlines: [8]i64 = @splat(0),
+    reap_len: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator) DndDropState {
         return .{ .allocator = allocator };
@@ -142,6 +173,53 @@ pub const DndDropState = struct {
         self.rx_buf.deinit(self.allocator);
         self.pending_confirm.deinit(self.allocator);
         self.active_xfer.deinit(self.allocator);
+        for (self.reap_pids[0..self.reap_len]) |pid| {
+            if (pid > 0) {
+                _ = posix.kill(pid, posix.SIG.KILL) catch {};
+                _ = core.compat.waitpid(pid, 0);
+            }
+        }
+        self.reap_len = 0;
+    }
+
+    pub fn queueReap(self: *DndDropState, pid: posix.pid_t) void {
+        if (pid <= 0) return;
+        const deadline = core.compat.milliTimestamp() + 2000;
+        if (self.reap_len < self.reap_pids.len) {
+            self.reap_pids[self.reap_len] = pid;
+            self.reap_deadlines[self.reap_len] = deadline;
+            self.reap_len += 1;
+            return;
+        }
+        _ = posix.kill(pid, posix.SIG.KILL) catch {};
+        _ = core.compat.waitpid(pid, 0);
+    }
+
+    pub fn pollReap(self: *DndDropState) void {
+        if (self.reap_len == 0) return;
+        const now_ms = core.compat.milliTimestamp();
+        var i: usize = 0;
+        while (i < self.reap_len) {
+            const pid = self.reap_pids[i];
+            if (waitpidNonBlockStatus(pid) == .done) {
+                self.reap_len -= 1;
+                self.reap_pids[i] = self.reap_pids[self.reap_len];
+                self.reap_deadlines[i] = self.reap_deadlines[self.reap_len];
+                continue;
+            }
+            if (now_ms >= self.reap_deadlines[i]) {
+                posix.kill(pid, posix.SIG.KILL) catch |err| {
+                    if (err == error.ProcessNotFound) {
+                        self.reap_len -= 1;
+                        self.reap_pids[i] = self.reap_pids[self.reap_len];
+                        self.reap_deadlines[i] = self.reap_deadlines[self.reap_len];
+                        continue;
+                    }
+                };
+                self.reap_deadlines[i] = now_ms + 500;
+            }
+            i += 1;
+        }
     }
 
     pub fn resetDrop(self: *DndDropState) void {
@@ -150,7 +228,7 @@ pub const DndDropState = struct {
     }
 
     pub fn hasActiveTransfer(self: *const DndDropState) bool {
-        return self.active_xfer.active;
+        return self.active_xfer.active or self.reap_len > 0;
     }
 };
 
@@ -310,7 +388,37 @@ pub fn consumeOuterOsc72(state: *State, raw_inp: []const u8) ConsumeResult {
         inp = buf;
     }
 
+    var start_i: usize = 0;
+    var discarded_prefix = false;
+    if (state.dnd_drop.discarding_osc) {
+        discarded_prefix = true;
+        while (start_i < inp.len) : (start_i += 1) {
+            const b = inp[start_i];
+            if (b == 0x07) {
+                state.dnd_drop.discarding_osc = false;
+                state.dnd_drop.discard_prev_esc = false;
+                start_i += 1;
+                break;
+            }
+            if (state.dnd_drop.discard_prev_esc and b == '\\') {
+                state.dnd_drop.discarding_osc = false;
+                state.dnd_drop.discard_prev_esc = false;
+                start_i += 1;
+                break;
+            }
+            state.dnd_drop.discard_prev_esc = (b == 0x1b);
+        }
+        if (state.dnd_drop.discarding_osc or start_i >= inp.len) {
+            return .{ .bytes = &[_]u8{} };
+        }
+        inp = inp[start_i..];
+    }
+
     if (std.mem.indexOf(u8, inp, prefix) == null) {
+        if (discarded_prefix) {
+            const rem = state.allocator.dupe(u8, inp) catch return .{ .bytes = &[_]u8{} };
+            return .{ .bytes = rem, .owned = rem };
+        }
         if (combined) |c| {
             combined = null;
             return .{ .bytes = c, .owned = c };
@@ -320,7 +428,7 @@ pub fn consumeOuterOsc72(state: *State, raw_inp: []const u8) ConsumeResult {
 
     const out = state.allocator.alloc(u8, inp.len) catch return .{ .bytes = raw_inp };
     var out_i: usize = 0;
-    var consumed_any = false;
+    var consumed_any = discarded_prefix;
     var i: usize = 0;
     while (i < inp.len) {
         const rest = inp[i..];
@@ -344,6 +452,13 @@ pub fn consumeOuterOsc72(state: *State, raw_inp: []const u8) ConsumeResult {
                 continue;
             } else if (rest.len < MAX_PARTIAL_OSC_BYTES) {
                 state.dnd_drop.partial_osc.appendSlice(state.allocator, rest) catch {};
+                consumed_any = true;
+                break;
+            } else {
+                state.dnd_drop.discarding_osc = true;
+                state.dnd_drop.discard_prev_esc = rest[rest.len - 1] == 0x1b;
+                state.dnd_drop.resetDrop();
+                core.compat.stdoutWriteAll("\x1b]72;t=r:o=0\x1b\\") catch {};
                 consumed_any = true;
                 break;
             }
@@ -382,9 +497,23 @@ fn sendLeaveToHoveredPane(state: *State) void {
     }
 }
 
+fn forwardOsc72ToDragPane(state: *State, body: []const u8) void {
+    const uuid = pane_output.activeDragOutPaneUuid() orelse return;
+    const pane = state.findPaneByUuid(uuid) orelse {
+        pane_output.setDragOutPaneUuid(null);
+        return;
+    };
+    const seq = std.fmt.allocPrint(state.allocator, "\x1b]72;{s}\x1b\\", .{body}) catch return;
+    defer state.allocator.free(seq);
+    state.writePaneInput(pane, seq);
+}
+
 fn handleOsc72Body(state: *State, body: []const u8) void {
     const ev = parseOsc72Body(body);
     switch (ev.kind) {
+        'o' => {
+            forwardOsc72ToDragPane(state, body);
+        },
         'm' => {
             if (ev.x < 0 or ev.y < 0) {
                 sendLeaveToHoveredPane(state);
@@ -431,7 +560,10 @@ fn handleOsc72Body(state: *State, body: []const u8) void {
             } else |_| {}
         },
         'r', 'R' => {
-            if (!state.dnd_drop.drop_pending) return;
+            if (!state.dnd_drop.drop_pending) {
+                forwardOsc72ToDragPane(state, body);
+                return;
+            }
             if (ev.payload.len > 0) {
                 const decoded = decodeBase64Alloc(state.allocator, ev.payload) catch {
                     state.dnd_drop.resetDrop();
@@ -466,6 +598,8 @@ fn handleOsc72Body(state: *State, body: []const u8) void {
             core.compat.stdoutWriteAll(if (ok) "\x1b]72;t=r:o=1\x1b\\" else "\x1b]72;t=r:o=0\x1b\\") catch {};
         },
         'e', 'E', 'k' => {
+            forwardOsc72ToDragPane(state, body);
+            pane_output.setDragOutPaneUuid(null);
             sendLeaveToHoveredPane(state);
             state.dnd_drop.resetDrop();
         },
@@ -557,6 +691,36 @@ fn finishDropPayload(state: *State, raw: []const u8, drop_x: u16, drop_y: u16) b
             return true;
         }
     }
+
+    var will_copy = false;
+    for (items.items) |it| {
+        var sk_opt = core.knot_session.parseKnotUri(state.allocator, it) catch null;
+        defer if (sk_opt) |*sk| sk.deinit(state.allocator);
+        const it_did: ?[]const u8 = if (sk_opt) |sk| sk.did else null;
+        const it_path: []const u8 = if (sk_opt) |sk| sk.path else it;
+        const it_route = core.knot_session.classifyRoute(it_did, dst_did);
+        switch (it_route) {
+            .remote_to_local, .local_to_remote, .remote_to_remote => {
+                will_copy = true;
+                break;
+            },
+            .local => {
+                if (!target_pane.vt.dnd_accepting) {
+                    if (dst_pwd) |pwd| {
+                        if (isLocalDir(pwd) and !sameParentDir(it_path, pwd)) {
+                            will_copy = true;
+                            break;
+                        }
+                    }
+                }
+            },
+            .same_remote => {},
+        }
+    }
+    if (!will_copy) {
+        return startAsyncDelivery(state, target_pane, items.items, local_x, local_y, false);
+    }
+
     const sub: []const u8 = switch (route) {
         .local => "local copy",
         .same_remote => "same host",
@@ -650,6 +814,19 @@ fn uikitEscapeAppend(alloc: std.mem.Allocator, out: *std.ArrayList(u8), s: []con
     }
 }
 
+fn isPaneVisibleOnActiveTab(state: *State, pane: *Pane) bool {
+    if (state.view.tab_views.items.len == 0) return false;
+    if (state.currentLayout().splits.get(pane.uuid) != null) {
+        if (state.zoomed_pane_uuid) |zu| return std.mem.eql(u8, &zu, &pane.uuid);
+        return true;
+    }
+    const active_tab = state.activeTabIndex();
+    for (state.view.float_views.items) |fp| {
+        if (fp == pane) return float_util.isFloatRenderableOnTab(state, fp, active_tab);
+    }
+    return false;
+}
+
 fn renderProgressUi(state: *State) void {
     const xfer = &state.dnd_drop.active_xfer;
     if (!xfer.active or xfer.cur_idx >= xfer.jobs.items.len) return;
@@ -684,10 +861,22 @@ fn renderProgressUi(state: *State) void {
 
     if (state.outer_ext_caps.has_44600) {
         const pane = state.findPaneByUuid(xfer.pane_uuid);
-        const bx: u16 = if (pane) |p| p.x else 0;
-        const by: u16 = if (pane) |p| p.y else 0;
-        const bw: u16 = if (pane) |p| p.width else state.term_width;
-        const bh: u16 = if (pane) |p| p.height else state.term_height;
+        const pane_vis = if (pane) |p| isPaneVisibleOnActiveTab(state, p) else false;
+        if (!pane_vis) {
+            var osc9_buf: [32]u8 = undefined;
+            const osc9 = if (has_exact)
+                std.fmt.bufPrint(&osc9_buf, "\x1b]9;4;1;{d}\x1b\\", .{pct}) catch ""
+            else
+                "\x1b]9;4;3;0\x1b\\";
+            core.compat.stdoutWriteAll("\x1b]44600;del;id=hexe_dnd_prog_bar;anim=0\x1b\\\x1b]44600;del;id=hexe_dnd_prog_card;anim=0\x1b\\") catch {};
+            if (osc9.len > 0) core.compat.stdoutWriteAll(osc9) catch {};
+            return;
+        }
+        const p = pane.?;
+        const bx: u16 = p.x;
+        const by: u16 = p.y;
+        const bw: u16 = p.width;
+        const bh: u16 = p.height;
 
         const cw: u16 = @min(@max(@as(u16, 26), bw -| 4), 48);
         const ch: u16 = 5;
@@ -849,6 +1038,7 @@ fn drainStderrProgress(state: *State) bool {
 
 /// Poll in-flight async copy jobs, update progress slider, and finalize when done.
 pub fn tick(state: *State) void {
+    state.dnd_drop.pollReap();
     const xfer = &state.dnd_drop.active_xfer;
     if (!xfer.active) return;
 
@@ -885,7 +1075,7 @@ pub fn tick(state: *State) void {
             child.id = null;
         } else if (now_ms - xfer.started_ms > XFER_TIMEOUT_MS) {
             _ = posix.kill(pid, posix.SIG.TERM) catch {};
-            _ = core.compat.waitpid(pid, posix.W.NOHANG);
+            if (waitpidNonBlockStatus(pid) == .running) state.dnd_drop.queueReap(pid);
             child.id = null;
             finished = true;
             ok = false;
@@ -970,7 +1160,7 @@ fn finishActiveTransfer(state: *State) void {
         }
     }
 
-    xfer.clear(state.allocator);
+    xfer.clearWithReap(state.allocator, &state.dnd_drop);
 }
 
 fn isLocalDir(path: []const u8) bool {
@@ -992,7 +1182,7 @@ pub fn startAsyncDelivery(
     if (paths.len == 0) return false;
 
     clearProgressUi(state);
-    state.dnd_drop.active_xfer.clear(state.allocator);
+    state.dnd_drop.active_xfer.clearWithReap(state.allocator, &state.dnd_drop);
 
     var direct_owned: std.ArrayList([]u8) = .empty;
     defer {
@@ -1094,6 +1284,12 @@ pub fn startAsyncDelivery(
                             if (pwd.len > 0 and pwd[0] == '/') {
                                 const sep: []const u8 = if (pwd[pwd.len - 1] == '/') "" else "/";
                                 break :blk_r std.fmt.allocPrint(state.allocator, "{s}{s}{s}", .{ pwd, sep, bname }) catch continue;
+                            }
+                        }
+                        if (dst_ks) |k| {
+                            if (k.home.len > 0 and k.home[0] == '/') {
+                                const sep: []const u8 = if (k.home[k.home.len - 1] == '/') "" else "/";
+                                break :blk_r std.fmt.allocPrint(state.allocator, "{s}{s}{s}", .{ k.home, sep, bname }) catch continue;
                             }
                         }
                     }

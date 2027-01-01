@@ -188,6 +188,7 @@ pub const StatusLayerState = struct {
         uikit_chrome: regions.LayerChrome = .{},
         pills: [regions.MAX_PILLS]regions.PillChrome = undefined,
         pill_count: usize = 0,
+        prev_pill_count: usize = 0,
         row_hashes: [MAX_DIFF_ROWS]u64 = @splat(0),
         ansi: std.ArrayList(u8) = .empty,
     };
@@ -280,6 +281,7 @@ pub const StatusLayerState = struct {
                 slot.last_kitty_caps = false;
                 slot.has_kitty_on_layer = false;
                 slot.pending_kitty = false;
+                slot.prev_pill_count = 0;
                 return slot;
             }
         }
@@ -1438,6 +1440,11 @@ pub const StatusLayerState = struct {
                 if (slot.has_kitty_on_layer) {
                     try writer.print("\x1b]44201;use;layer={s}\x1b\\\x1b_Ga=d,d=a,q=2;\x1b\\\x1b]44201;end\x1b\\", .{slot.name.slice()});
                 }
+                if (caps.has_44300 and slot.prev_pill_count > 0) {
+                    for (0..slot.prev_pill_count) |pi| {
+                        try writer.print("\x1b]44300;del;id={s}_p{d}\x1b\\", .{ slot.name.slice(), pi });
+                    }
+                }
                 try writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()});
                 slot.active = false;
                 slot.has_divider = false;
@@ -1456,6 +1463,8 @@ pub const StatusLayerState = struct {
                 slot.was_overflow_top = false;
                 slot.prev_parent_44200 = false;
                 slot.prev_isolate = false;
+                slot.pill_count = 0;
+                slot.prev_pill_count = 0;
                 slot.name = .{};
             }
         }
@@ -1643,12 +1652,12 @@ pub const StatusLayerState = struct {
                         if (caps.has_44104 and slot.has_divider_row) {
                             try writer.print(
                                 "\x1b]44104;span;layer={s};x={d};y={d};len={d};pos=mid;h=12;bg=bg;a=100\x1b\\",
-                                .{ name, slot.x, slot.y + 1, slot.width },
+                                .{ name, gx, gy + 1, slot.width },
                             );
                         } else if (caps.has_44103 or caps.has_44600) {
                             try writer.print(
                                 "\x1b]44103;hline;layer={s};x={d};y={d};len={d};edge=b;color=bg;alpha=100;px=2\x1b\\",
-                                .{ name, slot.x, slot.y, slot.width },
+                                .{ name, gx, gy, slot.width },
                             );
                         }
                     }
@@ -1684,7 +1693,12 @@ pub const StatusLayerState = struct {
             }
         }
 
-        if (caps.has_44300 and slot.pill_count > 0) {
+        if (caps.has_44300) {
+            if (slot.prev_pill_count > slot.pill_count) {
+                for (slot.pill_count..slot.prev_pill_count) |pi| {
+                    try writer.print("\x1b]44300;del;id={s}_p{d}\x1b\\", .{ name, pi });
+                }
+            }
             for (slot.pills[0..slot.pill_count], 0..) |p, pi| {
                 try writer.print(
                     "\x1b]44300;rect;id={s}_p{d};layer={s};z=-1;pin=1;x={d};y={d};w={d};h={d};r={d};fa={d}",
@@ -1698,6 +1712,7 @@ pub const StatusLayerState = struct {
                 }
                 try writer.writeAll("\x1b\\");
             }
+            slot.prev_pill_count = slot.pill_count;
         }
 
         if (slot.has_cells and slot.cells_dirty) {
@@ -1737,11 +1752,39 @@ pub const StatusLayerState = struct {
         for (&self.slots) |*slot| {
             if (slot.active) {
                 had_any = true;
-                writer.print("\x1b]44200;free;layer={s}\x1b\\", .{slot.name.slice()}) catch {};
+                const lname = slot.name.slice();
+                if (slot.has_divider) {
+                    writer.print("\x1b]44103;clear;layer={s}\x1b\\", .{lname}) catch {};
+                    if (slot.has_divider_row) {
+                        writer.print("\x1b]44104;clear;layer={s}\x1b\\", .{lname}) catch {};
+                    }
+                }
+                if (slot.has_kitty_on_layer) {
+                    writer.print("\x1b]44201;use;layer={s}\x1b\\\x1b_Ga=d,d=a,q=2;\x1b\\\x1b]44201;end\x1b\\", .{lname}) catch {};
+                }
+                if (slot.prev_pill_count > 0) {
+                    for (0..slot.prev_pill_count) |pi| {
+                        writer.print("\x1b]44300;del;id={s}_p{d}\x1b\\", .{ lname, pi }) catch {};
+                    }
+                }
+                writer.print("\x1b]44200;free;layer={s}\x1b\\", .{lname}) catch {};
                 slot.active = false;
                 slot.pending = false;
                 slot.dirty = false;
+                slot.has_divider = false;
+                slot.has_divider_row = false;
+                slot.has_kitty_on_layer = false;
+                slot.pending_kitty = false;
+                slot.prev_parent_44200 = false;
+                slot.prev_isolate = false;
+                slot.pill_count = 0;
+                slot.prev_pill_count = 0;
                 slot.last_hash = 0;
+                slot.last_vt_gen = 0;
+                slot.last_hc_gen = 0;
+                slot.last_kitty_gen = 0;
+                slot.last_kitty_hash = 0;
+                slot.last_kitty_caps = false;
                 slot.name = .{};
             }
         }
@@ -1854,11 +1897,12 @@ test "StatusLayerState emits differential OSC 44200/44201/44300 and frees cleanl
     try st.flush(&out2.writer, caps);
     try std.testing.expectEqual(@as(usize, 0), out2.written().len);
 
-    // Dropping slot emits free.
+    // Dropping slot emits free and deletes stale 44300 pills.
     st.beginFrame();
     var out3: std.Io.Writer.Allocating = .init(alloc);
     defer out3.deinit();
     try st.flush(&out3.writer, caps);
+    try std.testing.expect(std.mem.indexOf(u8, out3.written(), "\x1b]44300;del;id=hexe.status.left_p0\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, out3.written(), "\x1b]44200;free;layer=hexe.status\x1b\\") != null);
     try std.testing.expect(std.mem.indexOf(u8, out3.written(), "\x1b]44200;free;layer=hexe.status.left\x1b\\") != null);
 }

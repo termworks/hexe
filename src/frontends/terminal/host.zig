@@ -436,6 +436,16 @@ pub const TerminalHost = struct {
         }, &loop, &loop_timer, &loop_resources);
     }
 
+    fn isRemoteHost() bool {
+        const vars = [_][:0]const u8{ "KNOT_SESSION", "SSH_CONNECTION", "SSH_TTY" };
+        for (vars) |v| {
+            if (core.compat.getenv(v)) |val| {
+                if (val.len > 0) return true;
+            }
+        }
+        return false;
+    }
+
     fn enterTerminalScreen(self: *TerminalHost) !void {
         const stdout = std.Io.File.stdout();
         var tty_init_buf: [1024]u8 = undefined;
@@ -444,7 +454,9 @@ pub const TerminalHost = struct {
         syncHostMargin(self.state, &tty_init.interface);
         try self.state.renderer.vx.setBracketedPaste(&tty_init.interface, true);
         try self.state.renderer.vx.setMouseMode(&tty_init.interface, true);
-        tty_init.interface.writeAll("\x1b]72;t=a;application/x-remote-uri-list application/x-knot-uri-list text/uri-list\x1b\\") catch {};
+        if (!isRemoteHost()) {
+            tty_init.interface.writeAll("\x1b]72;t=a;application/x-remote-uri-list application/x-knot-uri-list text/uri-list\x1b\\") catch {};
+        }
 
         // Probe outer terminal OSC 44000/44200/44600/44700 capabilities in-band (works over SSH).
         if (!core.outer_caps.OuterExtOscCaps.isDisabled()) {
@@ -479,8 +491,8 @@ pub const TerminalHost = struct {
         self.state.status_layers.freeAll(&tty_restore.interface);
         self.state.gesture_sync.clearAll(&tty_restore.interface, self.state.outer_ext_caps.has_44700);
         self.state.pane_layer_proxy.freeAll(&tty_restore.interface);
-        if (self.state.view.tab_views.items.len > 0) {
-            var split_it = self.state.currentLayout().splitIterator();
+        for (self.state.view.tab_views.items) |*tab| {
+            var split_it = tab.layout.splitIterator();
             while (split_it.next()) |pane| {
                 vt_bridge.freeCachedKittyImages(&pane.*.vt, &self.state.renderer.vx, &tty_restore.interface);
             }
@@ -490,7 +502,10 @@ pub const TerminalHost = struct {
         }
         // Ensure in-band resize mode is reset even if vaxis internal state
         // tracking missed setting it during capability query setup.
-        tty_restore.interface.writeAll("\x1b]72;t=A\x1b\\") catch {};
+        if (!isRemoteHost()) {
+            tty_restore.interface.writeAll("\x1b]72;t=A\x1b\\") catch {};
+        }
+        @import("pane_output.zig").clearOuterRemoteSession();
         dnd_drop.clearProgressUi(self.state);
         tty_restore.interface.writeAll("\x1b[?2048l") catch |err| {
             core.logging.logError("terminal", "failed to disable in-band resize mode on restore", err);

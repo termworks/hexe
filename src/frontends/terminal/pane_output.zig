@@ -7,9 +7,36 @@ const pane_respond = @import("pane_respond.zig");
 const host_colors = @import("host_colors.zig");
 
 var shared_outer_ext_caps: core.outer_caps.OuterExtOscCaps = .{};
+var shared_drag_out_pane_uuid: ?[32]u8 = null;
+var shared_outer_remote_session_pushed: bool = false;
 
 pub fn setOuterExtCaps(caps: core.outer_caps.OuterExtOscCaps) void {
     shared_outer_ext_caps = caps;
+}
+
+pub fn activeDragOutPaneUuid() ?[32]u8 {
+    return shared_drag_out_pane_uuid;
+}
+
+pub fn setDragOutPaneUuid(uuid: ?[32]u8) void {
+    shared_drag_out_pane_uuid = uuid;
+}
+
+pub fn syncOuterRemoteSession(pane: *const Pane, allocator: std.mem.Allocator) void {
+    if (!shared_outer_ext_caps.has_44401) return;
+    const has_active = pane.knot_sessions.active() != null;
+    if (!has_active and !shared_outer_remote_session_pushed) return;
+    if (pane.knot_sessions.formatOscReplace(allocator)) |kosc| {
+        defer allocator.free(kosc);
+        core.compat.stdoutWriteAll(kosc) catch {};
+        shared_outer_remote_session_pushed = has_active;
+    } else |_| {}
+}
+
+pub fn clearOuterRemoteSession() void {
+    if (!shared_outer_ext_caps.has_44401 or !shared_outer_remote_session_pushed) return;
+    core.compat.stdoutWriteAll("\x1b]44401;event;remote.session;{\"active\":false,\"replace\":true}\x1b\\") catch {};
+    shared_outer_remote_session_pushed = false;
 }
 
 fn writeResponse(self: *Pane, data: []const u8, comptime context: []const u8) void {
@@ -389,14 +416,31 @@ fn finishOsc(self: *Pane) void {
         consumeOsc(self, self.osc_buf.items);
         return;
     }
-    if (code == 7 or code == 72) {
+    if (code == 7) {
         feedVtOutput(self, self.osc_buf.items, cur.x, cur.y);
-        if (code == 72) {
-            const k72 = osc72Kind(self.osc_buf.items);
-            if (k72 != 'o' and k72 != 'p' and k72 != 'P' and k72 != 'e' and k72 != 'E') {
-                return;
+        return;
+    }
+    if (code == 72) {
+        const k72 = osc72Kind(self.osc_buf.items);
+        if (k72 == 'o' or k72 == 'p' or k72 == 'P' or k72 == 'e' or k72 == 'E' or k72 == 'k') {
+            if (self.backlog_replaying or !self.focused) return;
+            if (k72 == 'o' or k72 == 'p' or k72 == 'P') {
+                shared_drag_out_pane_uuid = self.uuid;
+            } else if (shared_drag_out_pane_uuid) |du| {
+                if (std.mem.eql(u8, &du, &self.uuid)) shared_drag_out_pane_uuid = null;
             }
+            if (k72 == 'o') syncOuterRemoteSession(self, self.allocator);
+            core.compat.stdoutWriteAll(self.osc_buf.items) catch |err| {
+                core.logging.logError("terminal", "forward OSC 72 drag sequence to terminal stdout", err);
+            };
+            return;
         }
+        feedVtOutput(self, self.osc_buf.items, cur.x, cur.y);
+        return;
+    }
+    if ((code == 0 or code == 1 or code == 2) and !self.focused) {
+        feedVtOutput(self, self.osc_buf.items, cur.x, cur.y);
+        return;
     }
     if (!shouldPassthroughOsc(self.osc_buf.items)) {
         feedVtOutput(self, self.osc_buf.items, cur.x, cur.y);
@@ -412,12 +456,6 @@ fn finishOsc(self: *Pane) void {
         self.osc_expected_responses +|= 1;
     }
     if (hostColorInvalidation(self.osc_buf.items, code)) |invalidation| self.host_color_invalidation.merge(invalidation);
-    if (code == 72 and shared_outer_ext_caps.has_44401 and osc72Kind(self.osc_buf.items) == 'o') {
-        if (self.knot_sessions.formatOscReplace(self.allocator)) |kosc| {
-            defer self.allocator.free(kosc);
-            core.compat.stdoutWriteAll(kosc) catch {};
-        } else |_| {}
-    }
     core.compat.stdoutWriteAll(self.osc_buf.items) catch |err| {
         core.logging.logError("terminal", "forward OSC sequence to terminal stdout", err);
     };
@@ -473,10 +511,13 @@ fn consumeLayerOsc(self: *Pane, code: u32, seq: []const u8) void {
                 }
             },
             .allocated => |alloc| {
+                const use_bel = seq.len > 0 and seq[seq.len - 1] == 0x07;
+                const term = if (use_bel) "\x07" else "\x1b\\";
                 var rbuf: [96]u8 = undefined;
-                const reply = std.fmt.bufPrint(&rbuf, "\x1b]44200;ok;id={d};name={s}\x1b\\", .{
+                const reply = std.fmt.bufPrint(&rbuf, "\x1b]44200;alloc;id={d};name={s}{s}", .{
                     alloc.id,
                     alloc.name.slice(),
+                    term,
                 }) catch return;
                 writeResponse(self, reply, "OSC 44200 alloc response write failed");
             },
@@ -527,6 +568,8 @@ fn consumeUiKitOsc(self: *Pane, seq: []const u8) void {
     if (self.pane_layers.applyOsc44600(params, self.vt.inAltScreen())) {
         return;
     }
+    const verb = std.mem.trim(u8, if (std.mem.indexOfScalar(u8, trimmed, ';')) |s| trimmed[0..s] else trimmed, " \t");
+    if (std.ascii.eqlIgnoreCase(verb, "clear") or std.ascii.eqlIgnoreCase(verb, "reset")) return;
     if (shared_outer_ext_caps.has_44600) {
         core.compat.stdoutWriteAll(seq) catch {};
     }
@@ -615,11 +658,8 @@ fn consumeEventOsc(self: *Pane, seq: []const u8) void {
         .event => |ev| {
             if (self.backlog_replaying) return;
             if (std.mem.eql(u8, ev.topic, "remote.session") or std.mem.eql(u8, ev.topic, "knot.session")) {
-                if (self.knot_sessions.applyEvent(self.allocator, ev.payload) and self.focused and shared_outer_ext_caps.has_44401) {
-                    if (self.knot_sessions.formatOscReplace(self.allocator)) |kosc| {
-                        defer self.allocator.free(kosc);
-                        core.compat.stdoutWriteAll(kosc) catch {};
-                    } else |_| {}
+                if (self.knot_sessions.applyEvent(self.allocator, ev.payload) and self.focused) {
+                    syncOuterRemoteSession(self, self.allocator);
                 }
             }
             if (self.osc_events.items.len >= 32) {
@@ -833,12 +873,18 @@ fn shouldPassthroughOsc(seq: []const u8) bool {
 fn isOscQuery(seq: []const u8) bool {
     const code = parseOscCode(seq) orelse return false;
     if (!isQueryReplyOscCode(code)) return false;
-    return std.mem.indexOf(u8, seq, ";?") != null;
+    if (std.mem.indexOf(u8, seq, ";?") != null) return true;
+    if (code >= 44500 and code <= 44503) {
+        const params = oscParams(seq) orelse return false;
+        const trimmed = std.mem.trim(u8, params, " \t");
+        if (std.ascii.eqlIgnoreCase(trimmed, "ask")) return true;
+    }
+    return false;
 }
 
 fn isPassthroughOscCode(code: u32) bool {
-    // Window title / icon title / cwd updates.
-    if (code == 0 or code == 1 or code == 2 or code == 7) return true;
+    // Window title / icon title updates (OSC 7 CWD is owned by syncOuterCwd).
+    if (code == 0 or code == 1 or code == 2) return true;
 
     // Palette and dynamic-color control/query families. Keep this deliberately
     // broader than only OSC 4/10/11/12: terminals and TUIs use OSC 5, 13-19,

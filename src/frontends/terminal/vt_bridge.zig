@@ -535,7 +535,8 @@ fn encodeRowToLayerAnsi(
     var cur_x: usize = std.math.maxInt(usize);
     var has_style = false;
     var last_style: vaxis.Style = .{};
-    var active_link: []const u8 = "";
+    var active_link_uri: []const u8 = "";
+    var active_link_params: []const u8 = "";
 
     var src: usize = 0;
     var dst: usize = 0;
@@ -643,9 +644,10 @@ fn encodeRowToLayerAnsi(
         if (!is_sel and !is_direct_color and raw.style_id == 0 and !raw.hyperlink and
             (cp == 0 or cp == ' ') and cell_defaults.bg == null and !reverse_screen and block_bg == null)
         {
-            if (active_link.len > 0) {
+            if (active_link_uri.len > 0 or active_link_params.len > 0) {
                 out.appendSlice(alloc, "\x1b]8;;\x1b\\") catch return;
-                active_link = "";
+                active_link_uri = "";
+                active_link_params = "";
             }
             src += cell_width;
             dst += cell_width;
@@ -678,9 +680,10 @@ fn encodeRowToLayerAnsi(
             style.bg == .default and !style.reverse and
             style.ul_style == .off and !style.strikethrough)
         {
-            if (active_link.len > 0) {
+            if (active_link_uri.len > 0 or active_link_params.len > 0) {
                 out.appendSlice(alloc, "\x1b]8;;\x1b\\") catch return;
-                active_link = "";
+                active_link_uri = "";
+                active_link_params = "";
             }
             src += cell_width;
             dst += cell_width;
@@ -698,22 +701,29 @@ fn encodeRowToLayerAnsi(
             last_style = style;
             has_style = true;
         }
-        const cell_link_uri: []const u8 = if (raw.hyperlink)
-            (if (pin) |p| resolveCellLink(arena, p, @intCast(src), raw, knot_session).uri else "")
+        const cell_link: vaxis.Cell.Hyperlink = if (raw.hyperlink)
+            (if (pin) |p| resolveCellLink(arena, p, @intCast(src), raw, knot_session) else .{})
         else
-            "";
-        if (!std.mem.eql(u8, active_link, cell_link_uri)) {
-            out.appendSlice(alloc, "\x1b]8;;") catch return;
-            if (cell_link_uri.len > 0) out.appendSlice(alloc, cell_link_uri) catch return;
+            .{};
+        if (!std.mem.eql(u8, active_link_uri, cell_link.uri) or !std.mem.eql(u8, active_link_params, cell_link.params)) {
+            out.appendSlice(alloc, "\x1b]8;") catch return;
+            if (cell_link.uri.len > 0) {
+                if (cell_link.params.len > 0) out.appendSlice(alloc, cell_link.params) catch return;
+                out.append(alloc, ';') catch return;
+                out.appendSlice(alloc, cell_link.uri) catch return;
+            } else {
+                out.append(alloc, ';') catch return;
+            }
             out.appendSlice(alloc, "\x1b\\") catch return;
-            active_link = cell_link_uri;
+            active_link_uri = cell_link.uri;
+            active_link_params = cell_link.params;
         }
         out.appendSlice(alloc, text) catch return;
         cur_x += cell_width;
         src += cell_width;
         dst += cell_width;
     }
-    if (active_link.len > 0) {
+    if (active_link_uri.len > 0 or active_link_params.len > 0) {
         out.appendSlice(alloc, "\x1b]8;;\x1b\\") catch {};
     }
     if (has_style) {
@@ -1009,6 +1019,21 @@ pub fn encodeRenderStateDiffToLayerAnsi(
                         if (raw.hasGrapheme() and xi < gr_items.len) {
                             rh.update(std.mem.asBytes(&xi));
                             rh.update(std.mem.sliceAsBytes(gr_items[xi]));
+                        }
+                        if (raw.hyperlink) {
+                            const page = row_pins[yi].node.page();
+                            const rac = page.getRowAndCell(@intCast(xi), row_pins[yi].y);
+                            if (rac.cell.hyperlink) {
+                                if (page.lookupHyperlink(rac.cell)) |hid| {
+                                    const hentry = page.hyperlink_set.get(page.memory, hid);
+                                    rh.update(std.mem.asBytes(&xi));
+                                    rh.update(hentry.uri.slice(page.memory));
+                                    switch (hentry.id) {
+                                        .implicit => {},
+                                        .explicit => |ids| rh.update(ids.slice(page.memory)),
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2008,7 +2033,20 @@ pub fn rewriteRemoteHyperlink(
     const slash = std.mem.indexOfScalar(u8, after, '/') orelse return null;
     const path = after[slash..];
     if (path.len == 0 or path[0] != '/') return null;
-    return std.fmt.allocPrint(arena, "{s}://{s}{s}", .{ ks.scheme, ks.did, path }) catch null;
+    var out: std.ArrayList(u8) = .empty;
+    out.appendSlice(arena, ks.scheme) catch return null;
+    out.appendSlice(arena, "://") catch return null;
+    for (ks.did) |c| {
+        if (c == ':') {
+            out.appendSlice(arena, "%3A") catch return null;
+        } else if (c == '%') {
+            out.appendSlice(arena, "%25") catch return null;
+        } else {
+            out.append(arena, c) catch return null;
+        }
+    }
+    out.appendSlice(arena, path) catch return null;
+    return out.toOwnedSlice(arena) catch null;
 }
 
 fn resolveCellLink(
@@ -2294,11 +2332,15 @@ test "rewriteRemoteHyperlink rewrites file URIs and preserves nested knot URIs" 
     };
     const r1 = rewriteRemoteHyperlink(alloc, "file://tron/home/bresilla/a.txt", &ks).?;
     defer alloc.free(r1);
-    try testing.expectEqualStrings("knot://did:key:z6MkTron/home/bresilla/a.txt", r1);
+    try testing.expectEqualStrings("knot://did%3Akey%3Az6MkTron/home/bresilla/a.txt", r1);
+    var p1 = (try core.knot_session.parseKnotUri(alloc, r1)).?;
+    defer p1.deinit(alloc);
+    try testing.expectEqualStrings("did:key:z6MkTron", p1.did);
+    try testing.expectEqualStrings("/home/bresilla/a.txt", p1.path);
 
     const r2 = rewriteRemoteHyperlink(alloc, "file:///tmp/b%20c.txt", &ks).?;
     defer alloc.free(r2);
-    try testing.expectEqualStrings("knot://did:key:z6MkTron/tmp/b%20c.txt", r2);
+    try testing.expectEqualStrings("knot://did%3Akey%3Az6MkTron/tmp/b%20c.txt", r2);
 
     try testing.expect(rewriteRemoteHyperlink(alloc, "knot://did:key:z6MkGate/etc/hosts", &ks) == null);
     try testing.expect(rewriteRemoteHyperlink(alloc, "https://example.com", &ks) == null);

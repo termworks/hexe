@@ -19,17 +19,17 @@ const State = @import("state.zig").State;
 const FocusTarget = focus_nav.FocusTarget;
 
 fn focusedPaneCwd(state: *State) ?[]const u8 {
+    if (state.activeFloatingIndex()) |idx| {
+        if (idx < state.view.float_views.items.len) {
+            if (state.paneRealCwd(state.view.float_views.items[idx])) |c| if (c.len > 0) return c;
+        }
+    } else if (state.currentLayout().getFocusedPane()) |pane| {
+        if (state.paneRealCwd(pane)) |c| if (c.len > 0) return c;
+    }
     if (state.getCurrentFocusedUuid()) |uuid| {
         if (state.getPaneShell(uuid)) |info| {
             if (info.cwd) |c| if (c.len > 0) return c;
         }
-    }
-    if (state.activeFloatingIndex()) |idx| {
-        if (idx < state.view.float_views.items.len) {
-            return state.paneRealCwd(state.view.float_views.items[idx]);
-        }
-    } else if (state.currentLayout().getFocusedPane()) |pane| {
-        return state.paneRealCwd(pane);
     }
     return null;
 }
@@ -300,6 +300,7 @@ fn dismissFloatsForActiveTabClick(state: *State) void {
     state.mouse_selection.clear();
     state.clearFloatRename();
     state.mouse_drag = .none;
+    state.overlays.hideResizeInfo();
     if (state.currentLayout().getFocusedPane()) |tiled| {
         state.syncPaneFocus(tiled, old_uuid);
     }

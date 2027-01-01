@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.10] - 2027-01-01
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Harden osc, dnd, and layer sync
+
 ## [0.10.9] - 2026-12-29
 
 ### <!-- 0 -->⛰️  Features

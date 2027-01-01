@@ -39,6 +39,7 @@ pub fn switchToTab(state: *State, new_tab: usize) void {
     state.mouse_selection.clear();
     state.clearFloatRename();
     state.mouse_drag = .none;
+    state.overlays.hideResizeInfo();
 
     if (state.activeFloatingIndex()) |idx| {
         if (idx < state.view.float_views.items.len) {
