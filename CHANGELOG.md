@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.11] - 2027-01-01
+
+### <!-- 0 -->⛰️  Features
+
+- Add conditional float border slots
+
 ## [0.10.10] - 2027-01-01
 
 ### <!-- 1 -->🐛 Bug Fixes
