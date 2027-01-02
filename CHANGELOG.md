@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.12] - 2027-01-02
+
+### <!-- 0 -->⛰️  Features
+
+- Inherit main float slots on subs
+
 ## [0.10.11] - 2027-01-01
 
 ### <!-- 0 -->⛰️  Features

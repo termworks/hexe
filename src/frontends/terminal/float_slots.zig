@@ -91,16 +91,15 @@ pub fn buildFloatRequestContext(
     }
 
     var ew = std.Io.Writer.fixed(extra_buf);
-    ew.writeAll("\"title\":") catch {};
-    writeJsonStr(&ew, title);
-    ew.print(",\"focused\":{s},\"uuid\":\"{s}\"", .{
+    ew.print("\"focused\":{s},\"uuid\":\"{s}\"", .{
         if (focused) "true" else "false",
         pane.uuid[0..],
     }) catch {};
-    ew.print(",\"chip_index\":{d},\"chip_count\":{d},\"family_index\":{d}", .{
+    ew.print(",\"chip_index\":{d},\"chip_count\":{d},\"family_index\":{d},\"is_subfloat\":{s}", .{
         family.active_index,
         family.len,
         family.active_index,
+        if (family.active_index > 0) "true" else "false",
     }) catch {};
     if (family.len >= 2) {
         ew.writeAll(",\"family\":[") catch {};
@@ -121,20 +120,25 @@ pub fn buildFloatRequestContext(
         if (mut_pane.isScrolled()) "true" else "false",
         if (is_isolated) "true" else "false",
     }) catch {};
-    if (state.getPaneProc(pane.uuid)) |proc| {
-        if (proc.name) |pname| {
-            if (pname.len > 0) {
-                ew.writeAll(",\"process\":") catch {};
-                writeJsonStr(&ew, pname);
+    const proc_opt = state.getPaneProc(pane.uuid);
+    const proc_name: ?[]const u8 = blk: {
+        if (proc_opt) |proc| {
+            if (proc.name) |pname| {
+                if (pname.len > 0) break :blk pname;
             }
         }
+        if (mut_pane.getFgProcess()) |pname| {
+            if (pname.len > 0) break :blk pname;
+        }
+        break :blk null;
+    };
+    if (proc_name) |pname| {
+        ew.writeAll(",\"process\":") catch {};
+        writeJsonStr(&ew, pname);
+    }
+    if (proc_opt) |proc| {
         if (proc.observers > 0) {
             ew.print(",\"observers\":{d}", .{proc.observers}) catch {};
-        }
-    } else if (mut_pane.getFgProcess()) |pname| {
-        if (pname.len > 0) {
-            ew.writeAll(",\"process\":") catch {};
-            writeJsonStr(&ew, pname);
         }
     }
     if (pane.knot_sessions.active()) |ks| {
@@ -149,6 +153,14 @@ pub fn buildFloatRequestContext(
     }
     ctx.extra_json = ew.buffered();
     return ctx;
+}
+
+pub fn shouldEvalForChip(subfloat: core.FloatSlotSubfloat, family_index: u8) bool {
+    return switch (subfloat) {
+        .inherit, .own => true,
+        .only => family_index > 0,
+        .index => |want| family_index == want,
+    };
 }
 
 /// Evaluate a single float border slot's condition and content (pixy view or Lua text).
@@ -166,15 +178,18 @@ pub fn resolveSlot(
     text_buf: *[256]u8,
 ) ?ResolvedSlot {
     if (max_width == 0) return null;
-    if (slot.when != null and !lua_api.evalPaneWhen(state, pane, slot.when)) return null;
+    const chip_index: u8 = if (state.paneFloatState(pane)) |fs| fs.family_index else family.active_index;
+    if (!shouldEvalForChip(slot.subfloat, chip_index)) return null;
+    const target_pane: *const Pane = if (slot.subfloat == .inherit) state.mainFloatPane(pane) else pane;
+    if (slot.when != null and !lua_api.evalPaneWhen(state, target_pane, slot.when)) return null;
 
     if (slot.view) |view_name| {
         if (core.regions.active) |registry| {
             const cfg = &state.config.tabs.status;
             var key_buf: [64]u8 = undefined;
-            const key_suffix = std.fmt.bufPrint(&key_buf, "{s}:{s}", .{ pane.uuid[0..8], pos.shortName() }) catch pane.uuid[0..8];
+            const key_suffix = std.fmt.bufPrint(&key_buf, "{s}:{s}", .{ target_pane.uuid[0..8], pos.shortName() }) catch target_pane.uuid[0..8];
             var extra_buf: [1024]u8 = undefined;
-            const ctx = buildFloatRequestContext(state, pane, title, family, focused, border_horizontal, &extra_buf);
+            const ctx = buildFloatRequestContext(state, target_pane, title, family, focused, border_horizontal, &extra_buf);
             const snap = registry.snapshot(.{
                 .selector = view_name,
                 .mode = .run,
@@ -207,7 +222,7 @@ pub fn resolveSlot(
     };
 
     if (slot.text_cb) |cb| {
-        const eval = lua_api.evalPaneSlotText(state, pane, cb, text_buf) orelse return null;
+        const eval = lua_api.evalPaneSlotText(state, target_pane, cb, text_buf) orelse return null;
         if (eval.fg) |c| st.fg = c;
         if (eval.bg) |c| st.bg = c;
         if (eval.bold) |b| st.bold = b;
@@ -310,4 +325,18 @@ test "computeSlotPlacement anchors opposite corner and avoids title overlap" {
     const p4 = computeSlotPlacement(10, 60, .topright, 20, .bottomright, 55, 15).?;
     try std.testing.expectEqual(@as(u16, 50), p4.x);
     try std.testing.expectEqual(@as(u16, 20), p4.w);
+}
+
+test "shouldEvalForChip filters subfloat modes" {
+    try std.testing.expect(shouldEvalForChip(.inherit, 0));
+    try std.testing.expect(shouldEvalForChip(.inherit, 2));
+    try std.testing.expect(shouldEvalForChip(.own, 0));
+    try std.testing.expect(shouldEvalForChip(.own, 1));
+    try std.testing.expect(!shouldEvalForChip(.only, 0));
+    try std.testing.expect(shouldEvalForChip(.only, 1));
+    try std.testing.expect(!shouldEvalForChip(.{ .index = 1 }, 0));
+    try std.testing.expect(shouldEvalForChip(.{ .index = 1 }, 1));
+    try std.testing.expect(!shouldEvalForChip(.{ .index = 1 }, 2));
+    try std.testing.expect(shouldEvalForChip(.{ .index = 0 }, 0));
+    try std.testing.expect(!shouldEvalForChip(.{ .index = 0 }, 1));
 }

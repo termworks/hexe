@@ -91,6 +91,29 @@ fn parseFloatSlotValue(lua: *Lua, allocator: std.mem.Allocator, pos_name: []cons
             if (lua.typeOf(-1) == .boolean) slot.dim = lua.toBoolean(-1);
             lua.pop(1);
 
+            _ = lua.getField(-1, "subfloat");
+            switch (lua.typeOf(-1)) {
+                .boolean => slot.subfloat = if (lua.toBoolean(-1)) .own else .inherit,
+                .number => {
+                    const n = lua.toNumber(-1) catch -1;
+                    if (std.math.isFinite(n) and n >= 0 and n <= 255) {
+                        slot.subfloat = .{ .index = @intFromFloat(n) };
+                    }
+                },
+                .string => {
+                    const s = lua.toString(-1) catch "";
+                    if (std.mem.eql(u8, s, "only")) {
+                        slot.subfloat = .only;
+                    } else if (std.mem.eql(u8, s, "own")) {
+                        slot.subfloat = .own;
+                    } else if (std.mem.eql(u8, s, "inherit")) {
+                        slot.subfloat = .inherit;
+                    }
+                },
+                else => {},
+            }
+            lua.pop(1);
+
             if (slot.view == null and slot.text == null and slot.text_cb == null) {
                 slot.deinit(allocator);
                 return null;

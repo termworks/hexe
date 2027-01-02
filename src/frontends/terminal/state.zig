@@ -3347,7 +3347,22 @@ pub const State = struct {
         return .{};
     }
 
+    pub fn mainFloatPane(self: *const State, pane: *const Pane) *const Pane {
+        const fs = self.runtime.floatState(pane.uuid) orelse return pane;
+        const parent_uuid = fs.parent_float orelse return pane;
+        for (self.view.float_views.items) |fp| {
+            if (std.mem.eql(u8, &fp.uuid, &parent_uuid)) return fp;
+        }
+        return pane;
+    }
+
     pub fn paneFloatStyle(self: *const State, pane: *const Pane) ?*const core.FloatStyle {
+        const root = self.mainFloatPane(pane);
+        if (root != pane) {
+            if (self.outerUi(root)) |ui| {
+                if (ui.float_style) |s| return s;
+            }
+        }
         if (self.outerUi(pane)) |ui| return ui.float_style;
         return null;
     }
