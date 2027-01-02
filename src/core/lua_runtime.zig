@@ -1761,7 +1761,7 @@ fn injectSetupHelpers(lua: *Lua) void {
         // before validate_layout, which calls them — these are Lua locals, so a
         // later definition would not be in scope there.
         "local function validate_float_attrs(path, attrs) if attrs==nil then return end; expect_table(path, attrs, false); reject_unknown_fields(path, attrs, { per_cwd=true, per_git=true, global=true, exclusive=true, sticky=true, destroy=true, navigatable=true, isolated=true, inherit_env=true }) end; " ++
-        "local function validate_float_slots(path, slots) if slots==nil then return end; expect_table(path, slots, false); local valid_pos={ topleft=true, topcenter=true, topright=true, bottomleft=true, bottomcenter=true, bottomright=true }; for k,v in pairs(slots) do if type(k)~='string' or not valid_pos[k] then error('config error: '..path..'.'..tostring(k)..' is not a valid float border position',3) end; local sp=path..'.'..k; local vt=type(v); if vt=='string' then if #v==0 then type_error(sp,'non-empty view name',vt) end elseif vt=='function' then elseif vt=='table' then reject_unknown_fields(sp, v, { view=true, when=true, text=true, fg=true, bg=true, bold=true, italic=true, dim=true }); if v.view~=nil and (type(v.view)~='string' or #v.view==0) then type_error(sp..'.view','non-empty string',type(v.view)) end; if v.when~=nil and type(v.when)~='function' then type_error(sp..'.when','function',type(v.when)) end; if v.text~=nil and type(v.text)~='string' and type(v.text)~='function' then type_error(sp..'.text','string or function',type(v.text)) end; for _,ck in ipairs({'fg','bg'}) do if v[ck]~=nil and type(v[ck])~='number' and type(v[ck])~='string' then type_error(sp..'.'..ck,'number or #rrggbb string',type(v[ck])) end end; for _,bk in ipairs({'bold','italic','dim'}) do if v[bk]~=nil and type(v[bk])~='boolean' then type_error(sp..'.'..bk,'boolean',type(v[bk])) end end else type_error(sp,'string, function, or table',vt) end end end; " ++
+        "local function validate_float_slots(path, slots) if slots==nil then return end; expect_table(path, slots, false); local valid_pos={ topleft=true, topcenter=true, topright=true, bottomleft=true, bottomcenter=true, bottomright=true }; for k,v in pairs(slots) do if type(k)~='string' or not valid_pos[k] then error('config error: '..path..'.'..tostring(k)..' is not a valid float border position',3) end; local sp=path..'.'..k; local vt=type(v); if vt=='string' then if #v==0 then type_error(sp,'non-empty view name',vt) end elseif vt=='function' then elseif vt=='table' then reject_unknown_fields(sp, v, { view=true, when=true, text=true, fg=true, bg=true, bold=true, italic=true, dim=true, subfloat=true }); if v.view~=nil and (type(v.view)~='string' or #v.view==0) then type_error(sp..'.view','non-empty string',type(v.view)) end; if v.when~=nil and type(v.when)~='function' then type_error(sp..'.when','function',type(v.when)) end; if v.text~=nil and type(v.text)~='string' and type(v.text)~='function' then type_error(sp..'.text','string or function',type(v.text)) end; for _,ck in ipairs({'fg','bg'}) do if v[ck]~=nil and type(v[ck])~='number' and type(v[ck])~='string' then type_error(sp..'.'..ck,'number or #rrggbb string',type(v[ck])) end end; for _,bk in ipairs({'bold','italic','dim'}) do if v[bk]~=nil and type(v[bk])~='boolean' then type_error(sp..'.'..bk,'boolean',type(v[bk])) end end; if v.subfloat~=nil then local st=type(v.subfloat); if st=='boolean' then elseif st=='number' then if v.subfloat<0 or v.subfloat>255 or v.subfloat%1~=0 then error('config error: '..sp..'.subfloat must be integer 0..255',3) end elseif st=='string' then if v.subfloat~='inherit' and v.subfloat~='own' and v.subfloat~='only' then error('config error: '..sp..'.subfloat must be boolean, chip index, or inherit/own/only',3) end else type_error(sp..'.subfloat','boolean, chip index, or inherit/own/only',st) end end else type_error(sp,'string, function, or table',vt) end end end; " ++
         "local function validate_float_style(path, st) if st==nil then return end; expect_table(path, st, false); reject_unknown_fields(path, st, { border=true, shadow=true, position=true, slots=true }); validate_float_slots(path..'.slots', st.slots) end; " ++
         "local function validate_float_preset(path, preset) if preset==nil then return end; expect_table(path, preset, false); reject_unknown_fields(path, preset, { border=true, shadow=true, position=true, size=true, padding=true, color=true, attrs=true, style=true }); validate_float_attrs(path..'.attrs', preset.attrs); validate_float_style(path..'.style', preset.style) end; " ++
         "local function mod_value(path,v) if type(v)=='number' then if v==1 or v==2 or v==4 or v==8 then return v end; error('config error: '..path..' must be one of hexe.mod.alt/ctrl/shift/super',3) end; if type(v)=='string' then local s=v:gsub('^mod:',''); if s=='alt' then return 1 elseif s=='ctrl' then return 2 elseif s=='shift' then return 4 elseif s=='super' then return 8 end end; type_error(path,'modifier name or hexe.mod value',type(v)) end; " ++
@@ -2878,8 +2878,9 @@ test "float style slots parse view, Lua callbacks, colors, and reject unknown po
         "  slots = {\n" ++
         "    bottomleft = { view = 'float.meta', when = function(ctx) return ctx.pane().shell_running end },\n" ++
         "    topleft = function(ctx) return ctx.pane().remote_label end,\n" ++
-        "    topright = { text = 'busy', fg = '#a6e3a1', bold = true },\n" ++
+        "    topright = { text = 'busy', fg = '#a6e3a1', bold = true, subfloat = 1 },\n" ++
         "    topcenter = 'float.progress',\n" ++
+        "    bottomcenter = { text = 'sub', subfloat = 'only' },\n" ++
         "  },\n" ++
         "}\n";
 
@@ -2899,17 +2900,24 @@ test "float style slots parse view, Lua callbacks, colors, and reject unknown po
     const bl = st.slots[@intFromEnum(config.FloatStylePosition.bottomleft)].?;
     try std.testing.expectEqualStrings("float.meta", bl.view.?);
     try std.testing.expect(bl.when != null);
+    try std.testing.expectEqual(config.FloatSlotSubfloat.inherit, bl.subfloat);
 
     const tl = st.slots[@intFromEnum(config.FloatStylePosition.topleft)].?;
     try std.testing.expect(tl.text_cb != null);
+    try std.testing.expectEqual(config.FloatSlotSubfloat.inherit, tl.subfloat);
 
     const tr = st.slots[@intFromEnum(config.FloatStylePosition.topright)].?;
     try std.testing.expectEqualStrings("busy", tr.text.?);
     try std.testing.expect(tr.bold);
     try std.testing.expectEqual(@import("style.zig").Color{ .rgb = .{ .r = 0xa6, .g = 0xe3, .b = 0xa1 } }, tr.fg);
+    try std.testing.expectEqual(config.FloatSlotSubfloat{ .index = 1 }, tr.subfloat);
 
     const tc = st.slots[@intFromEnum(config.FloatStylePosition.topcenter)].?;
     try std.testing.expectEqualStrings("float.progress", tc.view.?);
+    try std.testing.expectEqual(config.FloatSlotSubfloat.inherit, tc.subfloat);
+
+    const bc = st.slots[@intFromEnum(config.FloatStylePosition.bottomcenter)].?;
+    try std.testing.expectEqual(config.FloatSlotSubfloat.only, bc.subfloat);
 
     const bad =
         "local hexe = require('hexe')\n" ++

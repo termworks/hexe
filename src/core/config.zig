@@ -169,6 +169,13 @@ pub const FloatStylePosition = enum {
     }
 };
 
+pub const FloatSlotSubfloat = union(enum) {
+    inherit,
+    own,
+    only,
+    index: u8,
+};
+
 pub const FloatBorderSlot = struct {
     view: ?[]const u8 = null,
     when: ?[]const u8 = null,
@@ -179,6 +186,7 @@ pub const FloatBorderSlot = struct {
     bold: bool = false,
     italic: bool = false,
     dim: bool = false,
+    subfloat: FloatSlotSubfloat = .inherit,
 
     pub fn deinit(self: *FloatBorderSlot, allocator: std.mem.Allocator) void {
         if (self.view) |v| freeSlice(allocator, @constCast(v));
